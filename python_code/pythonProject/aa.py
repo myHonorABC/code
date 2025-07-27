@@ -1,41 +1,40 @@
 import random
-import pandas as pd
+import csv
 from datetime import datetime, timedelta
 
-# 生成随机数据
-def generate_fake_data(num_records=500):
-    data = []
-    
-    # 模拟用户ID（1000-1999）
-    user_ids = list(range(1000, 2000))
-    
-    # 模拟支付方式
-    payment_methods = ["支付宝", "微信支付", "信用卡", "借记卡", "货到付款"]
-    
-    # 生成时间范围（最近1年内的随机时间）
-    start_date = datetime.now() - timedelta(days=365)
-    
-    for i in range(num_records):
-        order_id = f"ORD{i+1:06d}"  # 格式如ORD000001
-        user_id = random.choice(user_ids)
-        order_amount = round(random.uniform(10, 1000), 2)  # 金额10-1000元，保留2位小数
+# 定义支付方式
+payment_methods = ['微信支付', '支付宝', '借记卡', '货到付款']
+
+# 生成随机日期（在2024-2025年之间）
+def random_date():
+    start_date = datetime(2024, 1, 1)
+    end_date = datetime(2025, 12, 31)
+    delta = end_date - start_date
+    random_days = random.randint(0, delta.days)
+    random_date = start_date + timedelta(days=random_days)
+    return random_date.strftime('%Y/%m/%d %H:%M')
+
+# 生成500条订单数据
+def generate_orders(num_orders=500):
+    orders = []
+    for i in range(1, num_orders + 1):
+        order_id = f"ORD{str(i).zfill(6)}"
+        user_id = random.randint(1000, 1999)
+        order_amount = round(random.uniform(10, 1000), 2)
         payment_method = random.choice(payment_methods)
-        
-        # 随机生成时间（最近1年内）
-        random_days = random.randint(0, 365)
-        create_time = (start_date + timedelta(days=random_days)).strftime("%Y-%m-%d %H:%M:%S")
-        
-        data.append([order_id, user_id, order_amount, payment_method, create_time])
-    
-    return data
+        create_time = random_date()
+        orders.append([order_id, user_id, order_amount, payment_method, create_time])
+    return orders
 
-# 生成数据
-fake_data = generate_fake_data(500)
+# 保存到CSV文件
+def save_to_csv(orders, filename='orders.csv'):
+    with open(filename, 'w', newline='', encoding='utf-8') as file:
+        writer = csv.writer(file)
+        writer.writerow(['order_id', 'user_id', 'order_amount', 'payment_method', 'create_time'])
+        writer.writerows(orders)
 
-# 创建DataFrame
-columns = ["order_id", "user_id", "order_amount", "payment_method", "create_time"]
-df = pd.DataFrame(fake_data, columns=columns)
-# 保存为CSV文件（可直接用Excel打开）
-df.to_csv("order_data.csv", index=False, encoding="utf-8-sig")
+# 生成并保存数据
+orders = generate_orders(500)
+save_to_csv(orders)
 
-print("数据已生成并保存为 order_data.csv")
+print("500条订单数据已生成并保存到orders.csv文件中。")
