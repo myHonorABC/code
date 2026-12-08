@@ -79,6 +79,8 @@ class BacktestConfig(BaseSettings):
     initial_capital: float = 1_000_000.0
     benchmark: str = "000300.SH"
     universe: list[str] = Field(default_factory=list)
+    # 标的列表文件：universe 为空时从该文件逐行读取（# 开头为注释）
+    universe_file: str | None = None
     frequency: Literal["1d", "1m"] = "1d"
     strategy: str = "dual_ma"
     strategy_params: dict[str, Any] = Field(default_factory=dict)
@@ -104,4 +106,15 @@ def load_config(path: str | Path) -> BacktestConfig:
         raise FileNotFoundError(f"配置文件不存在: {path}")
     with path.open("r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
-    return BacktestConfig(**raw)
+    config = BacktestConfig(**raw)
+    if config.universe_file and not config.universe:
+        universe_path = Path(config.universe_file)
+        if not universe_path.is_absolute():
+            universe_path = path.parent / universe_path
+        if not universe_path.exists():
+            raise FileNotFoundError(f"标的列表文件不存在: {universe_path}")
+        lines = universe_path.read_text(encoding="utf-8").splitlines()
+        config.universe = [
+            line.strip() for line in lines if line.strip() and not line.strip().startswith("#")
+        ]
+    return config

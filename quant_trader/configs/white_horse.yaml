@@ -1,0 +1,63 @@
+# 白马攻防 · 动量增强策略配置
+#
+# 运行前准备：
+# 1. pip install akshare
+# 2. python scripts/fetch_fundamentals.py --quarters 13 --end 2024-12-31
+#    生成 data_fundamentals/ 快照与 configs/hs300_universe.txt
+# 3. python run.py backtest -c configs/white_horse.yaml
+
+start_date: 2022-01-01
+end_date: 2024-12-31
+initial_capital: 1000000
+benchmark: "000300.SH"
+
+# 从文件读取沪深300 成分股（首行为基准指数 000300.SH）
+universe_file: "hs300_universe.txt"
+
+strategy: white_horse
+strategy_params:
+  # 基准指数：只用于计算市场温度，不参与选股
+  index_symbol: "000300.SH"
+  num_stock_bull: 8          # MA100 > MA200 时的持仓数量
+  num_stock_bear: 4          # 空头/震荡时的持仓数量
+  pool_depth: 50             # 基本面初选池深度
+  momentum_days: 25          # 动量回归窗口
+  momentum_cap: 0.15         # 多头动量上限（年化）
+  momentum_cap_bear: 0.105   # 空头动量上限（年化）
+  min_r_sq: 0.4              # 最低拟合优度
+  drop_low: 0.30             # 剔除动量得分后 30%
+  drop_high: 0.05            # 剔除动量得分前 5%（防追高）
+  temperature_window: 220    # 市场温度回看交易日
+  ma_short: 100
+  ma_long: 200
+  cold_threshold: 0.20
+  hot_threshold_bull: 0.50
+  hot_threshold_bear: 0.90
+  fundamental_dir: "data_fundamentals"
+
+data:
+  # 行情默认走雪球：东财 push2 接口对高频请求限流严格，
+  # 若网络环境正常也可改回 "akshare"（基本面抓取脚本仍使用 akshare）
+  source: "xueqiu"
+  cache_dir: "data_cache"
+  adjust: "qfq"
+  # 需要按回测区间手工补充 ST 区间，例如：
+  # st_periods:
+  #   - {symbol: "600000.SH", start: "2023-05-04", end: "2024-03-15"}
+  st_periods: []
+
+cost:
+  commission_rate: 0.00025
+  min_commission: 5.0
+  stamp_tax_rate: 0.0005     # 现行印花税（2023-08-28 起 0.05%）
+  transfer_fee_rate: 0.00001
+  slippage_bps: 2.0
+
+risk:
+  max_position_pct: 0.30     # 4 只持仓时单票约 25%，需放宽到 30%
+  max_total_position_pct: 0.98
+  max_drawdown_stop: 0.30    # 白马策略回撤容忍度更高，避免过早熔断
+  stop_loss_pct: null
+  take_profit_pct: null
+
+report_dir: "reports"

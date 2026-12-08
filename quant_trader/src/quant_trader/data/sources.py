@@ -298,13 +298,32 @@ class AkShareSource(DataSource):
 
     def get_daily(self, symbol: str, start: date, end: date, adjust: str = "qfq") -> pd.DataFrame:
         adj = "" if adjust == "none" else adjust
-        df = self._ak.stock_zh_a_hist(
-            symbol=symbol.split(".")[0],
-            period="daily",
-            start_date=start.strftime("%Y%m%d"),
-            end_date=end.strftime("%Y%m%d"),
-            adjust=adj,
+        code = symbol.split(".")[0]
+        market = symbol.split(".")[-1].upper() if "." in symbol else ""
+        is_index = (market == "SH" and code.startswith("000")) or (
+            market == "SZ" and code.startswith("399")
         )
+        if is_index:
+            index_hist = getattr(self._ak, "index_zh_hist_em", None) or getattr(
+                self._ak, "index_zh_a_hist"
+            )
+            df = index_hist(
+                symbol=code,
+                period="daily",
+                start_date=start.strftime("%Y%m%d"),
+                end_date=end.strftime("%Y%m%d"),
+            )
+        else:
+            stock_hist = getattr(self._ak, "stock_zh_a_hist_em", None) or getattr(
+                self._ak, "stock_zh_a_hist"
+            )
+            df = stock_hist(
+                symbol=code,
+                period="daily",
+                start_date=start.strftime("%Y%m%d"),
+                end_date=end.strftime("%Y%m%d"),
+                adjust=adj,
+            )
         if df is None or df.empty:
             return pd.DataFrame(columns=STANDARD_COLUMNS)
         df = df.rename(

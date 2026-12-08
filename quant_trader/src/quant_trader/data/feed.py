@@ -63,9 +63,13 @@ class DataFeed:
     def _load(self) -> None:
         all_times: set[datetime] = set()
         for sym in self.symbols:
-            df = self.cache.load(
-                self.source, sym, self.start, self.end, self.adjust, self.use_cache
-            )
+            try:
+                df = self.cache.load(
+                    self.source, sym, self.start, self.end, self.adjust, self.use_cache
+                )
+            except Exception as exc:  # noqa: BLE001 - 单标的失败不应中断整体回测
+                logger.warning("标的 %s 行情加载失败，已跳过: %s", sym, exc)
+                continue
             if df.empty:
                 logger.warning("标的 %s 在 %s ~ %s 无行情数据，已跳过", sym, self.start, self.end)
                 continue

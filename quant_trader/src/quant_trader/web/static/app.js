@@ -317,6 +317,10 @@ function collectConfig() {
 
   const params = {};
   const strategyMeta = state.strategies.find((item) => item.name === valueOf('cfgStrategy'));
+  // 保留同策略下表单未展示的参数（如 fundamental_dir、index_symbol）
+  if (state.currentConfig && state.currentConfig.strategy === valueOf('cfgStrategy')) {
+    Object.assign(params, state.currentConfig.strategy_params || {});
+  }
   $$('[data-param]', $('strategyParams')).forEach((input) => {
     const paramMeta = (strategyMeta?.params || []).find(
       (item) => item.name === input.dataset.param
