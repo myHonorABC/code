@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Roo Code 使用说明</title>
+<style>
+  :root{
+    --bg:#ffffff;
+    --sidebar:#f7f8fa;
+    --text:#1f2328;
+    --muted:#656d76;
+    --line:#e3e6ea;
+    --accent:#1f6feb;
+    --code-bg:#f2f4f7;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB",sans-serif;
+    font-size:15.5px;
+    line-height:1.85;
+  }
+  .layout{display:flex;min-height:100vh;}
+
+  /* ===== 侧边目录 ===== */
+  .sidebar{
+    width:280px;
+    flex:0 0 280px;
+    background:var(--sidebar);
+    border-right:1px solid var(--line);
+    padding:28px 18px 40px;
+    position:sticky;
+    top:0;
+    height:100vh;
+    overflow-y:auto;
+  }
+  .sidebar h2{
+    font-size:12px;
+    letter-spacing:.12em;
+    color:var(--muted);
+    font-weight:600;
+    margin:0 0 14px 10px;
+    text-transform:uppercase;
+  }
+  .toc{list-style:none;margin:0;padding:0;}
+  .toc a{
+    display:block;
+    padding:7px 10px;
+    border-radius:6px;
+    color:var(--text);
+    text-decoration:none;
+    font-size:14.5px;
+    border-left:2px solid transparent;
+    transition:background .15s,color .15s;
+  }
+  .toc>li>a{font-weight:600;margin-top:6px;}
+  .toc ul{list-style:none;margin:0;padding:0 0 4px 12px;}
+  .toc ul a{
+    font-size:13.6px;
+    color:var(--muted);
+    padding:4px 10px;
+  }
+  .toc a:hover{background:#e8ecf2;color:var(--accent);}
+  .toc a.active{
+    background:#e4ecfa;
+    color:var(--accent);
+    border-left-color:var(--accent);
+    font-weight:600;
+  }
+
+  /* ===== 主内容 ===== */
+  .main{
+    flex:1 1 auto;
+    max-width:860px;
+    padding:48px 56px 120px;
+  }
+  h1{
+    font-size:30px;
+    margin:0 0 14px;
+    letter-spacing:.01em;
+  }
+  .meta{
+    color:var(--muted);
+    font-size:13.5px;
+    border-left:3px solid var(--line);
+    padding-left:12px;
+    margin-bottom:40px;
+    line-height:1.9;
+  }
+  h2{
+    font-size:22px;
+    margin:64px 0 18px;
+    padding-bottom:10px;
+    border-bottom:1px solid var(--line);
+    scroll-margin-top:24px;
+  }
+  h3{
+    font-size:17px;
+    margin:34px 0 12px;
+    color:#0f1419;
+    scroll-margin-top:24px;
+  }
+  p{margin:12px 0;}
+  ul,ol{margin:12px 0;padding-left:24px;}
+  li{margin:7px 0;}
+  strong{font-weight:600;}
+  code{
+    background:var(--code-bg);
+    padding:1.5px 6px;
+    border-radius:4px;
+    font-family:"Cascadia Code","Consolas","Courier New",monospace;
+    font-size:13.5px;
+    color:#a8324a;
+  }
+  pre{
+    background:#f6f8fa;
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:16px 18px;
+    overflow-x:auto;
+    margin:16px 0;
+  }
+  pre code{background:none;padding:0;color:#1f2328;font-size:13.5px;line-height:1.7;}
+  table{
+    width:100%;
+    border-collapse:collapse;
+    margin:18px 0 26px;
+    font-size:14.5px;
+  }
+  th,td{
+    border:1px solid var(--line);
+    padding:10px 14px;
+    text-align:left;
+    vertical-align:top;
+  }
+  th{background:#f4f6f9;font-weight:600;}
+  tr:nth-child(even) td{background:#fbfcfd;}
+  .note{
+    background:#f0f6ff;
+    border-left:3px solid var(--accent);
+    padding:12px 16px;
+    border-radius:0 6px 6px 0;
+    margin:18px 0;
+    font-size:14.5px;
+  }
+  .backtop{
+    display:inline-block;
+    margin-top:8px;
+    font-size:13px;
+    color:var(--muted);
+    text-decoration:none;
+  }
+  .backtop:hover{color:var(--accent);}
+  hr{border:0;border-top:1px solid var(--line);margin:44px 0;}
+
+  @media (max-width:900px){
+    .layout{display:block;}
+    .sidebar{position:static;width:auto;flex:none;height:auto;border-right:0;border-bottom:1px solid var(--line);}
+    .main{padding:32px 22px 80px;}
+    h1{font-size:24px;}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <!-- ===== 侧边目录 ===== -->
+  <nav class="sidebar">
+    <h2>目录</h2>
+    <ul class="toc">
+      <li><a href="#s1">一、@ 添加上下文</a>
+        <ul>
+          <li><a href="#s1-1">1.1 作用</a></li>
+          <li><a href="#s1-2">1.2 触发方式</a></li>
+          <li><a href="#s1-3">1.3 用法示例</a></li>
+          <li><a href="#s1-4">1.4 不用 @ 的后果</a></li>
+        </ul>
+      </li>
+      <li><a href="#s2">二、/ 输入命令</a>
+        <ul>
+          <li><a href="#s2-1">2.1 作用</a></li>
+          <li><a href="#s2-2">2.2 常用内置命令</a></li>
+          <li><a href="#s2-3">2.3 自定义命令</a></li>
+          <li><a href="#s2-4">2.4 一句话区分</a></li>
+        </ul>
+      </li>
+      <li><a href="#s3">三、组合用法</a></li>
+      <li><a href="#s4">四、速查表</a></li>
+      <li><a href="#s5">五、日常组合模板</a></li>
+    </ul>
+  </nav>
+
+  <!-- ===== 正文 ===== -->
+  <main class="main">
+    <h1>Roo Code 使用说明</h1>
+    <div class="meta">
+      内容范围：<code>@</code> 上下文引用、<code>/</code> 斜杠命令及两者组合用法<br>
+      整理日期：2026-12-08
+    </div>
+
+    <!-- ===== 一 ===== -->
+    <h2 id="s1">一、@ 添加上下文（Context Mention）</h2>
+
+    <h3 id="s1-1">1.1 作用</h3>
+    <p>把指定内容自动喂给 Roo，不用手动粘贴一大段代码。让 AI 明确该看哪份材料，回答更准。</p>
+
+    <h3 id="s1-2">1.2 触发方式</h3>
+    <p>输入 <code>@</code> 会弹出候选列表：</p>
+    <ul>
+      <li>文件</li>
+      <li>文件夹</li>
+      <li><code>@problems</code>（当前编辑器报错）</li>
+      <li>Git 提交记录</li>
+    </ul>
+
+    <h3 id="s1-3">1.3 用法示例</h3>
+    <ol>
+      <li><code>@/src/login.ts 帮我把这个登录函数改成异步版本</code><br>Roo 自动读取该文件完整内容，直接修改这个文件。</li>
+      <li><code>@problems 修复这些报错</code><br>自动读取 VS Code 问题面板里的红色报错。</li>
+      <li><code>@/src/components 给这个目录下所有组件统一加上 prop 校验</code><br>引用整个文件夹。</li>
+      <li><code>@git-changes 帮我评审一下我刚改还没提交的代码</code><br>只看本次改动，适合 code review。</li>
+    </ol>
+
+    <h3 id="s1-4">1.4 不用 @ 的后果</h3>
+    <p>AI 可能猜不准、看错文件，你还要手动复制粘贴代码。</p>
+
+    <hr>
+
+    <!-- ===== 二 ===== -->
+    <h2 id="s2">二、/ 输入命令（Slash Command）</h2>
+
+    <h3 id="s2-1">2.1 作用</h3>
+    <p>快捷指令，用于切换模式、执行预设动作，相当于给 Roo 下达一条内置指令，而不是普通提问。</p>
+
+    <h3 id="s2-2">2.2 常用内置命令</h3>
+    <ol>
+      <li><code>/architect</code>：切换架构师模式，适合做方案设计、梳理模块<br>
+        写法：<code>/architect 帮我设计这个后端接口的分层结构</code></li>
+      <li><code>/debug</code>：调试模式，专门排查 bug<br>
+        写法：<code>/debug @/api/user.js 为什么这个接口返回 500</code></li>
+      <li><code>/code</code>：编码模式，专注写、改代码</li>
+      <li><code>/ask</code>：问答模式，只解释、不自动改文件</li>
+      <li><code>/init</code>：自动扫描项目，生成项目配置、提示文件</li>
+    </ol>
+
+    <h3 id="s2-3">2.3 自定义命令</h3>
+    <p>可自定义斜杠命令，把常用流程固化成一键操作，例如：</p>
+    <ul>
+      <li><code>/review</code>：一键代码评审</li>
+      <li><code>/test</code>：一键生成或运行测试</li>
+    </ul>
+
+    <h3 id="s2-4">2.4 一句话区分</h3>
+    <ul>
+      <li><code>@</code> = <strong>带上参考资料</strong>（给它看什么）</li>
+      <li><code>/</code> = <strong>切换角色 / 执行动作</strong>（让它以什么身份、干什么类型的任务）</li>
+    </ul>
+
+    <hr>
+
+    <!-- ===== 三 ===== -->
+    <h2 id="s3">三、组合用法</h2>
+    <p>两者可以叠加，先定角色、再给材料，效果最好。</p>
+<pre><code>/debug @/src/service.js @problems 定位这个接口报错原因，给出修复代码</code></pre>
+    <p>拆解：</p>
+    <ul>
+      <li><code>/debug</code>：进入调试模式</li>
+      <li><code>@/src/service.js</code>：提供相关代码文件</li>
+      <li><code>@problems</code>：带上当前报错信息</li>
+      <li>后半句：说明要达成的目标</li>
+    </ul>
+
+    <hr>
+
+    <!-- ===== 四 ===== -->
+    <h2 id="s4">四、速查表</h2>
+    <table>
+      <thead>
+        <tr><th style="width:26%">场景</th><th style="width:34%">写法</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>引用单个文件</td><td><code>@/路径/文件.ts</code></td><td>读取全文，可直接改该文件</td></tr>
+        <tr><td>引用整个目录</td><td><code>@/路径/目录名</code></td><td>对目录内多文件统一操作</td></tr>
+        <tr><td>带上报错</td><td><code>@problems</code></td><td>读取问题面板报错</td></tr>
+        <tr><td>只看未提交改动</td><td><code>@git-changes</code></td><td>适合 code review</td></tr>
+        <tr><td>方案设计</td><td><code>/architect</code></td><td>架构师模式</td></tr>
+        <tr><td>排查 bug</td><td><code>/debug</code></td><td>调试模式</td></tr>
+        <tr><td>写改代码</td><td><code>/code</code></td><td>编码模式</td></tr>
+        <tr><td>只问不改</td><td><code>/ask</code></td><td>问答模式</td></tr>
+        <tr><td>初始化项目配置</td><td><code>/init</code></td><td>生成项目配置与提示文件</td></tr>
+      </tbody>
+    </table>
+
+    <hr>
+
+    <!-- ===== 五 ===== -->
+    <h2 id="s5">五、最顺手的日常组合模板</h2>
+    <ol>
+      <li>新任务先定角色：<br><code>/code 用 @/src/pages 下的现有写法，新增一个用户列表页</code></li>
+      <li>报错排查：<br><code>/debug @problems @/src/api 定位报错原因并给出修复代码</code></li>
+      <li>提交前自查：<br><code>/review @git-changes 检查潜在问题和遗漏</code></li>
+    </ol>
+
+    <a class="backtop" href="#top">↑ 回到顶部</a>
+  </main>
+
+</div>
+
+<script>
+  // 滚动时高亮当前所在章节的目录项
+  (function () {
+    var links = Array.prototype.slice.call(document.querySelectorAll('.toc a[href^="#"]'));
+    var map = {};
+    links.forEach(function (a) {
+      var id = a.getAttribute('href').slice(1);
+      var el = document.getElementById(id);
+      if (el) map[id] = a;
+    });
+
+    var targets = Object.keys(map).map(function (id) {
+      return document.getElementById(id);
+    });
+
+    function highlight() {
+      var pos = window.scrollY + 120;
+      var current = targets[0];
+      targets.forEach(function (el) {
+        if (el.offsetTop <= pos) current = el;
+      });
+      links.forEach(function (a) { a.classList.remove('active'); });
+      if (current && map[current.id]) map[current.id].classList.add('active');
+    }
+
+    window.addEventListener('scroll', highlight, { passive: true });
+    highlight();
+  })();
+</script>
+</body>
+</html>
