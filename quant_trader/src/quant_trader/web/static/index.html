@@ -123,6 +123,56 @@
         </div>
       </div>
 
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>基本面数据</h2>
+            <p class="sub">下载指定指数成分股与季度财报快照（akshare），供各类基本面策略使用</p>
+          </div>
+        </div>
+        <form id="fundamentalForm" class="form">
+          <div class="form-grid">
+            <label class="field">
+              <span>指数代码 <em>如 000300 / 000905</em></span>
+              <input type="text" id="fdIndexCode" value="000300" maxlength="6">
+            </label>
+            <label class="field">
+              <span>抓取报告期数</span>
+              <input type="number" id="fdQuarters" value="13" min="1" max="40">
+            </label>
+            <label class="field">
+              <span>报告期截止 <em>留空为今天</em></span>
+              <input type="date" id="fdEnd">
+            </label>
+            <label class="field">
+              <span>输出目录</span>
+              <input type="text" id="fdOutDir" value="data_fundamentals">
+            </label>
+            <label class="field">
+              <span>成分股列表文件 <em>可直接输入新文件名</em></span>
+              <input type="text" id="fdUniverse" value="configs/hs300_universe.txt" list="universeFileList">
+              <datalist id="universeFileList"></datalist>
+            </label>
+          </div>
+          <p class="note">依赖 akshare，会逐只获取历史 PB，约需数分钟；回测历史区间时请填写“报告期截止”。成分股列表会写入上面指定的文件，输入框可从已有文件中快速选择。</p>
+          <div class="form-actions">
+            <button class="btn primary" type="submit" id="fdSubmit">下载基本面</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card task-card hidden" id="fundTaskCard">
+        <div class="card-head">
+          <div>
+            <h2>基本面下载进度</h2>
+            <p class="sub" id="fundTaskMessage">等待执行</p>
+          </div>
+          <span class="task-badge" id="fundTaskBadge">排队中</span>
+        </div>
+        <div class="progress"><div class="progress-bar" id="fundProgress"></div></div>
+        <pre class="console" id="fundConsole"></pre>
+      </div>
+
       <div class="card task-card hidden" id="downloadTaskCard">
         <div class="card-head">
           <div>

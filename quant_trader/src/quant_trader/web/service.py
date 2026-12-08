@@ -27,6 +27,7 @@ from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
+from quant_trader.data.fundamentals_fetch import fetch_all
 from quant_trader.data.sources import get_data_source
 from quant_trader.engine.engine import BacktestEngine
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
@@ -327,6 +328,7 @@ class WebService:
             "end_date": end,
             "initial_capital": 1_000_000.0,
             "benchmark": "000300.SH",
+            "benchmarks": ["000300.SH", "000016.SH"],
             "frequency": "1d",
             "universe": ["000001.SZ", "600000.SH"],
             "strategy": "dual_ma",
@@ -471,6 +473,39 @@ class WebService:
             item.pop("mtime", None)
         return items
 
+    def list_universe_files(self, directory: str | None = None) -> dict[str, Any]:
+        """列出可用的成分股列表文件（``*.txt``）。"""
+
+        base = self.resolve_path(directory or "configs")
+        items: list[dict[str, Any]] = []
+        if base.is_dir():
+            for path in sorted(base.glob("*.txt")):
+                if not path.is_file():
+                    continue
+                try:
+                    content = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                symbols = [line.strip() for line in content.splitlines() if line.strip()]
+                stat = path.stat()
+                try:
+                    display = str(path.relative_to(Path.cwd())).replace("\\", "/")
+                except ValueError:
+                    display = str(path).replace("\\", "/")
+                items.append(
+                    {
+                        "name": path.name,
+                        "path": display,
+                        "symbols": len(symbols),
+                        "size_kb": round(stat.st_size / 1024, 1),
+                        "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                            "%Y-%m-%d %H:%M"
+                        ),
+                    }
+                )
+        items.sort(key=lambda item: item["name"])
+        return {"items": items}
+
     @staticmethod
     def _parse_cache_name(stem: str) -> tuple[str, str, str]:
         """解析 ``{symbol}_{adjust}_{source}`` 形式的缓存文件名。"""
@@ -558,6 +593,36 @@ class WebService:
     def submit_backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
         cfg = self.build_config(payload)
         return self.tasks.submit("backtest", cfg.model_dump(mode="json"), self._run_backtest)
+
+    def submit_fundamentals(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建基本面快照下载任务（akshare）。"""
+
+        options = {
+            "quarters": int(payload.get("quarters") or 8),
+            "end": payload.get("end") or None,
+            "out_dir": str(payload.get("out_dir") or "data_fundamentals"),
+            "universe_file": str(payload.get("universe_file") or "configs/hs300_universe.txt"),
+            "index_code": str(payload.get("index_code") or "000300").strip(),
+        }
+        return self.tasks.submit("fundamentals", options, self._run_fundamentals)
+
+    def _run_fundamentals(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        end = payload.get("end")
+        end_date = date.fromisoformat(str(end)) if end else None
+        task.log("开始抓取基本面数据（akshare，逐只获取历史 PB）")
+        result = fetch_all(
+            out_dir=payload.get("out_dir", "data_fundamentals"),
+            universe_file=payload.get("universe_file", "configs/hs300_universe.txt"),
+            quarters=int(payload.get("quarters", 8)),
+            end=end_date,
+            index_code=payload.get("index_code", "000300"),
+            log=task.log,
+            progress=task.set_progress,
+        )
+        task.log(
+            f"完成：{result['codes']} 只成分股，{len(result['snapshots'])} 期快照 -> {result['out_dir']}"
+        )
+        return result
 
     def run_download(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         """同步执行下载（供测试直接调用）。"""
@@ -655,6 +720,7 @@ class WebService:
                 result.trades,
                 report_path,
                 title=f"回测报告 - {cfg.strategy}",
+                benchmarks=result.benchmarks,
             )
         self.register_report(report_path)
         task.log(f"报告已生成: {report_path}")
@@ -696,6 +762,7 @@ class WebService:
             "metrics": metrics_data,
             "equity": self._to_points(equity),
             "drawdown": self._to_points(drawdown),
+            "benchmarks": self._benchmark_points(result.benchmarks, equity),
             "trades": trades,
             "report": {
                 "name": filename,
@@ -727,6 +794,23 @@ class WebService:
                 continue
             points.append({"date": index.strftime("%Y-%m-%d"), "value": round(number, 6)})
         return points
+
+    def _benchmark_points(
+        self, benchmarks: dict[str, pd.Series], equity: pd.Series
+    ) -> dict[str, Any]:
+        """把对比基准对齐到策略净值日期，返回净值与回撤序列。"""
+
+        result: dict[str, Any] = {}
+        for symbol, series in (benchmarks or {}).items():
+            aligned = series.reindex(equity.index, method="ffill").ffill().bfill()
+            if aligned.isna().all():
+                continue
+            drawdown = aligned / aligned.cummax() - 1.0
+            result[symbol] = {
+                "equity": self._to_points(aligned),
+                "drawdown": self._to_points(drawdown),
+            }
+        return result
 
     # ------------------------------------------------------------------ 聚合
     def bootstrap(self) -> dict[str, Any]:

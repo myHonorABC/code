@@ -141,6 +141,10 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 cache_dir = (query.get("cache_dir") or [None])[0]
                 self._send_json(self.server.service.list_data(cache_dir))
                 return
+            if path == "/api/universe-files":
+                directory = (query.get("dir") or [None])[0]
+                self._send_json(self.server.service.list_universe_files(directory))
+                return
             if path == "/api/reports":
                 report_dir = (query.get("report_dir") or [None])[0]
                 self._send_json(self.server.service.list_reports(report_dir))
@@ -184,6 +188,11 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/backtest":
                 payload = self._read_json()
                 task = service.submit_backtest(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/fundamentals":
+                payload = self._read_json()
+                task = service.submit_fundamentals(payload)
                 self._send_json(task, HTTPStatus.ACCEPTED)
                 return
             if path == "/api/configs":

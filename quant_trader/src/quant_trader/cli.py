@@ -75,7 +75,12 @@ def backtest(
 
     out = output or Path(cfg.report_dir) / f"report_{cfg.strategy}.html"
     path = generate_report(
-        metrics, equity, result.trades, out, title=f"回测报告 - {cfg.strategy}"
+        metrics,
+        equity,
+        result.trades,
+        out,
+        title=f"回测报告 - {cfg.strategy}",
+        benchmarks=result.benchmarks,
     )
     typer.echo(f"报告已生成: {path}")
 

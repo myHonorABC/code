@@ -22,15 +22,43 @@ from quant_trader.data.models import Trade  # noqa: E402
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
 
+# 图表用英文标签，避免 matplotlib 缺少中文字体导致方块
+_BENCH_LABELS = {
+    "000300.SH": "HS300",
+    "000016.SH": "SSE50",
+    "000905.SH": "CSI500",
+    "000852.SH": "CSI1000",
+}
+_BENCH_COLORS = ["#f59e0b", "#10b981", "#8b5cf6", "#ef4444"]
 
-def _plot_equity(equity_curve) -> str:
-    """绘制净值曲线，返回 base64 PNG。"""
+
+def _bench_label(symbol: str) -> str:
+    return _BENCH_LABELS.get(symbol.upper(), symbol)
+
+
+def _plot_equity(equity_curve, benchmarks: dict | None = None) -> str:
+    """绘制净值曲线（含对比基准），返回 base64 PNG。"""
 
     fig, ax = plt.subplots(figsize=(10, 4))
-    ax.plot(equity_curve.index, equity_curve.values, color="#1f77b4", linewidth=1.5)
+    ax.plot(
+        equity_curve.index, equity_curve.values, color="#1f77b4", linewidth=1.6, label="Strategy"
+    )
+    for index, (symbol, series) in enumerate((benchmarks or {}).items()):
+        aligned = series.reindex(equity_curve.index, method="ffill")
+        ax.plot(
+            aligned.index,
+            aligned.values,
+            color=_BENCH_COLORS[index % len(_BENCH_COLORS)],
+            linewidth=1.1,
+            linestyle="--",
+            alpha=0.9,
+            label=_bench_label(symbol),
+        )
     ax.set_title("Equity Curve")
     ax.set_ylabel("Net Value")
     ax.grid(True, alpha=0.3)
+    if benchmarks:
+        ax.legend(loc="upper left", fontsize=9, frameon=False)
     fig.tight_layout()
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=100)
@@ -39,16 +67,30 @@ def _plot_equity(equity_curve) -> str:
     return base64.b64encode(buf.read()).decode("ascii")
 
 
-def _plot_drawdown(equity_curve) -> str:
-    """绘制回撤曲线，返回 base64 PNG。"""
+def _plot_drawdown(equity_curve, benchmarks: dict | None = None) -> str:
+    """绘制回撤曲线（含对比基准），返回 base64 PNG。"""
 
     running_max = equity_curve.cummax()
     dd = equity_curve / running_max - 1.0
     fig, ax = plt.subplots(figsize=(10, 3))
-    ax.fill_between(dd.index, dd.values, 0, color="#d62728", alpha=0.4)
+    ax.fill_between(dd.index, dd.values, 0, color="#d62728", alpha=0.4, label="Strategy")
+    for index, (symbol, series) in enumerate((benchmarks or {}).items()):
+        aligned = series.reindex(equity_curve.index, method="ffill")
+        bench_dd = aligned / aligned.cummax() - 1.0
+        ax.plot(
+            bench_dd.index,
+            bench_dd.values,
+            color=_BENCH_COLORS[index % len(_BENCH_COLORS)],
+            linewidth=1.0,
+            linestyle="--",
+            alpha=0.9,
+            label=_bench_label(symbol),
+        )
     ax.set_title("Drawdown")
     ax.set_ylabel("Drawdown")
     ax.grid(True, alpha=0.3)
+    if benchmarks:
+        ax.legend(loc="lower left", fontsize=9, frameon=False)
     fig.tight_layout()
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=100)
@@ -63,6 +105,7 @@ def generate_report(
     trades: list[Trade],
     output_path: str | Path,
     title: str = "Backtest Report",
+    benchmarks: dict | None = None,
 ) -> Path:
     """生成 HTML 回测报告并返回文件路径。"""
 
@@ -92,8 +135,8 @@ def generate_report(
         title=title,
         generated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         metrics=metrics.to_dict(),
-        equity_img=_plot_equity(equity_curve) if not equity_curve.empty else "",
-        drawdown_img=_plot_drawdown(equity_curve) if not equity_curve.empty else "",
+        equity_img=_plot_equity(equity_curve, benchmarks) if not equity_curve.empty else "",
+        drawdown_img=_plot_drawdown(equity_curve, benchmarks) if not equity_curve.empty else "",
         trades=trade_rows,
     )
     output_path.write_text(html, encoding="utf-8")

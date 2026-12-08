@@ -78,6 +78,8 @@ class BacktestConfig(BaseSettings):
     end_date: date
     initial_capital: float = 1_000_000.0
     benchmark: str = "000300.SH"
+    # 额外对比基准（只用于报告图表，不参与超额收益计算）
+    benchmarks: list[str] = Field(default_factory=list)
     universe: list[str] = Field(default_factory=list)
     # 标的列表文件：universe 为空时从该文件逐行读取（# 开头为注释）
     universe_file: str | None = None

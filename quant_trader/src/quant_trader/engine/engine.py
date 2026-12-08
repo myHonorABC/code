@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -38,6 +39,8 @@ class BacktestResult:
     orders: list[Order] = field(default_factory=list)
     # 基准净值曲线（归一化，初始为 1.0），未配置或取数失败时为 None
     benchmark: pd.Series | None = None
+    # 图表对比基准：symbol -> 归一化净值曲线
+    benchmarks: dict[str, pd.Series] = field(default_factory=dict)
 
     @property
     def equity_curve(self) -> pd.Series:
@@ -200,32 +203,49 @@ class BacktestEngine:
             self.risk.update_equity(snap.total_value)
 
         self.strategy.on_finish()
+        benchmarks: dict[str, pd.Series] = {}
+        for symbol in self.config.benchmarks:
+            series = self._load_benchmark_series(source, symbol)
+            if series is not None:
+                benchmarks[symbol] = series
         return BacktestResult(
             config=self.config,
             snapshots=self.account.snapshots,
             trades=self.account.trades,
             orders=self.orders,
             benchmark=self._load_benchmark(source),
+            benchmarks=benchmarks,
         )
 
     def _load_benchmark(self, source) -> pd.Series | None:
-        """加载基准收盘价并归一化；失败时不影响主回测。"""
+        """加载主基准收盘价并归一化；失败时不影响主回测。"""
 
-        if not self.config.benchmark:
+        return self._load_benchmark_series(source, self.config.benchmark)
+
+    def _load_benchmark_series(self, source, symbol: str) -> pd.Series | None:
+        """加载指定基准（指数）收盘价并归一化。"""
+
+        if not symbol:
             return None
-        try:
-            df = self._feed.cache.load(
-                source,
-                self.config.benchmark,
-                self.config.start_date,
-                self.config.end_date,
-                self.config.data.adjust,
-            )
-        except Exception as exc:  # 基准属可选数据，取数失败只告警
-            logger.warning("基准 %s 加载失败: %s", self.config.benchmark, exc)
-            return None
+        df = None
+        for attempt in range(2):
+            try:
+                df = self._feed.cache.load(
+                    source,
+                    symbol,
+                    self.config.start_date,
+                    self.config.end_date,
+                    self.config.data.adjust,
+                )
+                break
+            except Exception as exc:  # 基准属可选数据，取数失败只告警
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                logger.warning("基准 %s 加载失败: %s", symbol, exc)
+                return None
         if df.empty:
-            logger.warning("基准 %s 无行情数据", self.config.benchmark)
+            logger.warning("基准 %s 无行情数据", symbol)
             return None
         close = df.set_index("datetime")["close"].sort_index()
         return close / close.iloc[0]

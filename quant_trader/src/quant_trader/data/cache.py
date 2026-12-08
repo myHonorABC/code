@@ -6,15 +6,22 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 
-from quant_trader.data.sources import DataSource
+from quant_trader.data.sources import DataSource, get_data_source
+
+logger = logging.getLogger(__name__)
 
 # 缓存首尾日期允许的偏差：容忍周末、节假日导致的端点偏移
 _COVERAGE_TOLERANCE_DAYS = 10
+
+# 主数据源失败时按顺序尝试的备用源
+_FALLBACK_SOURCES = ("akshare", "xueqiu")
 
 
 class DataCache:
@@ -58,22 +65,66 @@ class DataCache:
                 if not sub.empty:
                     return sub.reset_index(drop=True)
 
-        df = source.get_daily(symbol, start, end, adjust=adjust)
+        df = self._fetch_with_fallback(source, symbol, start, end, adjust)
         if df.empty:
             return df
         self._merge_save(path, df)
         return df
 
+    def _fetch_with_fallback(
+        self, source: DataSource, symbol: str, start: date, end: date, adjust: str
+    ) -> pd.DataFrame:
+        """拉取行情：主数据源重试一次，仍失败则切换备用源。
+
+        雪球对批量请求较敏感（首页会话偶发 400），东财也会限流；
+        两个源互为备份可以显著降低单只标的下载失败率。
+        备用源的数据仍以主源文件名落盘，后续回测可直接命中缓存。
+        """
+
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                return source.get_daily(symbol, start, end, adjust=adjust)
+            except Exception as exc:  # noqa: BLE001 - 失败后尝试备用源
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(1.0)
+
+        for name in _FALLBACK_SOURCES:
+            if name == source.name:
+                continue
+            try:
+                frame = get_data_source(name).get_daily(symbol, start, end, adjust=adjust)
+            except Exception:  # noqa: BLE001 - 备用源失败时继续尝试下一个
+                continue
+            if not frame.empty:
+                logger.warning(
+                    "行情源 %s 获取 %s 失败（%s），已改用 %s", source.name, symbol, last_exc, name
+                )
+                return frame
+        raise last_exc if last_exc else RuntimeError(f"{symbol} 行情获取失败")
+
     @staticmethod
     def _covers(df: pd.DataFrame, start: date, end: date) -> bool:
-        """判断缓存首尾日期是否覆盖 ``[start, end]``（容忍节假日缺口）。"""
+        """判断缓存是否连续覆盖 ``[start, end]``（容忍节假日缺口）。
+
+        除了首尾日期，还检查区间内是否存在超过 60 天的空洞，
+        避免“只有 2022 和 2026 数据”的缓存被误判为覆盖 2024。
+        """
 
         if df.empty:
             return False
-        first = df["datetime"].min().date()
-        last = df["datetime"].max().date()
+        dates = pd.to_datetime(df["datetime"])
+        mask = (dates.dt.date >= start) & (dates.dt.date <= end)
+        sub = dates[mask].sort_values().drop_duplicates()
+        if sub.empty:
+            return False
         tol = timedelta(days=_COVERAGE_TOLERANCE_DAYS)
-        return first <= start + tol and last >= end - tol
+        first = sub.iloc[0].date()
+        last = sub.iloc[-1].date()
+        if first > start + tol or last < end - tol:
+            return False
+        return not (sub.diff().dt.days > 60).any()
 
     def _merge_save(self, path: Path, df: pd.DataFrame) -> None:
         """与已有缓存合并去重后落盘。"""

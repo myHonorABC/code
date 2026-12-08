@@ -178,12 +178,19 @@ class XueQiuSource(DataSource):
 
         last_exc: Exception | None = None
         for attempt in range(self._retries):
-            self._init_session()
             try:
+                # 首页会话也纳入重试：首页偶发 400/限流时重建会话再试
+                self._init_session()
                 req = urllib.request.Request(url, headers=self._headers())
                 with self._opener.open(req, timeout=self._timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
-            except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as exc:
+            except (
+                urllib.error.HTTPError,
+                urllib.error.URLError,
+                OSError,
+                ValueError,
+                ConnectionError,
+            ) as exc:
                 last_exc = exc
                 # Cookie 失效 / 被限流：作废会话后重试
                 self._session_ready = False

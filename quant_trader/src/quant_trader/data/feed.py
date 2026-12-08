@@ -62,6 +62,7 @@ class DataFeed:
 
     def _load(self) -> None:
         all_times: set[datetime] = set()
+        skipped: list[str] = []
         for sym in self.symbols:
             try:
                 df = self.cache.load(
@@ -69,6 +70,7 @@ class DataFeed:
                 )
             except Exception as exc:  # noqa: BLE001 - 单标的失败不应中断整体回测
                 logger.warning("标的 %s 行情加载失败，已跳过: %s", sym, exc)
+                skipped.append(sym)
                 continue
             if df.empty:
                 logger.warning("标的 %s 在 %s ~ %s 无行情数据，已跳过", sym, self.start, self.end)
@@ -93,6 +95,12 @@ class DataFeed:
             df["limit_down"] = (prev_close * (1 - pct)).round(2)
             self._data[sym] = df
             all_times.update(df.index.to_pydatetime())
+        if skipped:
+            logger.warning(
+                "共 %d 个标的行情加载失败，本次回测仅使用 %d 个标的，结果可能失真",
+                len(skipped),
+                len(self._data),
+            )
         self._timeline = sorted(all_times)
 
     @property

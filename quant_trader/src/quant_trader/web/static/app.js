@@ -171,6 +171,7 @@ async function init() {
     fillConfigSelect(state.configs);
     renderDataTable(boot.data || []);
     renderReportsTable(boot.reports || []);
+    loadUniverseFiles();
     if (boot.last_result) renderReport(boot.last_result);
   } catch (error) {
     setServerState(false);
@@ -184,6 +185,7 @@ function bindEvents() {
   });
 
   $('downloadForm').addEventListener('submit', handleDownload);
+  $('fundamentalForm').addEventListener('submit', handleFundamentalDownload);
   $('configForm').addEventListener('submit', handleBacktest);
   $('dlFromConfig').addEventListener('click', () => {
     try {
@@ -345,6 +347,10 @@ function collectConfig() {
     end_date: end,
     initial_capital: numberValue('cfgCapital', { label: '初始资金' }),
     benchmark: valueOf('cfgBenchmark') || '000300.SH',
+    benchmarks: (state.currentConfig && state.currentConfig.benchmarks) || [
+      '000300.SH',
+      '000016.SH',
+    ],
     frequency: '1d',
     universe,
     strategy: valueOf('cfgStrategy'),
@@ -462,10 +468,27 @@ async function refreshData() {
   try {
     const items = await api(`/api/data?cache_dir=${encodeURIComponent(currentCacheDir())}`);
     renderDataTable(items);
+    loadUniverseFiles();
     toast('缓存列表已刷新', 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
+}
+
+async function loadUniverseFiles() {
+  try {
+    const payload = await api('/api/universe-files?dir=configs');
+    renderUniverseFiles(payload.items || []);
+  } catch (error) {
+    console.warn('成分股列表加载失败', error);
+  }
+}
+
+function renderUniverseFiles(items) {
+  const list = $('universeFileList');
+  list.innerHTML = items
+    .map((item) => `<option value="${escapeHtml(item.path)}"></option>`)
+    .join('');
 }
 
 async function refreshReports() {
@@ -565,6 +588,34 @@ async function handleDownload(event) {
     } else {
       toast('行情数据下载完成', 'success');
     }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function handleFundamentalDownload(event) {
+  event.preventDefault();
+  try {
+    const payload = {
+      index_code: $('fdIndexCode').value.trim() || '000300',
+      quarters: Number($('fdQuarters').value || 13),
+      end: $('fdEnd').value || null,
+      out_dir: $('fdOutDir').value.trim() || 'data_fundamentals',
+      universe_file: $('fdUniverse').value.trim() || 'configs/hs300_universe.txt',
+    };
+    const task = await runTask({
+      url: '/api/fundamentals',
+      payload,
+      card: $('fundTaskCard'),
+      badge: $('fundTaskBadge'),
+      messageEl: $('fundTaskMessage'),
+      progressEl: $('fundProgress'),
+      consoleEl: $('fundConsole'),
+      button: $('fdSubmit'),
+    });
+    const result = task.result || {};
+    const count = (result.snapshots || []).length;
+    toast(`基本面下载完成：${count} 期快照`, 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -748,17 +799,28 @@ const CHART_FONT = '11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-seri
 
 function drawReportCharts(result) {
   if (!result) return;
+  const benchmarks = result.benchmarks || {};
+  const benchColors = { '000300.SH': '#f59e0b', '000016.SH': '#10b981' };
+  const benchLabels = { '000300.SH': '沪深300', '000016.SH': '上证50' };
+  const seriesOf = (key) =>
+    Object.keys(benchmarks).map((symbol) => ({
+      label: benchLabels[symbol] || symbol,
+      color: benchColors[symbol] || '#94a3b8',
+      points: (benchmarks[symbol] && benchmarks[symbol][key]) || [],
+    }));
   drawLineChart($('equityChart'), result.equity || [], {
     color: '#2563eb',
     fillColor: 'rgba(37, 99, 235, 0.12)',
     baseline: 1,
     kind: 'equity',
+    series: seriesOf('equity'),
   });
   drawLineChart($('drawdownChart'), result.drawdown || [], {
     color: '#dc2626',
     fillColor: 'rgba(220, 38, 38, 0.12)',
     baseline: 0,
     kind: 'drawdown',
+    series: seriesOf('drawdown'),
   });
 }
 
@@ -847,9 +909,16 @@ function renderChart(canvas) {
   const plotW = Math.max(width - pad.left - pad.right, 10);
   const plotH = Math.max(height - pad.top - pad.bottom, 10);
   const values = points.map((point) => Number(point.value));
+  const extras = (options.series || []).filter(
+    (item) => item && Array.isArray(item.points) && item.points.length
+  );
+  const allValues = values.slice();
+  extras.forEach((item) => {
+    item.points.forEach((point) => allValues.push(Number(point.value)));
+  });
   const baseline = Number(options.baseline ?? values[0]);
-  let min = Math.min(...values, baseline);
-  let max = Math.max(...values, baseline);
+  let min = Math.min(...allValues, baseline);
+  let max = Math.max(...allValues, baseline);
   if (!Number.isFinite(min) || !Number.isFinite(max) || max - min < 1e-9) {
     const delta = Math.abs(max) * 0.01 || 0.01;
     min -= delta;
@@ -921,6 +990,22 @@ function renderChart(canvas) {
   ctx.lineCap = 'round';
   ctx.stroke();
 
+  // 对比基准曲线（虚线）
+  extras.forEach((item) => {
+    ctx.beginPath();
+    item.points.forEach((point, index) => {
+      const x = xFor(index);
+      const y = yFor(Number(point.value));
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = item.color || '#94a3b8';
+    ctx.lineWidth = 1.1;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  });
+
   // X 轴日期
   const labelIndices = Array.from(
     new Set([
@@ -937,6 +1022,28 @@ function renderChart(canvas) {
     const date = String(points[index].date || '');
     ctx.fillText(date.length >= 10 ? date.slice(5) : date, xFor(index), pad.top + plotH + 8);
   });
+
+  // 图例（策略 + 对比基准）
+  if (extras.length) {
+    let legendX = pad.left + 8;
+    const legendY = pad.top + 7;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = CHART_FONT;
+    extras.forEach((item) => {
+      ctx.beginPath();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = item.color || '#94a3b8';
+      ctx.lineWidth = 1.3;
+      ctx.moveTo(legendX, legendY);
+      ctx.lineTo(legendX + 14, legendY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#64748b';
+      ctx.fillText(item.label, legendX + 18, legendY);
+      legendX += 18 + ctx.measureText(item.label).width + 14;
+    });
+  }
 
   // 鼠标悬浮提示
   if (chart.hover !== null && points[chart.hover]) {

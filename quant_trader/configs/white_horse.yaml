@@ -10,6 +10,8 @@ start_date: 2022-01-01
 end_date: 2024-12-31
 initial_capital: 1000000
 benchmark: "000300.SH"
+# 图表对比基准（不参与超额收益计算）
+benchmarks: ["000300.SH", "000016.SH"]
 
 # 从文件读取沪深300 成分股（首行为基准指数 000300.SH）
 universe_file: "hs300_universe.txt"
