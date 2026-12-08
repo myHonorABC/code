@@ -50,6 +50,13 @@
   </div>
   {% endif %}
 
+  {% if return_img %}
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">收益率曲线</h2>
+    <img src="data:image/png;base64,{{ return_img }}" alt="Cumulative Return">
+  </div>
+  {% endif %}
+
   {% if drawdown_img %}
   <div class="card">
     <h2 style="font-size:16px;margin-top:0;">回撤曲线</h2>

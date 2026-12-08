@@ -14,6 +14,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Callable
 
 import pandas as pd
 
@@ -57,7 +58,13 @@ class BacktestResult:
 class BacktestEngine:
     """回测引擎。"""
 
-    def __init__(self, config: BacktestConfig, strategy: Strategy | None = None) -> None:
+    def __init__(
+        self,
+        config: BacktestConfig,
+        strategy: Strategy | None = None,
+        progress: Callable[[float, str], None] | None = None,
+        log: Callable[[str], None] | None = None,
+    ) -> None:
         self.config = config
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
         self.account = Account(config.initial_capital)
@@ -67,6 +74,9 @@ class BacktestEngine:
         self._pending: list[Order] = []
         self._feed: DataFeed | None = None
         self._ctx: StrategyContext | None = None
+        # 数据加载阶段的进度与日志回调（Web 任务使用，CLI 为 None）
+        self._progress = progress
+        self._log = log
 
     # ---------- 订单提交 ----------
     def _submit_order(self, order: Order) -> None:
@@ -169,6 +179,8 @@ class BacktestEngine:
             adjust=self.config.data.adjust,
             cache_dir=self.config.data.cache_dir,
             st_periods=st_periods,
+            progress=self._progress,
+            log=self._log,
         )
         self._ctx = StrategyContext(self._feed, self.account, self._submit_order)
         self.strategy.bind(self._ctx)

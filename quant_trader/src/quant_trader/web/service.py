@@ -288,6 +288,15 @@ class TaskManager:
         tasks.sort(key=lambda t: t.created_at, reverse=True)
         return [t.to_dict() for t in tasks]
 
+    def has_active(self, kind: str) -> bool:
+        """是否存在指定类型的未完成任务。"""
+
+        with self._lock:
+            return any(
+                t.kind == kind and t.status in {"pending", "running"}
+                for t in self._tasks.values()
+            )
+
     def _prune(self) -> None:
         if len(self._tasks) <= self._MAX_TASKS:
             return
@@ -629,6 +638,8 @@ class WebService:
         return self.tasks.submit("download", cfg.model_dump(mode="json"), self._run_download)
 
     def submit_backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.tasks.has_active("backtest"):
+            raise ValueError("已有回测任务正在执行，请等待完成后再提交")
         cfg = self.build_config(payload)
         return self.tasks.submit("backtest", cfg.model_dump(mode="json"), self._run_backtest)
 
@@ -729,11 +740,11 @@ class WebService:
 
     def _run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         cfg = BacktestConfig(**payload)
-        task.set_progress(0.1, "加载行情数据…")
+        task.set_progress(0.05, "加载行情数据…")
         task.log(f"开始回测: {cfg.strategy} | {cfg.start_date} ~ {cfg.end_date}")
         task.log(f"标的: {', '.join(cfg.universe)}")
 
-        engine = BacktestEngine(cfg)
+        engine = BacktestEngine(cfg, progress=task.set_progress, log=task.log)
         result = engine.run()
         if not result.snapshots:
             raise RuntimeError("回测区间内没有可用行情，请先下载数据或调整回测日期")

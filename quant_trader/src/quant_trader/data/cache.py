@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -74,21 +73,18 @@ class DataCache:
     def _fetch_with_fallback(
         self, source: DataSource, symbol: str, start: date, end: date, adjust: str
     ) -> pd.DataFrame:
-        """拉取行情：主数据源重试一次，仍失败则切换备用源。
+        """拉取行情：主数据源失败后立即切换备用源。
 
-        雪球对批量请求较敏感（首页会话偶发 400），东财也会限流；
-        两个源互为备份可以显著降低单只标的下载失败率。
+        主源本身已内置重试（雪球会重建会话），这里不再叠加二次尝试，
+        避免单个失败标的耗时过长（批量回测时会被放大数百倍）。
         备用源的数据仍以主源文件名落盘，后续回测可直接命中缓存。
         """
 
         last_exc: Exception | None = None
-        for attempt in range(2):
-            try:
-                return source.get_daily(symbol, start, end, adjust=adjust)
-            except Exception as exc:  # noqa: BLE001 - 失败后尝试备用源
-                last_exc = exc
-                if attempt == 0:
-                    time.sleep(1.0)
+        try:
+            return source.get_daily(symbol, start, end, adjust=adjust)
+        except Exception as exc:  # noqa: BLE001 - 失败后尝试备用源
+            last_exc = exc
 
         for name in _FALLBACK_SOURCES:
             if name == source.name:

@@ -110,8 +110,10 @@ class XueQiuSource(DataSource):
 
     直接调用雪球公开行情接口 ``/v5/stock/chart/kline.json``：
 
-    - 无需注册账号：首次请求会自动访问雪球首页获取 ``xq_a_token`` Cookie，
+    - 无需注册账号：首次请求会自动访问雪球行情页获取 ``xq_a_token`` Cookie，
       之后复用同一会话；若被限流（HTTP 400/429）会自动重建会话并重试；
+    - 注意：雪球首页 ``/`` 已不再下发 ``xq_a_token``，必须访问 ``/hq`` 或
+      ``/about`` 才会种下该 Cookie，否则行情接口统一返回 400（错误码 400016）；
     - 也可在配置中显式提供 ``data.token``（即浏览器 Cookie 中的
       ``xq_a_token`` 值），适合无首页访问权限或频繁请求的场景；
     - 单次请求即可返回上万根日线，长区间回测无需分页。
@@ -124,7 +126,9 @@ class XueQiuSource(DataSource):
     name = "xueqiu"
 
     BASE_URL = "https://stock.xueqiu.com/v5/stock/chart/kline.json"
-    HOME_URL = "https://xueqiu.com/"
+    # 雪球首页已不再种下 xq_a_token，/hq 与 /about 才会下发鉴权 Cookie
+    HOME_URL = "https://xueqiu.com/hq"
+    WARMUP_URLS = ("https://xueqiu.com/hq", "https://xueqiu.com/about")
     USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -160,18 +164,30 @@ class XueQiuSource(DataSource):
         return headers
 
     def _init_session(self) -> None:
-        """访问雪球首页以获取行情接口所需的 Cookie。"""
+        """访问雪球页面以获取行情接口所需的 Cookie。
+
+        首页 ``/`` 不再下发 ``xq_a_token``，这里依次尝试 ``/hq``、``/about``，
+        确认拿到鉴权 Cookie 后再发起行情请求。
+        """
 
         if self._token:
             self._session_ready = True
             return
-        try:
-            req = urllib.request.Request(self.HOME_URL, headers=self._headers())
-            with self._opener.open(req, timeout=self._timeout) as resp:
-                resp.read()
-        except (urllib.error.URLError, OSError) as exc:
-            raise ConnectionError(f"访问雪球首页失败，请检查网络: {exc}") from exc
-        self._session_ready = True
+        last_exc: Exception | None = None
+        for url in self.WARMUP_URLS:
+            try:
+                req = urllib.request.Request(url, headers=self._headers())
+                with self._opener.open(req, timeout=self._timeout) as resp:
+                    resp.read()
+            except (urllib.error.URLError, OSError) as exc:
+                last_exc = exc
+                continue
+            if any(cookie.name == "xq_a_token" for cookie in self._cookie_jar):
+                self._session_ready = True
+                return
+        if last_exc is not None:
+            raise ConnectionError(f"访问雪球页面失败，请检查网络: {last_exc}") from last_exc
+        raise ConnectionError("雪球未下发鉴权 Cookie（xq_a_token），请稍后重试或在配置中填写 data.token")
 
     def _request(self, url: str) -> dict[str, Any]:
         """带重试的 GET 请求，返回解析后的 JSON。"""

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime
-from typing import Iterator
+from typing import Callable, Iterator
 
 import pandas as pd
 
@@ -46,6 +46,8 @@ class DataFeed:
         cache_dir: str = "data_cache",
         use_cache: bool = True,
         st_periods: dict[str, list[tuple[date, date]]] | None = None,
+        progress: Callable[[float, str], None] | None = None,
+        log: Callable[[str], None] | None = None,
     ) -> None:
         self.source = source
         self.symbols = symbols
@@ -55,6 +57,8 @@ class DataFeed:
         self.cache = DataCache(cache_dir)
         self.use_cache = use_cache
         self.st_periods = {s.upper(): v for s, v in (st_periods or {}).items()}
+        self._progress = progress
+        self._log = log
         # symbol -> DataFrame(index=datetime)
         self._data: dict[str, pd.DataFrame] = {}
         self._timeline: list[datetime] = []
@@ -63,17 +67,26 @@ class DataFeed:
     def _load(self) -> None:
         all_times: set[datetime] = set()
         skipped: list[str] = []
-        for sym in self.symbols:
+        total = max(len(self.symbols), 1)
+        for index, sym in enumerate(self.symbols, 1):
+            if self._progress:
+                # 数据加载占总进度的 5% ~ 60%，逐只上报便于前端展示
+                self._progress(0.05 + 0.55 * (index - 1) / total, f"加载行情 {sym}（{index}/{total}）")
             try:
                 df = self.cache.load(
                     self.source, sym, self.start, self.end, self.adjust, self.use_cache
                 )
             except Exception as exc:  # noqa: BLE001 - 单标的失败不应中断整体回测
                 logger.warning("标的 %s 行情加载失败，已跳过: %s", sym, exc)
+                if self._log:
+                    self._log(f"[{sym}] 行情加载失败，已跳过: {exc}")
                 skipped.append(sym)
                 continue
             if df.empty:
                 logger.warning("标的 %s 在 %s ~ %s 无行情数据，已跳过", sym, self.start, self.end)
+                if self._log:
+                    self._log(f"[{sym}] 无行情数据，已跳过")
+                skipped.append(sym)
                 continue
             df = df.set_index("datetime").sort_index()
             # 用前收盘价推算涨跌停价，供撮合器做涨跌停约束
@@ -101,6 +114,10 @@ class DataFeed:
                 len(skipped),
                 len(self._data),
             )
+            if self._log:
+                self._log(
+                    f"数据加载完成：可用 {len(self._data)} 个标的，加载失败 {len(skipped)} 个"
+                )
         self._timeline = sorted(all_times)
 
     @property

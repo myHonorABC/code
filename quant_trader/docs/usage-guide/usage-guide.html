@@ -642,7 +642,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
     <li>命中条件：缓存首尾日期<strong>覆盖</strong>所需区间（允许 10 天偏差以容忍周末/节假日），且区间内不存在超过 60 天的空洞。</li>
     <li>未命中时回源下载，并与已有缓存合并去重后落盘。</li>
     <li>扩大区间会自动补数据，不会再出现"返回旧区间子集"的静默截断。</li>
-    <li>雪球首页偶发 400 时会自动重建会话重试；仍失败则自动切换到备用源（akshare），数据仍以主源文件名落盘，后续回测直接命中缓存。</li>
+    <li>雪球会话会自动访问 <code class="inline">/hq</code> 获取鉴权 Cookie（<code class="inline">xq_a_token</code>），失败时重建会话重试；仍失败则自动切换到备用源（akshare），数据仍以主源文件名落盘，后续回测直接命中缓存。</li>
   </ul>
 
   <h3>5.3 刷新数据的三种方式</h3>
@@ -850,7 +850,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
       <tbody>
         <tr><td>数据下载</td><td>行情下载（数据源、复权、日期、标的）与基本面数据下载（指数代码、成分股列表文件）；展示进度、日志、本地行情缓存与已下载的基本面快照</td></tr>
         <tr><td>回测配置</td><td>区间、资金、标的、策略参数、成本、风控；支持载入/保存 YAML</td></tr>
-        <tr><td>回测报告</td><td>指标卡、净值与回撤曲线（含额外基准虚线）、成交明细搜索、历史报告入口</td></tr>
+        <tr><td>回测报告</td><td>指标卡、净值/收益率/回撤曲线（含额外基准虚线）、成交明细搜索、历史报告入口</td></tr>
       </tbody>
     </table>
   </div>
@@ -883,7 +883,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
 
   <ul>
     <li>默认路径：<code class="inline">reports/report_&lt;策略名&gt;.html</code>，可在配置中改 <code class="inline">report_dir</code>，或用 <code class="inline">-o</code> 指定文件。</li>
-    <li>报告包含：绩效指标卡、净值曲线、回撤曲线、成交明细表。</li>
+    <li>报告包含：绩效指标卡、净值曲线、收益率曲线、回撤曲线、成交明细表。</li>
     <li>单文件 HTML，图片内嵌 base64，可直接分享或归档，无需服务器。</li>
     <li>Web 端「回测报告」页右上角「打开完整 HTML 报告」可直接跳转。</li>
   </ul>
@@ -914,8 +914,8 @@ pytest tests/test_cache.py -q</pre>
         </tr>
         <tr>
           <td>雪球接口 400 / 429</td>
-          <td>首页会话偶发 400，或请求过多被限流</td>
-          <td>程序会自动重建会话重试，仍失败则切换 akshare 备用源；也可在配置里填 <code>data.token</code>（Cookie 的 <code>xq_a_token</code>）</td>
+          <td>鉴权 Cookie 缺失（错误码 400016）或请求过多被限流</td>
+          <td>程序会自动访问 <code>/hq</code> 获取 <code>xq_a_token</code> 并重试；仍失败可在配置里填 <code>data.token</code>（浏览器 Cookie 的 <code>xq_a_token</code>），或改用 akshare</td>
         </tr>
         <tr>
           <td>akshare 报 push2 限流</td>

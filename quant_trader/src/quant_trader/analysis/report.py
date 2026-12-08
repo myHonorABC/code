@@ -67,6 +67,40 @@ def _plot_equity(equity_curve, benchmarks: dict | None = None) -> str:
     return base64.b64encode(buf.read()).decode("ascii")
 
 
+def _plot_return(equity_curve, benchmarks: dict | None = None) -> str:
+    """绘制累计收益率曲线（净值 - 1，含对比基准），返回 base64 PNG。"""
+
+    returns = (equity_curve - 1.0) * 100
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.plot(
+        returns.index, returns.values, color="#0f766e", linewidth=1.6, label="Strategy"
+    )
+    for index, (symbol, series) in enumerate((benchmarks or {}).items()):
+        aligned = series.reindex(equity_curve.index, method="ffill")
+        bench_returns = (aligned - 1.0) * 100
+        ax.plot(
+            bench_returns.index,
+            bench_returns.values,
+            color=_BENCH_COLORS[index % len(_BENCH_COLORS)],
+            linewidth=1.1,
+            linestyle="--",
+            alpha=0.9,
+            label=_bench_label(symbol),
+        )
+    ax.axhline(0, color="#94a3b8", linewidth=0.8, linestyle=":")
+    ax.set_title("Cumulative Return")
+    ax.set_ylabel("Return (%)")
+    ax.grid(True, alpha=0.3)
+    if benchmarks:
+        ax.legend(loc="upper left", fontsize=9, frameon=False)
+    fig.tight_layout()
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=100)
+    plt.close(fig)
+    buf.seek(0)
+    return base64.b64encode(buf.read()).decode("ascii")
+
+
 def _plot_drawdown(equity_curve, benchmarks: dict | None = None) -> str:
     """绘制回撤曲线（含对比基准），返回 base64 PNG。"""
 
@@ -136,6 +170,7 @@ def generate_report(
         generated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         metrics=metrics.to_dict(),
         equity_img=_plot_equity(equity_curve, benchmarks) if not equity_curve.empty else "",
+        return_img=_plot_return(equity_curve, benchmarks) if not equity_curve.empty else "",
         drawdown_img=_plot_drawdown(equity_curve, benchmarks) if not equity_curve.empty else "",
         trades=trade_rows,
     )

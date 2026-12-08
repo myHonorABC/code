@@ -847,12 +847,25 @@ function drawReportCharts(result) {
       color: benchColors[symbol] || '#94a3b8',
       points: (benchmarks[symbol] && benchmarks[symbol][key]) || [],
     }));
+  const toReturn = (points) =>
+    (points || []).map((point) => ({ ...point, value: Number(point.value) - 1 }));
   drawLineChart($('equityChart'), result.equity || [], {
     color: '#2563eb',
     fillColor: 'rgba(37, 99, 235, 0.12)',
     baseline: 1,
     kind: 'equity',
     series: seriesOf('equity'),
+  });
+  drawLineChart($('returnChart'), toReturn(result.equity), {
+    color: '#0f766e',
+    fillColor: 'rgba(15, 118, 110, 0.10)',
+    baseline: 0,
+    kind: 'return',
+    series: Object.keys(benchmarks).map((symbol) => ({
+      label: benchLabels[symbol] || symbol,
+      color: benchColors[symbol] || '#94a3b8',
+      points: toReturn(benchmarks[symbol] && benchmarks[symbol].equity),
+    })),
   });
   drawLineChart($('drawdownChart'), result.drawdown || [], {
     color: '#dc2626',
@@ -905,12 +918,12 @@ function bindChartEvents(canvas, chart) {
 }
 
 function chartValueLabel(value, kind) {
-  if (kind === 'drawdown') return `${(Number(value) * 100).toFixed(2)}%`;
+  if (kind === 'drawdown' || kind === 'return') return `${(Number(value) * 100).toFixed(2)}%`;
   return Number(value).toFixed(4);
 }
 
 function chartAxisLabel(value, kind) {
-  if (kind === 'drawdown') return `${(Number(value) * 100).toFixed(1)}%`;
+  if (kind === 'drawdown' || kind === 'return') return `${(Number(value) * 100).toFixed(1)}%`;
   const abs = Math.abs(Number(value));
   return Number(value).toFixed(abs >= 10 ? 1 : 3);
 }
