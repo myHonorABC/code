@@ -82,6 +82,8 @@ class DataFeed:
                         df.index <= pd.Timestamp(st_end)
                     )
                 pct[st_mask] = 0.05
+            # 首行没有前收盘，limit_* 为 NaN；get_bar 将其转为 None，
+            # 撮合器按“无涨跌停限制”处理，不能用 ffill/bfill 伪造前收
             prev_close = df["close"].shift(1)
             df["limit_up"] = (prev_close * (1 + pct)).round(2)
             df["limit_down"] = (prev_close * (1 - pct)).round(2)

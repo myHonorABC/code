@@ -46,7 +46,12 @@ def _max_drawdown(equity: pd.Series) -> float:
 
 
 def _win_rate(trades: list[Trade]) -> tuple[float, int]:
-    """按先进先出（FIFO）配对买入卖出，计算已平仓交易的胜率。"""
+    """按先进先出（FIFO）配对，逐批次统计已平仓交易的胜率。
+
+    每完成一个买入批次与卖出的配对即计为一笔已平仓交易，盈亏按该批次
+    股数计算并分摊卖出费用；一笔卖出跨多个买入批次时分别计胜负，
+    避免不同批次的盈亏相互抵消。
+    """
 
     lots: dict[str, deque[list[float]]] = defaultdict(deque)  # symbol -> [股数, 每股成本]
     wins = 0
@@ -58,24 +63,18 @@ def _win_rate(trades: list[Trade]) -> tuple[float, int]:
             continue
 
         remaining = t.quantity
-        realized = 0.0
-        matched = 0
         while remaining > 0 and lots[t.symbol]:
             lot = lots[t.symbol][0]
             qty = min(remaining, lot[0])
-            realized += (t.price - lot[1]) * qty
-            matched += qty
+            # 该批次的已实现盈亏，卖出费用按配对股数分摊
+            realized = (t.price - lot[1]) * qty - t.total_cost * qty / t.quantity
             lot[0] -= qty
             remaining -= qty
             if lot[0] <= 0:
                 lots[t.symbol].popleft()
-        if matched <= 0:
-            continue
-        # 卖出费用按配对股数分摊
-        realized -= t.total_cost * matched / t.quantity
-        closed += 1
-        if realized > 0:
-            wins += 1
+            closed += 1
+            if realized > 0:
+                wins += 1
     return (wins / closed if closed else 0.0), len(trades)
 
 
