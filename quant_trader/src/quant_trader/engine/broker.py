@@ -44,8 +44,31 @@ class Broker:
         tax = amount * self.cost.stamp_tax_rate if side == OrderSide.SELL else 0.0
         return commission, tax
 
-    def match(self, order: Order, bar: Bar, dt: datetime) -> Trade | None:
-        """尝试撮合订单，成功返回 Trade，否则返回 None 并更新订单状态。"""
+    def _affordable_quantity(self, quantity: int, price: float, cash: float) -> int:
+        """在现金约束下求最大可买股数（100 股整数倍，含手续费）。"""
+
+        qty = min(quantity, int(cash / price // LOT_SIZE * LOT_SIZE))
+        while qty > 0:
+            amount = price * qty
+            commission = max(amount * self.cost.commission_rate, self.cost.min_commission)
+            commission += amount * self.cost.transfer_fee_rate
+            if amount + commission <= cash:
+                break
+            qty -= LOT_SIZE
+        return max(qty, 0)
+
+    def match(
+        self,
+        order: Order,
+        bar: Bar,
+        dt: datetime,
+        cash: float | None = None,
+    ) -> Trade | None:
+        """尝试撮合订单。
+
+        返回 ``Trade`` 表示成交；返回 ``None`` 且订单仍为 ``PENDING`` 表示
+        继续挂单（限价单未触及），订单被置为 ``REJECTED`` 表示本次放弃。
+        """
 
         if order.quantity <= 0:
             order.status = OrderStatus.REJECTED
@@ -62,21 +85,41 @@ class Broker:
             order.reason = "跌停无法卖出"
             return None
 
-        # 成交价：市价单用收盘价，限价单用限价（简化：限价单按限价成交）
-        base_price = bar.close if order.order_type == OrderType.MARKET else (order.price or bar.close)
-        price = self._apply_slippage(base_price, order.side)
-        amount = price * order.quantity
+        if order.order_type == OrderType.LIMIT and order.price is not None:
+            # 限价单：价格未触及则继续挂单，成交价不劣于限价
+            if order.side == OrderSide.BUY:
+                if bar.low > order.price:
+                    return None
+                price = min(order.price, bar.open)
+            else:
+                if bar.high < order.price:
+                    return None
+                price = max(order.price, bar.open)
+        else:
+            # 市价单：信号在上一根 K 线收盘产生，以当前 K 线开盘价成交
+            price = self._apply_slippage(bar.open, order.side)
+
+        quantity = order.quantity
+        if order.side == OrderSide.BUY and cash is not None:
+            quantity = self._affordable_quantity(quantity, price, cash)
+            if quantity <= 0:
+                order.status = OrderStatus.REJECTED
+                order.reason = "资金不足"
+                return None
+
+        amount = price * quantity
         commission, tax = self._calc_fees(order.side, amount)
 
+        order.quantity = quantity
         order.status = OrderStatus.FILLED
-        order.filled_quantity = order.quantity
+        order.filled_quantity = quantity
         order.filled_price = price
         return Trade(
             trade_id=str(uuid.uuid4()),
             order_id=order.order_id,
             symbol=order.symbol,
             side=order.side,
-            quantity=order.quantity,
+            quantity=quantity,
             price=price,
             commission=commission,
             tax=tax,

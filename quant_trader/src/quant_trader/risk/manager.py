@@ -51,6 +51,7 @@ class RiskManager:
         total_value: float,
         position_value: float,
         current_price: float,
+        total_position_value: float = 0.0,
     ) -> RiskDecision:
         """校验订单是否通过风控。"""
 
@@ -60,22 +61,32 @@ class RiskManager:
 
         if self._halted:
             return RiskDecision(approved=False, reason="回撤熔断，禁止开仓")
+        if current_price <= 0:
+            return RiskDecision(approved=False, reason="价格非法")
 
         order_value = current_price * order.quantity
-        # 单票仓位上限
-        new_pos_value = position_value + order_value
-        if total_value > 0 and new_pos_value / total_value > self.config.max_position_pct:
-            max_value = self.config.max_position_pct * total_value - position_value
-            max_qty = int(max_value / current_price // 100 * 100) if current_price > 0 else 0
-            if max_qty <= 0:
-                return RiskDecision(approved=False, reason="超过单票仓位上限")
-            return RiskDecision(
-                approved=True,
-                reason="单票仓位超限，已缩减",
-                adjusted_quantity=max_qty,
+        # 允许新增的市值上限：单票上限与总仓位上限取更严格者
+        allowed_value = float("inf")
+        if total_value > 0:
+            allowed_value = min(
+                allowed_value,
+                self.config.max_position_pct * total_value - position_value,
             )
+            allowed_value = min(
+                allowed_value,
+                self.config.max_total_position_pct * total_value - total_position_value,
+            )
+        if order_value <= allowed_value:
+            return RiskDecision(approved=True)
 
-        return RiskDecision(approved=True)
+        max_qty = int(allowed_value / current_price // 100 * 100) if allowed_value > 0 else 0
+        if max_qty <= 0:
+            return RiskDecision(approved=False, reason="超过仓位上限")
+        return RiskDecision(
+            approved=True,
+            reason="仓位超限，已缩减",
+            adjusted_quantity=max_qty,
+        )
 
     def check_stop(self, pnl_pct: float) -> str | None:
         """检查止损止盈，返回触发原因或 None。"""

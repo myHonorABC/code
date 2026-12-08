@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quant Trader · 量化回测控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">QT</div>
+      <div class="brand-text">
+        <strong>Quant Trader</strong>
+        <span>量化回测控制台</span>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-item active" data-tab="download" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>数据下载</span>
+      </button>
+      <button class="nav-item" data-tab="config" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+        <span>回测配置</span>
+      </button>
+      <button class="nav-item" data-tab="report" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 16V9m4 7v-3m4 3V7"/></svg>
+        <span>回测报告</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="server-state">
+        <span class="status-dot" id="serverDot"></span>
+        <span id="serverText">正在连接本地服务…</span>
+      </div>
+      <p>本地运行 · 仅供量化研究与教学</p>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="pageTitle">数据下载</h1>
+        <p id="pageDesc">从雪球 / Tushare / AkShare / CSV 下载行情并缓存到本地。</p>
+      </div>
+      <div class="topbar-meta">
+        <span class="pill" id="rootPill">本地工作目录</span>
+      </div>
+    </header>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <section class="tab-panel active" id="tab-download">
+      <div class="layout-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>下载参数</h2>
+              <p class="sub">从数据源拉取行情并写入本地 Parquet 缓存</p>
+            </div>
+          </div>
+          <form id="downloadForm" class="form">
+            <div class="form-grid">
+              <label class="field">
+                <span>数据源</span>
+                <select id="dlSource">
+                  <option value="xueqiu">雪球（默认，免 token）</option>
+                  <option value="csv">CSV（本地离线）</option>
+                  <option value="tushare">Tushare</option>
+                  <option value="akshare">AkShare</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>复权方式</span>
+                <select id="dlAdjust">
+                  <option value="qfq">前复权</option>
+                  <option value="hfq">后复权</option>
+                  <option value="none">不复权</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>开始日期</span>
+                <input type="date" id="dlStart">
+              </label>
+              <label class="field">
+                <span>结束日期</span>
+                <input type="date" id="dlEnd">
+              </label>
+              <label class="field span-2">
+                <span>股票代码 <em>每行或用逗号分隔，例如 000001.SZ</em></span>
+                <textarea id="dlSymbols" rows="3" placeholder="000001.SZ&#10;600000.SH"></textarea>
+              </label>
+              <label class="field">
+                <span>缓存目录</span>
+                <input type="text" id="dlCacheDir" placeholder="data_cache">
+              </label>
+              <label class="field">
+                <span>数据源 Token <em>雪球可留空</em></span>
+                <input type="password" id="dlToken" placeholder="可选">
+              </label>
+            </div>
+            <p class="note">CSV 数据源需把「股票代码.csv」预先放入缓存目录；雪球默认免 token。</p>
+            <div class="form-actions">
+              <button class="btn primary" type="submit" id="dlSubmit">开始下载</button>
+              <button class="btn ghost" type="button" id="dlFromConfig">从当前配置填入</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>本地数据缓存</h2>
+              <p class="sub" id="dataSummary">—</p>
+            </div>
+            <button class="btn small ghost" type="button" id="refreshData">刷新</button>
+          </div>
+          <div class="table-wrap" id="dataTableWrap"></div>
+        </div>
+      </div>
+
+      <div class="card task-card hidden" id="downloadTaskCard">
+        <div class="card-head">
+          <div>
+            <h2>下载进度</h2>
+            <p class="sub" id="downloadTaskMessage">等待执行</p>
+          </div>
+          <span class="task-badge" id="downloadTaskBadge">排队中</span>
+        </div>
+        <div class="progress"><div class="progress-bar" id="downloadProgress"></div></div>
+        <pre class="console" id="downloadConsole"></pre>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-config">
+      <div class="card compact">
+        <div class="toolbar">
+          <label class="field inline">
+            <span>载入配置</span>
+            <select id="configSelect"><option value="">— 选择 YAML —</option></select>
+          </label>
+          <button class="btn ghost" type="button" id="loadConfigBtn">载入</button>
+          <span class="toolbar-divider"></span>
+          <label class="field inline">
+            <span>配置名称</span>
+            <input type="text" id="configName" placeholder="例如 my_dual_ma">
+          </label>
+          <button class="btn ghost" type="button" id="saveConfigBtn">保存为 YAML</button>
+          <button class="btn ghost" type="button" id="resetConfigBtn">恢复默认</button>
+        </div>
+      </div>
+
+      <form id="configForm" class="config-form">
+        <div class="layout-2">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>基础设置</h2><p class="sub">回测区间与账户初始资金</p></div>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>开始日期</span>
+                <input type="date" id="cfgStart" required>
+              </label>
+              <label class="field">
+                <span>结束日期</span>
+                <input type="date" id="cfgEnd" required>
+              </label>
+              <label class="field">
+                <span>初始资金（元）</span>
+                <input type="number" id="cfgCapital" min="10000" step="10000" required>
+              </label>
+              <label class="field">
+                <span>业绩基准代码</span>
+                <input type="text" id="cfgBenchmark" placeholder="000300.SH">
+              </label>
+              <label class="field span-2">
+                <span>报告输出目录</span>
+                <input type="text" id="cfgReportDir" placeholder="reports">
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>标的与策略</h2><p class="sub">支持多标的组合回测</p></div>
+            </div>
+            <div class="form-grid">
+              <label class="field span-2">
+                <span>标的列表 <em>每行或用逗号分隔</em></span>
+                <textarea id="cfgUniverse" rows="4" required></textarea>
+              </label>
+              <label class="field span-2">
+                <span>策略</span>
+                <select id="cfgStrategy"></select>
+                <small class="field-hint" id="strategyDesc"></small>
+              </label>
+            </div>
+            <div class="strategy-params" id="strategyParams"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>数据源</h2><p class="sub">下载与回测共用</p></div>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>数据源</span>
+                <select id="cfgSource">
+                  <option value="xueqiu">雪球</option>
+                  <option value="csv">CSV</option>
+                  <option value="tushare">Tushare</option>
+                  <option value="akshare">AkShare</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>复权方式</span>
+                <select id="cfgAdjust">
+                  <option value="qfq">前复权</option>
+                  <option value="hfq">后复权</option>
+                  <option value="none">不复权</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>缓存目录</span>
+                <input type="text" id="cfgCacheDir" placeholder="data_cache">
+              </label>
+              <label class="field">
+                <span>数据源 Token</span>
+                <input type="password" id="cfgToken" placeholder="可选">
+              </label>
+            </div>
+            <p class="note">雪球默认免 token；使用 Tushare / AkShare 时请先安装对应可选依赖。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>交易成本</h2><p class="sub">A 股默认费率，可按需调整</p></div>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>佣金费率</span>
+                <input type="number" id="cfgCommission" step="0.00001" min="0">
+              </label>
+              <label class="field">
+                <span>最低佣金（元）</span>
+                <input type="number" id="cfgMinCommission" step="0.5" min="0">
+              </label>
+              <label class="field">
+                <span>印花税率（卖出）</span>
+                <input type="number" id="cfgStampTax" step="0.0001" min="0">
+              </label>
+              <label class="field">
+                <span>过户费率</span>
+                <input type="number" id="cfgTransferFee" step="0.000001" min="0">
+              </label>
+              <label class="field">
+                <span>滑点（bp）</span>
+                <input type="number" id="cfgSlippage" step="0.5" min="0">
+              </label>
+            </div>
+          </div>
+
+          <div class="card span-2">
+            <div class="card-head">
+              <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断与个股止损止盈</p></div>
+            </div>
+            <div class="form-grid five">
+              <label class="field">
+                <span>单票最大仓位</span>
+                <input type="number" id="cfgMaxPosition" step="0.05" min="0" max="1">
+              </label>
+              <label class="field">
+                <span>总仓位上限</span>
+                <input type="number" id="cfgMaxTotalPosition" step="0.05" min="0" max="1">
+              </label>
+              <label class="field">
+                <span>最大回撤熔断</span>
+                <input type="number" id="cfgMaxDrawdown" step="0.05" min="0" max="1">
+              </label>
+              <label class="field">
+                <span>个股止损（可空）</span>
+                <input type="number" id="cfgStopLoss" step="0.01" min="0" max="1" placeholder="不启用">
+              </label>
+              <label class="field">
+                <span>个股止盈（可空）</span>
+                <input type="number" id="cfgTakeProfit" step="0.01" min="0" max="1" placeholder="不启用">
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card sticky-actions">
+          <div class="actions-left">
+            <button class="btn primary" type="submit" id="runBacktestBtn">开始回测</button>
+            <button class="btn ghost" type="button" id="saveConfigBtn2">保存配置</button>
+          </div>
+          <span class="hint">回测使用当前表单中的全部参数，完成后自动展示报告</span>
+        </div>
+      </form>
+
+      <div class="card task-card hidden" id="backtestTaskCard">
+        <div class="card-head">
+          <div>
+            <h2>回测进度</h2>
+            <p class="sub" id="backtestTaskMessage">等待执行</p>
+          </div>
+          <span class="task-badge" id="backtestTaskBadge">排队中</span>
+        </div>
+        <div class="progress"><div class="progress-bar" id="backtestProgress"></div></div>
+        <pre class="console" id="backtestConsole"></pre>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-report">
+      <div class="card empty-state" id="reportEmpty">
+        <div class="empty-icon">▤</div>
+        <h2>还没有回测结果</h2>
+        <p>在「回测配置」页设置参数并运行回测，绩效指标、净值曲线与成交明细会显示在这里。</p>
+        <button class="btn primary" type="button" id="gotoConfigBtn">去配置回测</button>
+      </div>
+
+      <div id="reportContent" class="hidden">
+        <div class="card report-header">
+          <div>
+            <div class="report-title-line">
+              <h2 id="reportTitle">回测报告</h2>
+              <span class="tag" id="reportStrategyTag">—</span>
+            </div>
+            <p class="sub" id="reportMeta"></p>
+          </div>
+          <div class="actions">
+            <a class="btn ghost" id="openReportLink" href="#" target="_blank" rel="noopener">打开完整 HTML 报告</a>
+          </div>
+        </div>
+
+        <div class="metric-grid" id="metricGrid"></div>
+
+        <div class="chart-grid">
+          <div class="card chart-card">
+            <div class="card-head">
+              <div><h2>净值曲线</h2><p class="sub">初始净值 = 1.0</p></div>
+            </div>
+            <canvas id="equityChart" width="460" height="200" data-chart-width="460" data-chart-height="200"></canvas>
+          </div>
+          <div class="card chart-card">
+            <div class="card-head">
+              <div><h2>回撤曲线</h2><p class="sub">相对历史高点</p></div>
+            </div>
+            <canvas id="drawdownChart" width="460" height="200" data-chart-width="460" data-chart-height="200"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>成交明细</h2><p class="sub" id="tradeSummary">—</p></div>
+            <input class="search" type="search" id="tradeSearch" placeholder="搜索代码 / 方向">
+          </div>
+          <div class="table-wrap tall" id="tradesTableWrap"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>历史报告</h2>
+            <p class="sub">reports/ 目录下已生成的 HTML 报告</p>
+          </div>
+          <button class="btn small ghost" type="button" id="refreshReports">刷新</button>
+        </div>
+        <div class="table-wrap" id="reportsTableWrap"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

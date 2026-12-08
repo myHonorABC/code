@@ -20,6 +20,8 @@ data:
   cache_dir: "data_cache"
   adjust: "qfq"          # qfq 前复权 / hfq 后复权 / none 不复权
   token: null            # 雪球可留空；如需固定会话可填浏览器 Cookie 中的 xq_a_token
+  # 风险警示（ST/*ST）区间：沪深主板在此期间涨跌停按 5% 计算
+  st_periods: []         # 例：- {symbol: "600000.SH", start: "2023-05-04", end: "2024-03-15"}
 
 cost:
   commission_rate: 0.00025

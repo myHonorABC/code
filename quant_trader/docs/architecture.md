@@ -16,6 +16,8 @@
 ```mermaid
 flowchart TD
     CLI[CLI 命令行入口] --> Config[配置管理 YAML + pydantic]
+    Web[Web 控制台] --> Config
+    Web --> Engine
     Config --> Engine[回测引擎 BacktestEngine]
     Data[数据层 DataFeed] --> Engine
     Engine --> Strategy[策略层 Strategy]
@@ -108,7 +110,25 @@ sequenceDiagram
 - `metrics.py`：总收益、年化收益、年化波动、夏普、最大回撤、卡玛、胜率、换手率
 - `report.py`：生成 HTML 报告，内嵌净值曲线、回撤曲线（matplotlib base64）与成交明细
 
-### 3.7 AI 接口层（`ai/`，预留）
+### 3.7 Web 控制台（`web/`）
+
+- `service.py`：业务层，封装行情下载、回测执行、YAML 配置读写、缓存/报告列表与后台任务管理
+- `server.py`：基于标准库 `http.server` 的本地 HTTP 服务，提供 REST API 与静态资源
+- `static/`：原生 HTML / CSS / JavaScript 单页界面，无第三方前端依赖
+- 与 CLI 共用 `BacktestConfig`、`BacktestEngine`、`DataCache` 与报告生成逻辑，数据完全互通
+- 默认仅监听 `127.0.0.1`，下载/回测在后台线程执行，前端轮询任务进度
+- 主要接口：`/api/download`、`/api/backtest`、`/api/tasks/{id}`、`/api/configs`、`/api/data`、`/api/reports`
+
+```mermaid
+flowchart LR
+    Browser[浏览器 UI] --> HTTP[标准库 HTTP Server]
+    HTTP --> Service[WebService]
+    Service --> Data[数据层 / DataCache]
+    Service --> Engine[回测引擎]
+    Service --> Report[HTML 报告 / JSON 指标]
+```
+
+### 3.8 AI 接口层（`ai/`，预留）
 
 - `Predictor` 抽象基类：`fit` / `predict` / `load` / `save`
 - `FeaturePipeline` 抽象：原始行情 → 特征矩阵
@@ -142,4 +162,4 @@ flowchart LR
 2. **组合优化**：引入权重分配与再平衡
 3. **AI 接入**：实现具体 `Predictor`（LSTM/XGBoost），增加特征工程管道
 4. **实盘对接**：基于事件驱动抽象接入券商/交易所 API
-5. **可视化面板**：Web 端展示回测结果与实时监控
+5. **Web 实时监控**：在现有控制台上扩展实盘/模拟盘实时净值与持仓监控

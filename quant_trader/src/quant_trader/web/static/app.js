@@ -1,0 +1,990 @@
+/* Quant Trader Web 控制台前端逻辑（无第三方依赖）。 */
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const TABS = {
+  download: {
+    title: '数据下载',
+    desc: '从雪球 / Tushare / AkShare / CSV 下载行情并缓存到本地。',
+  },
+  config: {
+    title: '回测配置',
+    desc: '配置标的、策略、交易成本与风控参数，保存为 YAML 或直接运行回测。',
+  },
+  report: {
+    title: '回测报告',
+    desc: '查看绩效指标、净值曲线、回撤曲线与成交明细。',
+  },
+};
+
+const STATUS_TEXT = {
+  pending: '排队中',
+  running: '执行中',
+  success: '已完成',
+  error: '失败',
+};
+
+const state = {
+  strategies: [],
+  configs: [],
+  defaultConfig: null,
+  currentConfig: null,
+  lastResult: null,
+  trades: [],
+  activeTab: 'download',
+};
+
+/* ------------------------------------------------------------------ 基础工具 */
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[char]));
+}
+
+function fmtNumber(value, digits = 2) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  return num.toLocaleString('zh-CN', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+function fmtPct(value, digits = 2) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  return `${(num * 100).toFixed(digits)}%`;
+}
+
+function fmtMoney(value) {
+  return `¥${fmtNumber(value, 2)}`;
+}
+
+function splitSymbols(value) {
+  return String(value || '')
+    .split(/[\s,，;；]+/)
+    .map((item) => item.trim().toUpperCase())
+    .filter(Boolean);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  const text = await response.text();
+  let data = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      data = { detail: text };
+    }
+  }
+  if (!response.ok) {
+    throw new Error(data.detail || data.error || `请求失败（${response.status}）`);
+  }
+  return data;
+}
+
+let toastTimer = null;
+function toast(message, kind = 'info') {
+  const el = $('toast');
+  el.textContent = message;
+  el.className = `toast show ${kind}`;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    el.className = 'toast';
+  }, 3600);
+}
+
+function setServerState(online) {
+  const dot = $('serverDot');
+  dot.className = `status-dot ${online ? 'online' : 'offline'}`;
+  $('serverText').textContent = online ? '本地服务已连接' : '本地服务未连接';
+}
+
+function setValue(id, value) {
+  const el = $(id);
+  if (!el) return;
+  el.value = value === null || value === undefined ? '' : value;
+}
+
+function valueOf(id) {
+  const el = $(id);
+  return el ? String(el.value || '').trim() : '';
+}
+
+function numberValue(id, { optional = false, label = '参数' } = {}) {
+  const raw = valueOf(id);
+  if (raw === '') {
+    if (optional) return null;
+    throw new Error(`请填写${label}`);
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) throw new Error(`${label}必须是数字`);
+  return num;
+}
+
+/* ------------------------------------------------------------------ 页签 */
+function switchTab(name) {
+  if (!TABS[name]) return;
+  state.activeTab = name;
+  $$('.nav-item').forEach((item) => {
+    item.classList.toggle('active', item.dataset.tab === name);
+  });
+  $$('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${name}`);
+  });
+  $('pageTitle').textContent = TABS[name].title;
+  $('pageDesc').textContent = TABS[name].desc;
+  if (name === 'report' && state.lastResult) {
+    window.requestAnimationFrame(() => drawReportCharts(state.lastResult));
+  }
+}
+
+/* ------------------------------------------------------------------ 初始化 */
+async function init() {
+  bindEvents();
+  try {
+    const boot = await api('/api/bootstrap');
+    setServerState(true);
+    state.strategies = boot.strategies || [];
+    state.configs = boot.configs || [];
+    state.defaultConfig = boot.default_config || null;
+
+    $('rootPill').textContent = `工作目录：${boot.root}`;
+    $('rootPill').title = boot.root;
+
+    fillStrategySelect();
+    if (state.defaultConfig) {
+      populateConfig(state.defaultConfig);
+      syncDownloadFromConfig(state.defaultConfig);
+    }
+    fillConfigSelect(state.configs);
+    renderDataTable(boot.data || []);
+    renderReportsTable(boot.reports || []);
+    if (boot.last_result) renderReport(boot.last_result);
+  } catch (error) {
+    setServerState(false);
+    toast(`初始化失败：${error.message}`, 'error');
+  }
+}
+
+function bindEvents() {
+  $$('.nav-item').forEach((item) => {
+    item.addEventListener('click', () => switchTab(item.dataset.tab));
+  });
+
+  $('downloadForm').addEventListener('submit', handleDownload);
+  $('configForm').addEventListener('submit', handleBacktest);
+  $('dlFromConfig').addEventListener('click', () => {
+    try {
+      const cfg = collectConfig();
+      state.currentConfig = cfg;
+      syncDownloadFromConfig(cfg);
+      toast('已从当前配置填入下载参数', 'info');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('refreshData').addEventListener('click', refreshData);
+  $('refreshReports').addEventListener('click', refreshReports);
+  $('loadConfigBtn').addEventListener('click', loadSelectedConfig);
+  $('saveConfigBtn').addEventListener('click', saveConfig);
+  $('saveConfigBtn2').addEventListener('click', saveConfig);
+  $('resetConfigBtn').addEventListener('click', resetConfig);
+  $('cfgStrategy').addEventListener('change', () => {
+    renderStrategyParams($('cfgStrategy').value, {});
+  });
+  $('tradeSearch').addEventListener('input', () => renderTrades(state.trades));
+  $('gotoConfigBtn').addEventListener('click', () => switchTab('config'));
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      if (state.activeTab === 'report' && state.lastResult) {
+        drawReportCharts(state.lastResult);
+      }
+    }, 160);
+  });
+}
+
+document.addEventListener('DOMContentLoaded', init);
+
+/* ------------------------------------------------------------------ 配置表单 */
+function fillStrategySelect() {
+  const select = $('cfgStrategy');
+  select.innerHTML = state.strategies
+    .map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.label)}</option>`)
+    .join('');
+}
+
+function fillConfigSelect(names, selected = '') {
+  const select = $('configSelect');
+  select.innerHTML = `<option value="">— 选择 YAML —</option>${names
+    .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
+    .join('')}`;
+  if (selected) select.value = selected;
+}
+
+function renderStrategyParams(strategyName, values = {}) {
+  const meta = state.strategies.find((item) => item.name === strategyName);
+  const container = $('strategyParams');
+  const desc = $('strategyDesc');
+  if (!meta) {
+    container.innerHTML = '';
+    desc.textContent = '';
+    return;
+  }
+  desc.textContent = meta.description || '';
+  const fields = meta.params
+    .map((param) => {
+      const value = Object.prototype.hasOwnProperty.call(values, param.name)
+        ? values[param.name]
+        : param.default;
+      const min = param.min !== undefined ? `min="${param.min}"` : '';
+      const max = param.max !== undefined ? `max="${param.max}"` : '';
+      return `<label class="field">
+        <span>${escapeHtml(param.label)}</span>
+        <input type="number" data-param="${escapeHtml(param.name)}" value="${escapeHtml(value)}"
+          ${min} ${max} step="${escapeHtml(param.step ?? 'any')}" required>
+      </label>`;
+    })
+    .join('');
+  container.innerHTML = `<div class="form-grid three">${fields}</div>`;
+}
+
+function populateConfig(config) {
+  state.currentConfig = config;
+  setValue('cfgStart', config.start_date);
+  setValue('cfgEnd', config.end_date);
+  setValue('cfgCapital', config.initial_capital);
+  setValue('cfgBenchmark', config.benchmark);
+  setValue('cfgReportDir', config.report_dir);
+  $('cfgUniverse').value = (config.universe || []).join('\n');
+  setValue('cfgStrategy', config.strategy);
+  renderStrategyParams(config.strategy, config.strategy_params || {});
+
+  const data = config.data || {};
+  setValue('cfgSource', data.source || 'xueqiu');
+  setValue('cfgAdjust', data.adjust || 'qfq');
+  setValue('cfgCacheDir', data.cache_dir || 'data_cache');
+  setValue('cfgToken', data.token || '');
+
+  const cost = config.cost || {};
+  setValue('cfgCommission', cost.commission_rate);
+  setValue('cfgMinCommission', cost.min_commission);
+  setValue('cfgStampTax', cost.stamp_tax_rate);
+  setValue('cfgTransferFee', cost.transfer_fee_rate);
+  setValue('cfgSlippage', cost.slippage_bps);
+
+  const risk = config.risk || {};
+  setValue('cfgMaxPosition', risk.max_position_pct);
+  setValue('cfgMaxTotalPosition', risk.max_total_position_pct);
+  setValue('cfgMaxDrawdown', risk.max_drawdown_stop);
+  setValue('cfgStopLoss', risk.stop_loss_pct);
+  setValue('cfgTakeProfit', risk.take_profit_pct);
+}
+
+function syncDownloadFromConfig(config) {
+  setValue('dlStart', config.start_date);
+  setValue('dlEnd', config.end_date);
+  $('dlSymbols').value = (config.universe || []).join('\n');
+  const data = config.data || {};
+  setValue('dlSource', data.source || 'xueqiu');
+  setValue('dlAdjust', data.adjust || 'qfq');
+  setValue('dlCacheDir', data.cache_dir || 'data_cache');
+  setValue('dlToken', data.token || '');
+}
+
+function collectConfig() {
+  const universe = splitSymbols(valueOf('cfgUniverse'));
+  if (!universe.length) throw new Error('请至少填写一个标的代码');
+  const start = valueOf('cfgStart');
+  const end = valueOf('cfgEnd');
+  if (!start || !end) throw new Error('请选择开始与结束日期');
+  if (end < start) throw new Error('结束日期不能早于开始日期');
+
+  const params = {};
+  const strategyMeta = state.strategies.find((item) => item.name === valueOf('cfgStrategy'));
+  $$('[data-param]', $('strategyParams')).forEach((input) => {
+    const paramMeta = (strategyMeta?.params || []).find(
+      (item) => item.name === input.dataset.param
+    );
+    const label = paramMeta?.label || input.dataset.param;
+    const raw = String(input.value || '').trim();
+    if (!raw) throw new Error(`请填写策略参数「${label}」`);
+    const value = Number(raw);
+    if (!Number.isFinite(value)) throw new Error(`策略参数「${label}」必须是数字`);
+    if (paramMeta?.min !== undefined && value < paramMeta.min) {
+      throw new Error(`策略参数「${label}」不能小于 ${paramMeta.min}`);
+    }
+    if (paramMeta?.max !== undefined && value > paramMeta.max) {
+      throw new Error(`策略参数「${label}」不能大于 ${paramMeta.max}`);
+    }
+    params[input.dataset.param] = value;
+  });
+
+  const token = valueOf('cfgToken');
+  return {
+    start_date: start,
+    end_date: end,
+    initial_capital: numberValue('cfgCapital', { label: '初始资金' }),
+    benchmark: valueOf('cfgBenchmark') || '000300.SH',
+    frequency: '1d',
+    universe,
+    strategy: valueOf('cfgStrategy'),
+    strategy_params: params,
+    data: {
+      ...((state.currentConfig || state.defaultConfig || {}).data || {}),
+      source: valueOf('cfgSource'),
+      cache_dir: valueOf('cfgCacheDir') || 'data_cache',
+      adjust: valueOf('cfgAdjust'),
+      token: token || null,
+    },
+    cost: {
+      commission_rate: numberValue('cfgCommission', { label: '佣金费率' }),
+      min_commission: numberValue('cfgMinCommission', { label: '最低佣金' }),
+      stamp_tax_rate: numberValue('cfgStampTax', { label: '印花税率' }),
+      transfer_fee_rate: numberValue('cfgTransferFee', { label: '过户费率' }),
+      slippage_bps: numberValue('cfgSlippage', { label: '滑点' }),
+    },
+    risk: {
+      max_position_pct: numberValue('cfgMaxPosition', { label: '单票最大仓位' }),
+      max_total_position_pct: numberValue('cfgMaxTotalPosition', { label: '总仓位上限' }),
+      max_drawdown_stop: numberValue('cfgMaxDrawdown', { label: '最大回撤熔断' }),
+      stop_loss_pct: numberValue('cfgStopLoss', { optional: true, label: '个股止损' }),
+      take_profit_pct: numberValue('cfgTakeProfit', { optional: true, label: '个股止盈' }),
+    },
+    report_dir: valueOf('cfgReportDir') || 'reports',
+  };
+}
+
+function collectDownloadConfig() {
+  const base = state.currentConfig || state.defaultConfig;
+  if (!base) throw new Error('配置尚未加载，请刷新页面');
+  const universe = splitSymbols(valueOf('dlSymbols'));
+  if (!universe.length) throw new Error('请至少填写一个标的代码');
+  const start = valueOf('dlStart');
+  const end = valueOf('dlEnd');
+  if (!start || !end) throw new Error('请选择开始与结束日期');
+  if (end < start) throw new Error('结束日期不能早于开始日期');
+  const token = valueOf('dlToken');
+  return {
+    ...base,
+    start_date: start,
+    end_date: end,
+    universe,
+    data: {
+      ...(base.data || {}),
+      source: valueOf('dlSource'),
+      adjust: valueOf('dlAdjust'),
+      cache_dir: valueOf('dlCacheDir') || 'data_cache',
+      token: token || null,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ 配置读写 */
+async function saveConfig() {
+  try {
+    const name = valueOf('configName');
+    if (!name) {
+      toast('请先填写配置名称', 'warn');
+      $('configName').focus();
+      return;
+    }
+    const config = collectConfig();
+    state.currentConfig = config;
+    const result = await api('/api/configs', {
+      method: 'POST',
+      body: JSON.stringify({ name, config }),
+    });
+    state.configs = result.configs || [];
+    fillConfigSelect(state.configs, result.name);
+    setValue('configName', result.name);
+    toast(`配置已保存到 configs/${result.name}.yaml`, 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function loadSelectedConfig() {
+  try {
+    const name = valueOf('configSelect');
+    if (!name) {
+      toast('请选择要载入的配置文件', 'warn');
+      return;
+    }
+    const config = await api(`/api/configs/${encodeURIComponent(name)}`);
+    populateConfig(config);
+    syncDownloadFromConfig(config);
+    setValue('configName', name);
+    toast(`已载入配置 ${name}`, 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function resetConfig() {
+  if (!state.defaultConfig) return;
+  populateConfig(state.defaultConfig);
+  syncDownloadFromConfig(state.defaultConfig);
+  setValue('configName', '');
+  toast('已恢复默认配置', 'info');
+}
+
+function currentCacheDir() {
+  const cfg = state.currentConfig || state.defaultConfig || {};
+  return (cfg.data && cfg.data.cache_dir) || 'data_cache';
+}
+
+function currentReportDir() {
+  const cfg = state.currentConfig || state.defaultConfig || {};
+  return cfg.report_dir || 'reports';
+}
+
+async function refreshData() {
+  try {
+    const items = await api(`/api/data?cache_dir=${encodeURIComponent(currentCacheDir())}`);
+    renderDataTable(items);
+    toast('缓存列表已刷新', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function refreshReports() {
+  try {
+    const items = await api(
+      `/api/reports?report_dir=${encodeURIComponent(currentReportDir())}`
+    );
+    renderReportsTable(items);
+    toast('报告列表已刷新', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ------------------------------------------------------------------ 任务执行 */
+async function runTask(options) {
+  const {
+    url,
+    payload,
+    card,
+    badge,
+    messageEl,
+    progressEl,
+    consoleEl,
+    button,
+  } = options;
+  const started = await api(url, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+  card.classList.remove('hidden');
+  messageEl.textContent = '任务已提交，等待执行…';
+  badge.textContent = '排队中';
+  badge.className = 'task-badge';
+  progressEl.style.width = '0%';
+  consoleEl.textContent = '';
+  if (button) {
+    button.disabled = true;
+    button.classList.add('is-loading');
+  }
+
+  try {
+    let renderedLogs = -1;
+    for (;;) {
+      const task = await api(`/api/tasks/${started.id}`);
+      const pct = Math.round((task.progress || 0) * 100);
+      progressEl.style.width = `${pct}%`;
+      messageEl.textContent = `${task.message || '执行中'}（${pct}%）`;
+      badge.textContent = STATUS_TEXT[task.status] || task.status;
+      badge.className = `task-badge ${task.status}`;
+      if (task.logs && task.logs.length !== renderedLogs) {
+        consoleEl.textContent = task.logs.join('\n');
+        consoleEl.scrollTop = consoleEl.scrollHeight;
+        renderedLogs = task.logs.length;
+      }
+      if (task.status === 'success') return task;
+      if (task.status === 'error') {
+        throw new Error(task.error || task.message || '任务失败');
+      }
+      await sleep(450);
+    }
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('is-loading');
+    }
+  }
+}
+
+async function handleDownload(event) {
+  event.preventDefault();
+  try {
+    const payload = collectDownloadConfig();
+    const task = await runTask({
+      url: '/api/download',
+      payload,
+      card: $('downloadTaskCard'),
+      badge: $('downloadTaskBadge'),
+      messageEl: $('downloadTaskMessage'),
+      progressEl: $('downloadProgress'),
+      consoleEl: $('downloadConsole'),
+      button: $('dlSubmit'),
+    });
+    const result = task.result || {};
+    renderDataTable(result.data || []);
+    state.currentConfig = {
+      ...(state.currentConfig || {}),
+      start_date: payload.start_date,
+      end_date: payload.end_date,
+      universe: payload.universe,
+      data: payload.data,
+    };
+    const errors = result.errors || [];
+    if (errors.length) {
+      toast(`下载完成，但有 ${errors.length} 个标的失败：${errors.map((e) => e.symbol).join(', ')}`, 'warn');
+    } else {
+      toast('行情数据下载完成', 'success');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ------------------------------------------------------------------ 表格渲染 */
+function renderDataTable(items) {
+  const wrap = $('dataTableWrap');
+  const rows = items || [];
+  $('dataSummary').textContent = rows.length
+    ? `共 ${rows.length} 个数据集，合计 ${fmtNumber(rows.reduce((sum, item) => sum + (item.rows || 0), 0), 0)} 条记录`
+    : '暂无缓存';
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="empty-mini">暂无本地行情缓存，请先在上方下载数据。</div>';
+    return;
+  }
+  const body = rows
+    .map(
+      (item) => `<tr>
+        <td><strong>${escapeHtml(item.symbol)}</strong></td>
+        <td>${escapeHtml(item.source || '—')}</td>
+        <td>${escapeHtml(item.adjust || '—')}</td>
+        <td class="num">${fmtNumber(item.rows, 0)}</td>
+        <td>${escapeHtml(item.start || '—')} ~ ${escapeHtml(item.end || '—')}</td>
+        <td class="num">${fmtNumber(item.size_kb, 1)} KB</td>
+        <td>${escapeHtml(item.updated_at || '—')}</td>
+      </tr>`
+    )
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>标的</th><th>数据源</th><th>复权</th><th>记录数</th><th>日期范围</th><th>大小</th><th>更新时间</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+function renderReportsTable(items) {
+  const wrap = $('reportsTableWrap');
+  const rows = items || [];
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="empty-mini">暂无历史报告，运行一次回测后会自动生成。</div>';
+    return;
+  }
+  const body = rows
+    .map(
+      (item) => `<tr>
+        <td><a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">${escapeHtml(item.name)}</a></td>
+        <td class="num">${fmtNumber(item.size_kb, 1)} KB</td>
+        <td>${escapeHtml(item.created_at || '—')}</td>
+        <td><a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">打开报告</a></td>
+      </tr>`
+    )
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>文件名</th><th>大小</th><th>生成时间</th><th>操作</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+/* ------------------------------------------------------------------ 报告渲染 */
+const METRIC_DEFS = [
+  { key: 'total_return', label: '总收益率', format: fmtPct, signed: true },
+  { key: 'annual_return', label: '年化收益率', format: fmtPct, signed: true },
+  { key: 'sharpe', label: '夏普比率', format: (v) => fmtNumber(v, 2) },
+  { key: 'max_drawdown', label: '最大回撤', format: fmtPct, negative: true },
+  { key: 'calmar', label: '卡玛比率', format: (v) => fmtNumber(v, 2) },
+  { key: 'win_rate', label: '胜率', format: fmtPct },
+  { key: 'trade_count', label: '成交笔数', format: (v) => fmtNumber(v, 0) },
+  { key: 'annual_volatility', label: '年化波动率', format: fmtPct },
+  { key: 'turnover', label: '换手率', format: (v) => fmtNumber(v, 2) },
+  { key: 'final_value', label: '期末资产', format: fmtMoney },
+];
+
+function renderReport(result) {
+  state.lastResult = result;
+  const meta = result.meta || {};
+  $('reportEmpty').classList.add('hidden');
+  $('reportContent').classList.remove('hidden');
+  $('reportTitle').textContent = `回测报告 · ${meta.strategy_label || meta.strategy || '策略'}`;
+  $('reportStrategyTag').textContent = meta.strategy || '—';
+  $('reportMeta').textContent = [
+    `${meta.start_date || '—'} ~ ${meta.end_date || '—'}`,
+    `初始资金 ${fmtMoney(meta.initial_capital || 0)}`,
+    `标的 ${(meta.universe || []).length} 个`,
+    `生成于 ${meta.generated_at || '—'}`,
+  ].join(' · ');
+  const link = $('openReportLink');
+  if (result.report && result.report.url) {
+    link.href = result.report.url;
+    link.classList.remove('hidden');
+  } else {
+    link.href = '#';
+    link.classList.add('hidden');
+  }
+  renderMetrics(result.metrics || {});
+  renderTrades(result.trades || []);
+  window.requestAnimationFrame(() => drawReportCharts(result));
+}
+
+function renderMetrics(metrics) {
+  $('metricGrid').innerHTML = METRIC_DEFS.map((def) => {
+    const value = metrics[def.key];
+    let cls = '';
+    if (def.signed) cls = Number(value) >= 0 ? 'positive' : 'negative';
+    if (def.negative && Number(value) > 0) cls = 'negative';
+    return `<div class="metric">
+      <div class="label">${def.label}</div>
+      <div class="value ${cls}">${def.format(value)}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderTrades(trades) {
+  state.trades = trades || [];
+  const wrap = $('tradesTableWrap');
+  const keyword = valueOf('tradeSearch').toLowerCase();
+  const filtered = keyword
+    ? state.trades.filter((trade) => {
+        const sideText = trade.side === 'buy' ? '买入 buy' : '卖出 sell';
+        return `${trade.symbol} ${sideText} ${trade.datetime}`.toLowerCase().includes(keyword);
+      })
+    : state.trades;
+  $('tradeSummary').textContent = keyword
+    ? `筛选出 ${filtered.length} 笔 / 共 ${state.trades.length} 笔`
+    : `共 ${state.trades.length} 笔`;
+  if (!filtered.length) {
+    wrap.innerHTML = `<div class="empty-mini">${state.trades.length ? '没有匹配的成交记录。' : '本次回测没有产生成交。'}</div>`;
+    return;
+  }
+  const body = filtered
+    .map((trade) => {
+      const isBuy = trade.side === 'buy';
+      return `<tr>
+        <td>${escapeHtml(trade.datetime)}</td>
+        <td>${escapeHtml(trade.symbol)}</td>
+        <td><span class="side ${isBuy ? 'buy' : 'sell'}">${isBuy ? '买入' : '卖出'}</span></td>
+        <td class="num">${fmtNumber(trade.quantity, 0)}</td>
+        <td class="num">${fmtNumber(trade.price, 3)}</td>
+        <td class="num">${fmtNumber(trade.amount, 2)}</td>
+        <td class="num">${fmtNumber(trade.cost, 2)}</td>
+      </tr>`;
+    })
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>金额</th><th>费用</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+async function handleBacktest(event) {
+  event.preventDefault();
+  try {
+    const config = collectConfig();
+    state.currentConfig = config;
+    const task = await runTask({
+      url: '/api/backtest',
+      payload: config,
+      card: $('backtestTaskCard'),
+      badge: $('backtestTaskBadge'),
+      messageEl: $('backtestTaskMessage'),
+      progressEl: $('backtestProgress'),
+      consoleEl: $('backtestConsole'),
+      button: $('runBacktestBtn'),
+    });
+    if (task.result) {
+      renderReport(task.result);
+      switchTab('report');
+      const reports = await api(
+        `/api/reports?report_dir=${encodeURIComponent(currentReportDir())}`
+      );
+      renderReportsTable(reports);
+      toast('回测完成，报告已生成', 'success');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ------------------------------------------------------------------ 图表 */
+const chartStore = new WeakMap();
+const CHART_FONT = '11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+
+function drawReportCharts(result) {
+  if (!result) return;
+  drawLineChart($('equityChart'), result.equity || [], {
+    color: '#2563eb',
+    fillColor: 'rgba(37, 99, 235, 0.12)',
+    baseline: 1,
+    kind: 'equity',
+  });
+  drawLineChart($('drawdownChart'), result.drawdown || [], {
+    color: '#dc2626',
+    fillColor: 'rgba(220, 38, 38, 0.12)',
+    baseline: 0,
+    kind: 'drawdown',
+  });
+}
+
+function drawLineChart(canvas, points, options) {
+  if (!canvas) return;
+  let chart = chartStore.get(canvas);
+  if (!chart) {
+    chart = { points: [], options: {}, hover: null, geom: null, bound: false };
+    chartStore.set(canvas, chart);
+    bindChartEvents(canvas, chart);
+  }
+  chart.points = points || [];
+  chart.options = options || {};
+  chart.hover = null;
+  renderChart(canvas);
+}
+
+function bindChartEvents(canvas, chart) {
+  if (chart.bound) return;
+  chart.bound = true;
+  canvas.addEventListener('mousemove', (event) => {
+    const current = chartStore.get(canvas);
+    if (!current || !current.geom || !current.points.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const ratio = (x - current.geom.left) / Math.max(current.geom.plotW, 1);
+    const index = Math.max(
+      0,
+      Math.min(current.points.length - 1, Math.round(ratio * (current.points.length - 1)))
+    );
+    if (current.hover !== index) {
+      current.hover = index;
+      renderChart(canvas);
+    }
+  });
+  canvas.addEventListener('mouseleave', () => {
+    const current = chartStore.get(canvas);
+    if (current && current.hover !== null) {
+      current.hover = null;
+      renderChart(canvas);
+    }
+  });
+}
+
+function chartValueLabel(value, kind) {
+  if (kind === 'drawdown') return `${(Number(value) * 100).toFixed(2)}%`;
+  return Number(value).toFixed(4);
+}
+
+function chartAxisLabel(value, kind) {
+  if (kind === 'drawdown') return `${(Number(value) * 100).toFixed(1)}%`;
+  const abs = Math.abs(Number(value));
+  return Number(value).toFixed(abs >= 10 ? 1 : 3);
+}
+
+function renderChart(canvas) {
+  const chart = chartStore.get(canvas);
+  if (!chart) return;
+  const points = chart.points || [];
+  const options = chart.options || {};
+  // 尺寸取自 data-* 固定值；canvas.width/height 会被 dpr 放大，不能回读
+  const width = Number(canvas.dataset.chartWidth) ||
+    Math.max(canvas.clientWidth || canvas.parentElement.clientWidth || 560, 280);
+  const height = Number(canvas.dataset.chartHeight) || 200;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.font = CHART_FONT;
+
+  if (!points.length) {
+    chart.geom = null;
+    ctx.fillStyle = '#94a3b8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('暂无数据', width / 2, height / 2);
+    return;
+  }
+
+  const pad = { left: 58, right: 16, top: 18, bottom: 30 };
+  const plotW = Math.max(width - pad.left - pad.right, 10);
+  const plotH = Math.max(height - pad.top - pad.bottom, 10);
+  const values = points.map((point) => Number(point.value));
+  const baseline = Number(options.baseline ?? values[0]);
+  let min = Math.min(...values, baseline);
+  let max = Math.max(...values, baseline);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max - min < 1e-9) {
+    const delta = Math.abs(max) * 0.01 || 0.01;
+    min -= delta;
+    max += delta;
+  }
+  const margin = (max - min) * 0.08;
+  min -= margin;
+  max += margin;
+
+  const xFor = (index) =>
+    points.length === 1
+      ? pad.left + plotW / 2
+      : pad.left + (index / (points.length - 1)) * plotW;
+  const yFor = (value) => pad.top + ((max - value) / (max - min)) * plotH;
+  chart.geom = { left: pad.left, plotW, top: pad.top, plotH };
+
+  // 横向网格与 Y 轴刻度
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (let step = 0; step <= 4; step += 1) {
+    const value = max - ((max - min) * step) / 4;
+    const y = yFor(value);
+    ctx.beginPath();
+    ctx.strokeStyle = '#eef2f8';
+    ctx.lineWidth = 1;
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(pad.left + plotW, y);
+    ctx.stroke();
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(chartAxisLabel(value, options.kind), pad.left - 8, y);
+  }
+
+  // 基线（净值 1.0 / 回撤 0）
+  if (baseline >= min && baseline <= max) {
+    const baselineY = yFor(baseline);
+    ctx.beginPath();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1;
+    ctx.moveTo(pad.left, baselineY);
+    ctx.lineTo(pad.left + plotW, baselineY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 面积填充
+  if (options.fillColor) {
+    const baseY = yFor(Math.min(Math.max(baseline, min), max));
+    ctx.beginPath();
+    ctx.moveTo(xFor(0), baseY);
+    points.forEach((point, index) => ctx.lineTo(xFor(index), yFor(Number(point.value))));
+    ctx.lineTo(xFor(points.length - 1), baseY);
+    ctx.closePath();
+    ctx.fillStyle = options.fillColor;
+    ctx.fill();
+  }
+
+  // 曲线
+  ctx.beginPath();
+  points.forEach((point, index) => {
+    const x = xFor(index);
+    const y = yFor(Number(point.value));
+    if (index === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = options.color || '#2563eb';
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // X 轴日期
+  const labelIndices = Array.from(
+    new Set([
+      0,
+      Math.floor((points.length - 1) / 3),
+      Math.floor(((points.length - 1) * 2) / 3),
+      points.length - 1,
+    ])
+  );
+  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  labelIndices.forEach((index) => {
+    const date = String(points[index].date || '');
+    ctx.fillText(date.length >= 10 ? date.slice(5) : date, xFor(index), pad.top + plotH + 8);
+  });
+
+  // 鼠标悬浮提示
+  if (chart.hover !== null && points[chart.hover]) {
+    const index = Math.min(chart.hover, points.length - 1);
+    const point = points[index];
+    const x = xFor(index);
+    const y = yFor(Number(point.value));
+    ctx.beginPath();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.moveTo(x, pad.top);
+    ctx.lineTo(x, pad.top + plotH);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = options.color || '#2563eb';
+    ctx.lineWidth = 2;
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const text = `${point.date}   ${chartValueLabel(point.value, options.kind)}`;
+    ctx.font = CHART_FONT;
+    const textWidth = ctx.measureText(text).width;
+    const boxW = textWidth + 20;
+    const boxH = 24;
+    let boxX = x + 12;
+    if (boxX + boxW > width - 4) boxX = x - boxW - 12;
+    const boxY = Math.min(Math.max(y - boxH - 10, 4), height - boxH - 4);
+    roundedRect(ctx, boxX, boxY, boxW, boxH, 6);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, boxX + 10, boxY + boxH / 2);
+  }
+}
+
+function roundedRect(ctx, x, y, width, height, radius) {
+  const r = Math.min(radius, width / 2, height / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}

@@ -1,0 +1,245 @@
+"""本地 Web 服务（标准库实现）。
+
+使用 ``http.server.ThreadingHTTPServer`` 提供 REST API 与静态页面，避免引入
+Flask/FastAPI 等额外依赖。默认仅监听 ``127.0.0.1``，适合本机研究与教学使用。
+
+主要接口：
+- ``GET  /api/bootstrap``       初始化数据（策略、默认配置、缓存、报告）
+- ``POST /api/download``        创建行情下载任务
+- ``POST /api/backtest``        创建回测任务
+- ``GET  /api/tasks/{id}``      轮询任务进度
+- ``GET/POST /api/configs``     读取/保存 YAML 配置
+- ``GET  /api/data``            本地行情缓存列表
+- ``GET  /api/reports``         历史报告列表
+- ``GET  /reports/{name}``      查看完整 HTML 报告
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import threading
+import traceback
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from quant_trader.web.service import WebService
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_FILE = STATIC_DIR / "index.html"
+_MAX_BODY_BYTES = 2 * 1024 * 1024
+
+
+class QuantTraderHTTPServer(ThreadingHTTPServer):
+    """携带 WebService 的 HTTP 服务器。"""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], service: WebService) -> None:
+        super().__init__(server_address, WebRequestHandler)
+        self.service = service
+
+
+class WebRequestHandler(BaseHTTPRequestHandler):
+    """路由与响应处理。"""
+
+    server: QuantTraderHTTPServer
+    protocol_version = "HTTP/1.1"
+
+    # ------------------------------------------------------------------ 响应
+    def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(
+        self,
+        data: bytes,
+        content_type: str,
+        status: int = HTTPStatus.OK,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_file(self, path: Path, content_type: str | None = None) -> None:
+        if not path.exists() or not path.is_file():
+            raise FileNotFoundError(f"文件不存在: {path.name}")
+        ctype = content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in {"application/javascript", "application/json"}:
+            ctype = f"{ctype}; charset=utf-8"
+        self._send_bytes(path.read_bytes(), ctype)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        if length > _MAX_BODY_BYTES:
+            raise ValueError("请求体过大")
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("请求体不是合法 JSON") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return payload
+
+    def _handle_error(self, exc: Exception) -> None:
+        if isinstance(exc, FileNotFoundError):
+            self._send_json({"detail": str(exc)}, HTTPStatus.NOT_FOUND)
+        elif isinstance(exc, ValueError):
+            self._send_json({"detail": str(exc)}, HTTPStatus.BAD_REQUEST)
+        else:
+            traceback.print_exc()
+            self._send_json(
+                {"detail": f"服务器内部错误: {exc}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+
+    # ------------------------------------------------------------------ GET
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
+        try:
+            if path in {"/", "/index.html"}:
+                self._send_file(INDEX_FILE, "text/html; charset=utf-8")
+                return
+            if path.startswith("/static/"):
+                self._send_static(path[len("/static/") :])
+                return
+            if path.startswith("/reports/"):
+                self._send_report(path[len("/reports/") :])
+                return
+            if path == "/api/bootstrap":
+                self._send_json(self.server.service.bootstrap())
+                return
+            if path == "/api/strategies":
+                self._send_json(self.server.service.list_strategies())
+                return
+            if path == "/api/configs":
+                self._send_json(self.server.service.list_configs())
+                return
+            if path.startswith("/api/configs/"):
+                name = path[len("/api/configs/") :]
+                self._send_json(self.server.service.load_config_data(name))
+                return
+            if path == "/api/data":
+                cache_dir = (query.get("cache_dir") or [None])[0]
+                self._send_json(self.server.service.list_data(cache_dir))
+                return
+            if path == "/api/reports":
+                report_dir = (query.get("report_dir") or [None])[0]
+                self._send_json(self.server.service.list_reports(report_dir))
+                return
+            if path == "/api/tasks":
+                self._send_json(self.server.service.tasks.list())
+                return
+            if path.startswith("/api/tasks/"):
+                task_id = path[len("/api/tasks/") :]
+                task = self.server.service.tasks.get(task_id)
+                if task is None:
+                    raise FileNotFoundError(f"任务不存在: {task_id}")
+                self._send_json(task)
+                return
+            self._send_json({"detail": "接口不存在"}, HTTPStatus.NOT_FOUND)
+        except Exception as exc:  # noqa: BLE001 - 统一转换为 JSON 错误
+            self._handle_error(exc)
+
+    def _send_static(self, relative: str) -> None:
+        base = STATIC_DIR.resolve()
+        candidate = (base / relative).resolve()
+        if not candidate.is_relative_to(base) or not candidate.is_file():
+            raise FileNotFoundError(f"静态资源不存在: {relative}")
+        self._send_file(candidate)
+
+    def _send_report(self, name: str) -> None:
+        candidate = self.server.service.resolve_report(name)
+        self._send_file(candidate, "text/html; charset=utf-8")
+
+    # ------------------------------------------------------------------ POST
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        try:
+            service = self.server.service
+            if path == "/api/download":
+                payload = self._read_json()
+                task = service.submit_download(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/backtest":
+                payload = self._read_json()
+                task = service.submit_backtest(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/configs":
+                payload = self._read_json()
+                name = payload.get("name") or ""
+                config = payload.get("config") or {}
+                saved = service.save_config(name, config)
+                self._send_json(
+                    {"name": saved, "configs": service.list_configs()},
+                    HTTPStatus.CREATED,
+                )
+                return
+            self._send_json({"detail": "接口不存在"}, HTTPStatus.NOT_FOUND)
+        except Exception as exc:  # noqa: BLE001 - 统一转换为 JSON 错误
+            self._handle_error(exc)
+
+    # ------------------------------------------------------------------ 日志
+    def log_message(self, format: str, *args: Any) -> None:
+        """轮询任务接口时不打印访问日志，避免刷屏。"""
+
+        if args and "/api/tasks/" in str(args[0]):
+            return
+        super().log_message(format, *args)
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    service: WebService | None = None,
+) -> QuantTraderHTTPServer:
+    """创建 HTTP 服务器（不启动）。``port=0`` 时由系统分配端口。"""
+
+    return QuantTraderHTTPServer((host, port), service or WebService())
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    open_browser: bool = True,
+) -> None:
+    """启动 Web 控制台并阻塞运行。"""
+
+    httpd = create_server(host, port)
+    real_host, real_port = httpd.server_address[:2]
+    display_host = "127.0.0.1" if real_host in {"0.0.0.0", "::"} else real_host
+    url = f"http://{display_host}:{real_port}/"
+    print("=" * 60)
+    print("Quant Trader Web 控制台已启动")
+    print(f"访问地址: {url}")
+    print("按 Ctrl+C 停止服务")
+    print("=" * 60)
+    if open_browser:
+        threading.Timer(0.6, webbrowser.open, args=(url,)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n正在关闭 Web 控制台…")
+    finally:
+        httpd.server_close()

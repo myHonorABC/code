@@ -1,10 +1,11 @@
 """命令行入口。
 
-提供四个子命令：
+提供五个子命令：
 - ``download``：从数据源（默认雪球）下载并缓存行情数据
 - ``backtest``：运行回测并生成 HTML 报告
 - ``list-strategies``：列出已注册策略
 - ``quickstart``：一行式快速回测（默认从雪球取数）
+- ``web``：启动本地 Web 控制台（数据下载 / 配置 / 报告）
 """
 
 from __future__ import annotations
@@ -64,8 +65,12 @@ def backtest(
     typer.echo(f"夏普比率:   {metrics.sharpe:.2f}")
     typer.echo(f"最大回撤:   {metrics.max_drawdown:.2%}")
     typer.echo(f"胜率:       {metrics.win_rate:.2%}")
-    typer.echo(f"成交笔数:   {metrics.trade_count}")
+    typer.echo(f"成交笔数:   {metrics.trade_count}（买卖双边）")
     typer.echo(f"期末资产:   {metrics.final_value:.2f}")
+    if result.benchmark is not None and not result.benchmark.empty:
+        bench_return = float(result.benchmark.iloc[-1] - 1.0)
+        typer.echo(f"基准收益:   {bench_return:.2%}（{cfg.benchmark}）")
+        typer.echo(f"超额收益:   {metrics.total_return - bench_return:.2%}")
     typer.echo("=" * 50)
 
     out = output or Path(cfg.report_dir) / f"report_{cfg.strategy}.html"
@@ -107,6 +112,23 @@ def quickstart(
     result = engine.run()
     metrics = compute_metrics(result.equity_curve, result.trades, cfg.initial_capital)
     typer.echo(f"总收益率: {metrics.total_return:.2%} | 夏普: {metrics.sharpe:.2f}")
+
+
+@app.command()
+def web(
+    host: str = typer.Option("127.0.0.1", help="监听地址"),
+    port: int = typer.Option(8000, help="监听端口"),
+    open_browser: bool = typer.Option(
+        True,
+        "--browser/--no-browser",
+        help="启动后是否自动打开浏览器",
+    ),
+) -> None:
+    """启动 Web 控制台：数据下载、回测配置与报告查看。"""
+
+    from quant_trader.web.server import run_server
+
+    run_server(host=host, port=port, open_browser=open_browser)
 
 
 if __name__ == "__main__":

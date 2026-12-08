@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 from typing import Iterator
 
@@ -14,6 +15,22 @@ import pandas as pd
 from quant_trader.data.cache import DataCache
 from quant_trader.data.models import Bar
 from quant_trader.data.sources import DataSource
+
+logger = logging.getLogger(__name__)
+
+
+def _limit_pct(symbol: str) -> float:
+    """按板块返回涨跌停幅度：北交所 30%，创业板/科创板 20%，其余 10%。"""
+
+    code = symbol.split(".")[0]
+    upper = symbol.upper()
+    if upper.endswith(".BJ") or code.startswith(("4", "8")):
+        return 0.30
+    if upper.endswith(".SZ") and code.startswith(("300", "301")):
+        return 0.20
+    if upper.endswith(".SH") and code.startswith(("688", "689")):
+        return 0.20
+    return 0.10
 
 
 class DataFeed:
@@ -28,6 +45,7 @@ class DataFeed:
         adjust: str = "qfq",
         cache_dir: str = "data_cache",
         use_cache: bool = True,
+        st_periods: dict[str, list[tuple[date, date]]] | None = None,
     ) -> None:
         self.source = source
         self.symbols = symbols
@@ -36,6 +54,7 @@ class DataFeed:
         self.adjust = adjust
         self.cache = DataCache(cache_dir)
         self.use_cache = use_cache
+        self.st_periods = {s.upper(): v for s, v in (st_periods or {}).items()}
         # symbol -> DataFrame(index=datetime)
         self._data: dict[str, pd.DataFrame] = {}
         self._timeline: list[datetime] = []
@@ -48,8 +67,24 @@ class DataFeed:
                 self.source, sym, self.start, self.end, self.adjust, self.use_cache
             )
             if df.empty:
+                logger.warning("标的 %s 在 %s ~ %s 无行情数据，已跳过", sym, self.start, self.end)
                 continue
             df = df.set_index("datetime").sort_index()
+            # 用前收盘价推算涨跌停价，供撮合器做涨跌停约束
+            board_pct = _limit_pct(sym)
+            pct = pd.Series(board_pct, index=df.index)
+            periods = self.st_periods.get(sym.upper(), [])
+            if board_pct == 0.10 and periods:
+                # 沪深主板在风险警示期间为 5%
+                st_mask = pd.Series(False, index=df.index)
+                for st_start, st_end in periods:
+                    st_mask |= (df.index >= pd.Timestamp(st_start)) & (
+                        df.index <= pd.Timestamp(st_end)
+                    )
+                pct[st_mask] = 0.05
+            prev_close = df["close"].shift(1)
+            df["limit_up"] = (prev_close * (1 + pct)).round(2)
+            df["limit_down"] = (prev_close * (1 - pct)).round(2)
             self._data[sym] = df
             all_times.update(df.index.to_pydatetime())
         self._timeline = sorted(all_times)
@@ -65,6 +100,8 @@ class DataFeed:
         if df is None or dt not in df.index:
             return None
         row = df.loc[dt]
+        limit_up = row["limit_up"]
+        limit_down = row["limit_down"]
         return Bar(
             symbol=symbol,
             datetime=dt,
@@ -74,6 +111,8 @@ class DataFeed:
             close=float(row["close"]),
             volume=float(row["volume"]),
             amount=float(row.get("amount", 0.0)),
+            limit_up=None if pd.isna(limit_up) else float(limit_up),
+            limit_down=None if pd.isna(limit_down) else float(limit_down),
         )
 
     def get_history(self, symbol: str, dt: datetime, window: int) -> pd.DataFrame:
@@ -82,8 +121,8 @@ class DataFeed:
         df = self._data.get(symbol)
         if df is None:
             return pd.DataFrame()
-        sub = df.loc[:dt]
-        return sub.tail(window)
+        end = df.index.searchsorted(dt, side="right")
+        return df.iloc[max(0, end - window):end]
 
     def iter_bars(self) -> Iterator[tuple[datetime, dict[str, Bar]]]:
         """按时间轴逐根迭代，返回 (时间, {symbol: Bar})。"""

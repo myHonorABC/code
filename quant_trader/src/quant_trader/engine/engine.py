@@ -2,27 +2,30 @@
 
 事件驱动流程（每根 K 线）：
 1. 更新账户持仓最新价
-2. 风控止损止盈检查（生成平仓单）
-3. 撮合待处理订单
-4. 调用策略 ``on_bar``（策略可下单，订单进入下一根 K 线撮合）
+2. 撮合上一根 K 线产生的订单（市价单按本根开盘价成交）
+3. 调用策略 ``on_bar``（策略可下单，订单进入下一根 K 线撮合）
+4. 风控止损止盈检查（基于本根收盘，生成平仓单，次日开盘撮合）
 5. 日终结算（T+1）与净值快照
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 
 from quant_trader.config import BacktestConfig
 from quant_trader.data.feed import DataFeed
-from quant_trader.data.models import AccountSnapshot, Bar, Order, OrderSide, Trade
+from quant_trader.data.models import AccountSnapshot, Bar, Order, OrderSide, OrderStatus, Trade
 from quant_trader.data.sources import get_data_source
 from quant_trader.engine.account import Account
 from quant_trader.engine.broker import Broker
 from quant_trader.risk.manager import RiskManager
 from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -33,6 +36,8 @@ class BacktestResult:
     snapshots: list[AccountSnapshot]
     trades: list[Trade]
     orders: list[Order] = field(default_factory=list)
+    # 基准净值曲线（归一化，初始为 1.0），未配置或取数失败时为 None
+    benchmark: pd.Series | None = None
 
     @property
     def equity_curve(self) -> pd.Series:
@@ -76,6 +81,7 @@ class BacktestEngine:
             total_value=self.account.total_value,
             position_value=pos.market_value,
             current_price=bar.close,
+            total_position_value=self.account.market_value,
         )
         if not decision.approved:
             order.reason = decision.reason
@@ -94,34 +100,34 @@ class BacktestEngine:
                 self.strategy.on_order(order)
                 return
 
-        # 买入资金校验
-        if order.side == OrderSide.BUY:
-            est_cost = bar.close * order.quantity * 1.001
-            if est_cost > self.account.cash:
-                max_qty = int(self.account.cash / (bar.close * 1.001) // 100 * 100)
-                order.quantity = max_qty
-                if order.quantity <= 0:
-                    order.reason = "资金不足"
-                    self.orders.append(order)
-                    self.strategy.on_order(order)
-                    return
-
         self._pending.append(order)
         self.orders.append(order)
 
     # ---------- 撮合 ----------
     def _match_pending(self, dt: datetime, bars: dict[str, Bar]) -> None:
-        still_pending: list[Order] = []
-        for order in self._pending:
+        # 先交换队列，让 on_order 回调中新下的单进入新队列而不被覆盖
+        pending, self._pending = self._pending, []
+        for order in pending:
             bar = bars.get(order.symbol)
             if bar is None:
-                still_pending.append(order)
+                self._pending.append(order)
                 continue
-            trade = self.broker.match(order, bar, dt)
+            if order.side == OrderSide.SELL:
+                # 成交前复核可卖数量，避免多张卖单叠加导致超卖
+                available = self.account.get_position(order.symbol).available
+                order.quantity = min(order.quantity, available)
+                if order.quantity <= 0:
+                    order.status = OrderStatus.REJECTED
+                    order.reason = "可卖数量不足"
+                    self.strategy.on_order(order)
+                    continue
+            trade = self.broker.match(order, bar, dt, cash=self.account.cash)
             if trade is not None:
                 self.account.apply_trade(trade)
+            elif order.status == OrderStatus.PENDING:
+                # 限价单未触及，继续挂单
+                self._pending.append(order)
             self.strategy.on_order(order)
-        self._pending = still_pending
 
     # ---------- 风控止损止盈 ----------
     def _check_stops(self, dt: datetime, bars: dict[str, Bar]) -> None:
@@ -148,6 +154,10 @@ class BacktestEngine:
             token=self.config.data.token,
             cache_dir=self.config.data.cache_dir,
         )
+        st_periods: dict[str, list[tuple[date, date]]] = {}
+        for period in self.config.data.st_periods:
+            st_periods.setdefault(period.symbol, []).append((period.start, period.end))
+
         self._feed = DataFeed(
             source=source,
             symbols=self.config.universe,
@@ -155,10 +165,17 @@ class BacktestEngine:
             end=self.config.end_date,
             adjust=self.config.data.adjust,
             cache_dir=self.config.data.cache_dir,
+            st_periods=st_periods,
         )
         self._ctx = StrategyContext(self._feed, self.account, self._submit_order)
         self.strategy.bind(self._ctx)
         self.strategy.on_init()
+
+        if not self._feed.timeline:
+            raise ValueError(
+                f"未获取到任何行情数据：{self.config.universe} "
+                f"{self.config.start_date} ~ {self.config.end_date}"
+            )
 
         for dt, bars in self._feed.iter_bars():
             self._ctx.current_dt = dt
@@ -168,14 +185,14 @@ class BacktestEngine:
             for symbol, bar in bars.items():
                 self.account.update_price(symbol, bar.close)
 
-            # 2. 风控止损止盈
-            self._check_stops(dt, bars)
-
-            # 3. 撮合上一根 K 线产生的订单
+            # 2. 撮合上一根 K 线产生的订单（市价单按本根开盘价成交）
             self._match_pending(dt, bars)
 
-            # 4. 策略逻辑
+            # 3. 策略逻辑（基于本根收盘数据下单，次日开盘撮合）
             self.strategy.on_bar(dt, bars)
+
+            # 4. 风控止损止盈（本根收盘触发，次日开盘撮合）
+            self._check_stops(dt, bars)
 
             # 5. 日终结算与快照
             self.account.settle()
@@ -188,4 +205,27 @@ class BacktestEngine:
             snapshots=self.account.snapshots,
             trades=self.account.trades,
             orders=self.orders,
+            benchmark=self._load_benchmark(source),
         )
+
+    def _load_benchmark(self, source) -> pd.Series | None:
+        """加载基准收盘价并归一化；失败时不影响主回测。"""
+
+        if not self.config.benchmark:
+            return None
+        try:
+            df = self._feed.cache.load(
+                source,
+                self.config.benchmark,
+                self.config.start_date,
+                self.config.end_date,
+                self.config.data.adjust,
+            )
+        except Exception as exc:  # 基准属可选数据，取数失败只告警
+            logger.warning("基准 %s 加载失败: %s", self.config.benchmark, exc)
+            return None
+        if df.empty:
+            logger.warning("基准 %s 无行情数据", self.config.benchmark)
+            return None
+        close = df.set_index("datetime")["close"].sort_index()
+        return close / close.iloc[0]

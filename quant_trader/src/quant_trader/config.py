@@ -15,6 +15,19 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+class STPeriod(BaseModel):
+    """风险警示（ST/*ST）区间。"""
+
+    symbol: str
+    start: date
+    end: date
+
+    @field_validator("symbol")
+    @classmethod
+    def _normalize_symbol(cls, value: str) -> str:
+        return value.upper()
+
+
 class DataConfig(BaseModel):
     """数据层配置。"""
 
@@ -24,6 +37,9 @@ class DataConfig(BaseModel):
     # 数据源 token：雪球为浏览器 Cookie 中的 xq_a_token（可留空，首次请求自动获取）；
     # tushare 为 API token。也可通过环境变量 QT_DATA__TOKEN 提供
     token: str | None = None
+    # 风险警示（ST/*ST）区间：沪深主板在此期间按 5% 计算涨跌停，
+    # 创业板/科创板（20%）、北交所（30%）不受影响
+    st_periods: list[STPeriod] = Field(default_factory=list)
 
 
 class CostConfig(BaseModel):

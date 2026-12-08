@@ -1,0 +1,681 @@
+"""Web 控制台业务层。
+
+把 CLI 中的「下载数据」「运行回测」「生成报告」封装为可被 HTTP 层调用的
+服务，同时负责 YAML 配置的读写、缓存与报告的列表展示，以及后台任务管理。
+
+设计上不引入 Web 框架，仅依赖项目已有依赖（pandas / pydantic / matplotlib）。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import threading
+import traceback
+import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote
+
+import pandas as pd
+import yaml
+from pydantic import ValidationError
+
+from quant_trader.analysis.metrics import compute_metrics
+from quant_trader.analysis.report import generate_report
+from quant_trader.config import BacktestConfig, load_config
+from quant_trader.data.cache import DataCache
+from quant_trader.data.sources import get_data_source
+from quant_trader.engine.engine import BacktestEngine
+from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
+from quant_trader.strategy.base import _REGISTRY
+
+#: 前端展示用的策略元数据（参数默认值与取值范围）。
+STRATEGY_META: list[dict[str, Any]] = [
+    {
+        "name": "dual_ma",
+        "label": "双均线",
+        "description": "短期均线上穿长期均线时买入，下穿时卖出。",
+        "params": [
+            {"name": "short", "label": "短均线周期", "default": 5, "min": 2, "max": 120, "step": 1},
+            {"name": "long", "label": "长均线周期", "default": 20, "min": 3, "max": 250, "step": 1},
+            {
+                "name": "weight",
+                "label": "目标仓位权重",
+                "default": 0.4,
+                "min": 0.05,
+                "max": 1.0,
+                "step": 0.05,
+            },
+        ],
+    },
+    {
+        "name": "momentum",
+        "label": "动量",
+        "description": "过去 N 日收益为正则持有，否则清仓。",
+        "params": [
+            {"name": "lookback", "label": "动量回看天数", "default": 20, "min": 2, "max": 250, "step": 1},
+            {
+                "name": "weight",
+                "label": "目标仓位权重",
+                "default": 0.4,
+                "min": 0.05,
+                "max": 1.0,
+                "step": 0.05,
+            },
+        ],
+    },
+    {
+        "name": "mean_reversion",
+        "label": "均值回归",
+        "description": "价格低于均值一定标准差时买入，回归均值后卖出。",
+        "params": [
+            {"name": "window", "label": "均线窗口", "default": 20, "min": 3, "max": 250, "step": 1},
+            {
+                "name": "entry_z",
+                "label": "买入 Z 值阈值",
+                "default": 1.0,
+                "min": 0.2,
+                "max": 5.0,
+                "step": 0.1,
+            },
+            {
+                "name": "weight",
+                "label": "目标仓位权重",
+                "default": 0.4,
+                "min": 0.05,
+                "max": 1.0,
+                "step": 0.05,
+            },
+        ],
+    },
+]
+
+_STATUS_TEXT = {"pending": "排队中", "running": "执行中", "success": "已完成", "error": "失败"}
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+@dataclass
+class Task:
+    """后台任务状态。"""
+
+    id: str
+    kind: str
+    status: str = "pending"
+    progress: float = 0.0
+    message: str = "等待执行"
+    logs: list[str] = field(default_factory=list)
+    error: str | None = None
+    result: dict[str, Any] | None = None
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def mark_running(self) -> None:
+        with self._lock:
+            self.status = "running"
+            self.message = "执行中"
+            self.updated_at = _now()
+
+    def log(self, message: str) -> None:
+        with self._lock:
+            self.logs.append(f"[{datetime.now():%H:%M:%S}] {message}")
+            if len(self.logs) > 500:
+                del self.logs[:-500]
+            self.updated_at = _now()
+
+    def set_progress(self, progress: float, message: str | None = None) -> None:
+        with self._lock:
+            self.progress = max(0.0, min(1.0, float(progress)))
+            if message:
+                self.message = message
+            self.updated_at = _now()
+
+    def finish(self, result: dict[str, Any] | None = None) -> None:
+        with self._lock:
+            self.status = "success"
+            self.progress = 1.0
+            self.message = "完成"
+            self.result = result
+            self.updated_at = _now()
+
+    def fail(self, error: str) -> None:
+        with self._lock:
+            self.status = "error"
+            self.error = error
+            self.message = "执行失败"
+            self.updated_at = _now()
+
+    def to_dict(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "id": self.id,
+                "kind": self.kind,
+                "status": self.status,
+                "status_text": _STATUS_TEXT.get(self.status, self.status),
+                "progress": round(self.progress, 4),
+                "message": self.message,
+                "logs": list(self.logs),
+                "error": self.error,
+                "result": self.result,
+                "created_at": self.created_at,
+                "updated_at": self.updated_at,
+            }
+
+
+class TaskManager:
+    """简单的内存任务队列（每个任务一个后台线程）。"""
+
+    _MAX_TASKS = 50
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, Task] = {}
+        self._lock = threading.Lock()
+
+    def submit(
+        self,
+        kind: str,
+        payload: dict[str, Any],
+        runner: Callable[[dict[str, Any], Task], dict[str, Any] | None],
+    ) -> dict[str, Any]:
+        task = Task(id=uuid.uuid4().hex, kind=kind)
+        with self._lock:
+            self._tasks[task.id] = task
+            self._prune()
+        thread = threading.Thread(
+            target=self._execute,
+            args=(task, payload, runner),
+            name=f"qt-{kind}-{task.id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return task.to_dict()
+
+    def _execute(
+        self,
+        task: Task,
+        payload: dict[str, Any],
+        runner: Callable[[dict[str, Any], Task], dict[str, Any] | None],
+    ) -> None:
+        task.mark_running()
+        task.log("任务开始")
+        try:
+            result = runner(payload, task)
+        except Exception as exc:  # noqa: BLE001 - 需要把异常回传前端
+            traceback.print_exc()
+            task.log(f"任务失败：{exc}")
+            task.fail(f"{type(exc).__name__}: {exc}")
+        else:
+            task.finish(result)
+
+    def get(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+        return task.to_dict() if task else None
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            tasks = list(self._tasks.values())
+        tasks.sort(key=lambda t: t.created_at, reverse=True)
+        return [t.to_dict() for t in tasks]
+
+    def _prune(self) -> None:
+        if len(self._tasks) <= self._MAX_TASKS:
+            return
+        finished = [t for t in self._tasks.values() if t.status in {"success", "error"}]
+        finished.sort(key=lambda t: t.created_at)
+        for task in finished[: max(0, len(self._tasks) - self._MAX_TASKS)]:
+            self._tasks.pop(task.id, None)
+
+
+class WebService:
+    """Web 控制台业务服务。"""
+
+    def __init__(self, root: str | Path | None = None) -> None:
+        self.root = Path(root or Path.cwd()).resolve()
+        self.configs_dir = self.root / "configs"
+        self.configs_dir.mkdir(parents=True, exist_ok=True)
+        self.tasks = TaskManager()
+        self._result_lock = threading.Lock()
+        self._plot_lock = threading.Lock()
+        self._report_lock = threading.Lock()
+        self._report_files: dict[str, Path] = {}
+        self._last_result: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------------ 通用
+    def resolve_path(self, path: str | Path) -> Path:
+        """把相对路径解析到工作目录下。"""
+
+        p = Path(path)
+        return p if p.is_absolute() else (self.root / p)
+
+    def default_config(self) -> dict[str, Any]:
+        """生成一份当前日期默认配置。"""
+
+        end = date.today()
+        start = end - timedelta(days=365)
+        raw = {
+            "start_date": start,
+            "end_date": end,
+            "initial_capital": 1_000_000.0,
+            "benchmark": "000300.SH",
+            "frequency": "1d",
+            "universe": ["000001.SZ", "600000.SH"],
+            "strategy": "dual_ma",
+            "strategy_params": {"short": 5, "long": 20, "weight": 0.4},
+            "data": {
+                "source": "xueqiu",
+                "cache_dir": "data_cache",
+                "adjust": "qfq",
+                "token": None,
+            },
+            "cost": {
+                "commission_rate": 0.00025,
+                "min_commission": 5.0,
+                "stamp_tax_rate": 0.0005,
+                "transfer_fee_rate": 0.00001,
+                "slippage_bps": 2.0,
+            },
+            "risk": {
+                "max_position_pct": 0.5,
+                "max_total_position_pct": 0.95,
+                "max_drawdown_stop": 0.2,
+                "stop_loss_pct": 0.08,
+                "take_profit_pct": 0.3,
+            },
+            "report_dir": "reports",
+        }
+        return BacktestConfig(**raw).model_dump(mode="json")
+
+    def list_strategies(self) -> list[dict[str, Any]]:
+        """返回已注册策略及其参数元数据。"""
+
+        return [dict(meta) for meta in STRATEGY_META if meta["name"] in _REGISTRY]
+
+    def build_config(self, payload: dict[str, Any]) -> BacktestConfig:
+        """由前端 JSON 构建并校验配置。"""
+
+        payload = dict(payload or {})
+        universe = payload.get("universe") or []
+        if isinstance(universe, str):
+            universe = re.split(r"[\s,，;；]+", universe)
+        payload["universe"] = [str(s).strip().upper() for s in universe if str(s).strip()]
+        try:
+            cfg = BacktestConfig(**payload)
+        except ValidationError as exc:
+            messages = []
+            for err in exc.errors():
+                loc = ".".join(str(part) for part in err["loc"])
+                messages.append(f"{loc}: {err['msg']}")
+            raise ValueError("配置校验失败：" + "；".join(messages)) from exc
+        if not cfg.universe:
+            raise ValueError("标的列表不能为空")
+        return cfg
+
+    # ------------------------------------------------------------------ 配置
+    def list_configs(self) -> list[str]:
+        """列出 configs/ 下的 YAML 配置名。"""
+
+        return [
+            path.stem
+            for path in sorted(self.configs_dir.iterdir())
+            if path.is_file() and path.suffix.lower() in {".yaml", ".yml"}
+        ]
+
+    def save_config(self, name: str, payload: dict[str, Any]) -> str:
+        """校验并保存配置为 YAML 文件，返回实际文件名（不含后缀）。"""
+
+        safe_name = self._safe_config_name(name)
+        cfg = self.build_config(payload)
+        path = self.configs_dir / f"{safe_name}.yaml"
+        with path.open("w", encoding="utf-8") as fh:
+            yaml.safe_dump(
+                cfg.model_dump(mode="json"),
+                fh,
+                allow_unicode=True,
+                sort_keys=False,
+            )
+        return safe_name
+
+    def load_config_data(self, name: str) -> dict[str, Any]:
+        """读取 YAML 配置并转换为 JSON 友好的字典。"""
+
+        safe_name = self._safe_config_name(name)
+        path = self.configs_dir / f"{safe_name}.yaml"
+        if not path.exists():
+            alt = self.configs_dir / f"{safe_name}.yml"
+            if alt.exists():
+                path = alt
+        if not path.exists():
+            raise FileNotFoundError(f"配置文件不存在: {safe_name}")
+        return load_config(path).model_dump(mode="json")
+
+    def _safe_config_name(self, name: str) -> str:
+        name = (name or "").strip()
+        if name.lower().endswith((".yaml", ".yml")):
+            name = name.rsplit(".", 1)[0]
+        if not name or ".." in name or not re.fullmatch(r"[\w\-.]+", name, flags=re.UNICODE):
+            raise ValueError("配置名称只能包含字母、数字、下划线、中划线")
+        return name
+
+    # ------------------------------------------------------------------ 缓存
+    def list_data(self, cache_dir: str | None = None) -> list[dict[str, Any]]:
+        """列出本地 Parquet 行情缓存。"""
+
+        directory = self.resolve_path(cache_dir or "data_cache")
+        if not directory.exists():
+            return []
+        items: list[dict[str, Any]] = []
+        for path in directory.glob("*.parquet"):
+            if not path.is_file():
+                continue
+            rows = 0
+            start = end = None
+            try:
+                df = pd.read_parquet(path, columns=["datetime"])
+                rows = int(len(df))
+                if rows:
+                    stamps = pd.to_datetime(df["datetime"])
+                    start = stamps.min().strftime("%Y-%m-%d")
+                    end = stamps.max().strftime("%Y-%m-%d")
+            except Exception:  # noqa: BLE001 - 单个坏文件不影响其他缓存展示
+                pass
+            symbol, adjust, source = self._parse_cache_name(path.stem)
+            stat = path.stat()
+            items.append(
+                {
+                    "symbol": symbol,
+                    "adjust": adjust,
+                    "source": source,
+                    "rows": rows,
+                    "start": start,
+                    "end": end,
+                    "size_kb": round(stat.st_size / 1024, 1),
+                    "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                        "%Y-%m-%d %H:%M"
+                    ),
+                    "mtime": stat.st_mtime,
+                    "file": path.name,
+                }
+            )
+        items.sort(key=lambda item: item["mtime"], reverse=True)
+        for item in items:
+            item.pop("mtime", None)
+        return items
+
+    @staticmethod
+    def _parse_cache_name(stem: str) -> tuple[str, str, str]:
+        """解析 ``{symbol}_{adjust}_{source}`` 形式的缓存文件名。"""
+
+        parts = stem.rsplit("_", 2)
+        if len(parts) == 3:
+            symbol_part, adjust, source = parts
+        else:
+            symbol_part, adjust, source = stem, "", ""
+        if "_" in symbol_part:
+            code, market = symbol_part.rsplit("_", 1)
+            if market in {"SH", "SZ", "BJ"}:
+                symbol = f"{code}.{market}"
+            else:
+                symbol = symbol_part.replace("_", ".")
+        else:
+            symbol = symbol_part
+        return symbol, adjust, source
+
+    # ------------------------------------------------------------------ 报告
+    def list_reports(self, report_dir: str | None = None) -> list[dict[str, Any]]:
+        """列出已生成的 HTML 报告。"""
+
+        directory = self.resolve_path(report_dir or "reports")
+        if not directory.exists():
+            return []
+        items: list[dict[str, Any]] = []
+        for path in directory.glob("*.html"):
+            if not path.is_file():
+                continue
+            self.register_report(path)
+            stat = path.stat()
+            items.append(
+                {
+                    "name": path.name,
+                    "url": f"/reports/{quote(path.name)}",
+                    "size_kb": round(stat.st_size / 1024, 1),
+                    "created_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                        "%Y-%m-%d %H:%M"
+                    ),
+                    "mtime": stat.st_mtime,
+                }
+            )
+        items.sort(key=lambda item: item["mtime"], reverse=True)
+        for item in items:
+            item.pop("mtime", None)
+        return items
+
+    def register_report(self, path: str | Path) -> None:
+        """登记报告文件，便于自定义 report_dir 时也能通过 /reports/ 访问。"""
+
+        file_path = Path(path).resolve()
+        with self._report_lock:
+            self._report_files[file_path.name] = file_path
+
+    def resolve_report(self, name: str) -> Path:
+        """解析报告文件名，返回可安全读取的路径。"""
+
+        safe_name = Path(name).name
+        if not safe_name or safe_name != name or not safe_name.lower().endswith(".html"):
+            raise FileNotFoundError(f"报告不存在: {name}")
+        with self._report_lock:
+            registered = self._report_files.get(safe_name)
+        if registered is not None and registered.is_file():
+            return registered
+        directory = self.resolve_path("reports").resolve()
+        candidate = (directory / safe_name).resolve()
+        if not candidate.is_relative_to(directory) or not candidate.is_file():
+            raise FileNotFoundError(f"报告不存在: {safe_name}")
+        return candidate
+
+    def _last_result_value(self) -> dict[str, Any] | None:
+        with self._result_lock:
+            return self._last_result
+
+    def _set_last_result(self, result: dict[str, Any]) -> None:
+        with self._result_lock:
+            self._last_result = result
+
+    # ------------------------------------------------------------------ 任务
+    def submit_download(self, payload: dict[str, Any]) -> dict[str, Any]:
+        cfg = self.build_config(payload)
+        return self.tasks.submit("download", cfg.model_dump(mode="json"), self._run_download)
+
+    def submit_backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
+        cfg = self.build_config(payload)
+        return self.tasks.submit("backtest", cfg.model_dump(mode="json"), self._run_backtest)
+
+    def run_download(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        """同步执行下载（供测试直接调用）。"""
+
+        return self._run_download(payload, task)
+
+    def run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        """同步执行回测（供测试直接调用）。"""
+
+        return self._run_backtest(payload, task)
+
+    def _run_download(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        cfg = BacktestConfig(**payload)
+        source = get_data_source(
+            cfg.data.source,
+            token=cfg.data.token,
+            cache_dir=cfg.data.cache_dir,
+        )
+        cache = DataCache(cfg.data.cache_dir)
+        task.log(f"数据源: {cfg.data.source} | 复权: {cfg.data.adjust}")
+        task.log(f"标的数量: {len(cfg.universe)} | 区间: {cfg.start_date} ~ {cfg.end_date}")
+
+        downloaded: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        total = len(cfg.universe)
+        for index, symbol in enumerate(cfg.universe, start=1):
+            task.set_progress((index - 1) / total, f"正在下载 {symbol}（{index}/{total}）")
+            try:
+                cache.clear(symbol, cfg.data.adjust, source.name)
+                df = cache.load(
+                    source,
+                    symbol,
+                    cfg.start_date,
+                    cfg.end_date,
+                    cfg.data.adjust,
+                    use_cache=False,
+                )
+                if df.empty:
+                    message = "未获取到行情数据"
+                    task.log(f"[{symbol}] {message}")
+                    errors.append({"symbol": symbol, "error": message})
+                    continue
+                item = {
+                    "symbol": symbol,
+                    "rows": int(len(df)),
+                    "start": df["datetime"].min().strftime("%Y-%m-%d"),
+                    "end": df["datetime"].max().strftime("%Y-%m-%d"),
+                }
+                downloaded.append(item)
+                task.log(
+                    f"[{symbol}] 下载 {item['rows']} 条记录 "
+                    f"({item['start']} ~ {item['end']})"
+                )
+            except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断其他标的
+                task.log(f"[{symbol}] 下载失败: {exc}")
+                errors.append({"symbol": symbol, "error": str(exc)})
+        task.log(f"下载完成：成功 {len(downloaded)} 个，失败 {len(errors)} 个")
+        if errors and not downloaded:
+            raise RuntimeError("所有标的下载失败，请检查代码、数据源或网络连接")
+        task.set_progress(1.0, "下载完成")
+        return {
+            "downloaded": downloaded,
+            "errors": errors,
+            "data": self.list_data(cfg.data.cache_dir),
+        }
+
+    def _run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        cfg = BacktestConfig(**payload)
+        task.set_progress(0.1, "加载行情数据…")
+        task.log(f"开始回测: {cfg.strategy} | {cfg.start_date} ~ {cfg.end_date}")
+        task.log(f"标的: {', '.join(cfg.universe)}")
+
+        engine = BacktestEngine(cfg)
+        result = engine.run()
+        if not result.snapshots:
+            raise RuntimeError("回测区间内没有可用行情，请先下载数据或调整回测日期")
+
+        task.set_progress(0.65, "计算绩效指标…")
+        equity = result.equity_curve
+        metrics = compute_metrics(equity, result.trades, cfg.initial_capital)
+        task.log(
+            f"总收益率 {metrics.total_return:.2%} | 夏普 {metrics.sharpe:.2f} | "
+            f"最大回撤 {metrics.max_drawdown:.2%}"
+        )
+
+        task.set_progress(0.8, "生成 HTML 报告…")
+        report_dir = self.resolve_path(cfg.report_dir)
+        report_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"report_{cfg.strategy}_{datetime.now():%Y%m%d_%H%M%S_%f}.html"
+        report_path = report_dir / filename
+        with self._plot_lock:  # matplotlib 全局状态，串行生成更稳妥
+            generate_report(
+                metrics,
+                equity,
+                result.trades,
+                report_path,
+                title=f"回测报告 - {cfg.strategy}",
+            )
+        self.register_report(report_path)
+        task.log(f"报告已生成: {report_path}")
+
+        drawdown = equity / equity.cummax() - 1.0
+        strategy_label = next(
+            (meta["label"] for meta in STRATEGY_META if meta["name"] == cfg.strategy),
+            cfg.strategy,
+        )
+        trades = [
+            {
+                "datetime": trade.datetime.strftime("%Y-%m-%d"),
+                "symbol": trade.symbol,
+                "side": trade.side.value,
+                "quantity": trade.quantity,
+                "price": round(trade.price, 3),
+                "amount": round(trade.amount, 2),
+                "commission": round(trade.commission, 2),
+                "tax": round(trade.tax, 2),
+                "cost": round(trade.total_cost, 2),
+            }
+            for trade in result.trades
+        ]
+
+        metrics_data = {
+            key: (0.0 if isinstance(value, float) and not math.isfinite(value) else value)
+            for key, value in metrics.to_dict().items()
+        }
+        out = {
+            "meta": {
+                "strategy": cfg.strategy,
+                "strategy_label": strategy_label,
+                "start_date": cfg.start_date.isoformat(),
+                "end_date": cfg.end_date.isoformat(),
+                "initial_capital": cfg.initial_capital,
+                "universe": list(cfg.universe),
+                "generated_at": _now(),
+            },
+            "metrics": metrics_data,
+            "equity": self._to_points(equity),
+            "drawdown": self._to_points(drawdown),
+            "trades": trades,
+            "report": {
+                "name": filename,
+                "url": f"/reports/{quote(filename)}",
+            },
+        }
+        self._set_last_result(out)
+        task.set_progress(1.0, "回测完成")
+        task.log("回测完成")
+        return out
+
+    @staticmethod
+    def _to_points(series: pd.Series, max_points: int = 1500) -> list[dict[str, Any]]:
+        """把时间序列转换为前端图表数据，超长时等间隔抽样。"""
+
+        series = series.dropna()
+        if series.empty:
+            return []
+        if len(series) > max_points:
+            step = math.ceil(len(series) / max_points)
+            sampled = series.iloc[::step]
+            if sampled.index[-1] != series.index[-1]:
+                sampled = pd.concat([sampled, series.iloc[[-1]]])
+            series = sampled
+        points: list[dict[str, Any]] = []
+        for index, value in series.items():
+            number = float(value)
+            if not math.isfinite(number):
+                continue
+            points.append({"date": index.strftime("%Y-%m-%d"), "value": round(number, 6)})
+        return points
+
+    # ------------------------------------------------------------------ 聚合
+    def bootstrap(self) -> dict[str, Any]:
+        """前端初始化所需的数据。"""
+
+        return {
+            "strategies": self.list_strategies(),
+            "default_config": self.default_config(),
+            "configs": self.list_configs(),
+            "data": self.list_data(),
+            "reports": self.list_reports(),
+            "last_result": self._last_result_value(),
+            "root": str(self.root),
+            "version": "0.1.0",
+        }

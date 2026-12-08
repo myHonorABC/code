@@ -42,7 +42,7 @@ quant-trader = "quant_trader.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-quant_trader = ["templates/*.html"]
+quant_trader = ["templates/*.html", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -13,7 +14,8 @@ import pandas as pd
 
 from quant_trader.data.models import OrderSide, Trade
 
-TRADING_DAYS = 252
+# A股年均交易日约 242 天
+TRADING_DAYS = 242
 
 
 @dataclass
@@ -44,25 +46,37 @@ def _max_drawdown(equity: pd.Series) -> float:
 
 
 def _win_rate(trades: list[Trade]) -> tuple[float, int]:
-    """按卖出成交配对估算胜率（简化：以卖出笔数计）。"""
+    """按先进先出（FIFO）配对买入卖出，计算已平仓交易的胜率。"""
 
-    sells = [t for t in trades if t.side == OrderSide.SELL]
-    if not sells:
-        return 0.0, len(trades)
-    # 简化胜率：卖出价高于最近买入均价视为盈利
-    buy_prices: dict[str, list[float]] = {}
+    lots: dict[str, deque[list[float]]] = defaultdict(deque)  # symbol -> [股数, 每股成本]
     wins = 0
+    closed = 0
     for t in trades:
         if t.side == OrderSide.BUY:
-            buy_prices.setdefault(t.symbol, []).append(t.price)
-        else:
-            prices = buy_prices.get(t.symbol, [])
-            if prices:
-                avg_buy = sum(prices) / len(prices)
-                if t.price > avg_buy:
-                    wins += 1
-                prices.clear()
-    return (wins / len(sells) if sells else 0.0), len(trades)
+            unit_cost = (t.amount + t.total_cost) / t.quantity if t.quantity else t.price
+            lots[t.symbol].append([float(t.quantity), unit_cost])
+            continue
+
+        remaining = t.quantity
+        realized = 0.0
+        matched = 0
+        while remaining > 0 and lots[t.symbol]:
+            lot = lots[t.symbol][0]
+            qty = min(remaining, lot[0])
+            realized += (t.price - lot[1]) * qty
+            matched += qty
+            lot[0] -= qty
+            remaining -= qty
+            if lot[0] <= 0:
+                lots[t.symbol].popleft()
+        if matched <= 0:
+            continue
+        # 卖出费用按配对股数分摊
+        realized -= t.total_cost * matched / t.quantity
+        closed += 1
+        if realized > 0:
+            wins += 1
+    return (wins / closed if closed else 0.0), len(trades)
 
 
 def compute_metrics(

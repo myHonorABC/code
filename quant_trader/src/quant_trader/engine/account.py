@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime
 
 from quant_trader.data.models import (
@@ -87,7 +88,9 @@ class Account:
             cash=self.cash,
             market_value=self.market_value,
             total_value=self.total_value,
-            positions={s: p for s, p in self.positions.items() if p.quantity > 0},
+            positions={
+                s: copy.deepcopy(p) for s, p in self.positions.items() if p.quantity > 0
+            },
         )
         self.snapshots.append(snap)
         return snap
