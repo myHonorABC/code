@@ -145,6 +145,10 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 directory = (query.get("dir") or [None])[0]
                 self._send_json(self.server.service.list_universe_files(directory))
                 return
+            if path == "/api/fundamentals-files":
+                directory = (query.get("dir") or [None])[0]
+                self._send_json(self.server.service.list_fundamentals_files(directory))
+                return
             if path == "/api/reports":
                 report_dir = (query.get("report_dir") or [None])[0]
                 self._send_json(self.server.service.list_reports(report_dir))

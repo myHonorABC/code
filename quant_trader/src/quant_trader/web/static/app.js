@@ -172,6 +172,7 @@ async function init() {
     renderDataTable(boot.data || []);
     renderReportsTable(boot.reports || []);
     loadUniverseFiles();
+    loadFundamentalFiles();
     if (boot.last_result) renderReport(boot.last_result);
   } catch (error) {
     setServerState(false);
@@ -491,6 +492,43 @@ function renderUniverseFiles(items) {
     .join('');
 }
 
+async function loadFundamentalFiles() {
+  try {
+    const dir = valueOf('fdOutDir') || 'data_fundamentals';
+    const payload = await api(`/api/fundamentals-files?dir=${encodeURIComponent(dir)}`);
+    renderFundamentalFiles(payload.items || []);
+  } catch (error) {
+    console.warn('基本面快照加载失败', error);
+  }
+}
+
+function renderFundamentalFiles(items) {
+  const wrap = $('fundTableWrap');
+  const rows = items || [];
+  $('fundSummary').textContent = rows.length
+    ? `已下载的基本面快照（${rows.length} 期）`
+    : '已下载的基本面快照';
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="empty-mini">暂无基本面快照，请在上方下载。</div>';
+    return;
+  }
+  const body = rows
+    .map(
+      (item) => `<tr>
+        <td><strong>${escapeHtml(item.name)}</strong></td>
+        <td>${escapeHtml(item.snapshot_date || '—')}</td>
+        <td class="num">${fmtNumber(item.rows, 0)}</td>
+        <td class="num">${fmtNumber(item.size_kb, 1)} KB</td>
+        <td>${escapeHtml(item.updated_at || '—')}</td>
+      </tr>`
+    )
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>文件名</th><th>可用日期</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
 async function refreshReports() {
   try {
     const items = await api(
@@ -615,6 +653,7 @@ async function handleFundamentalDownload(event) {
     });
     const result = task.result || {};
     const count = (result.snapshots || []).length;
+    loadFundamentalFiles();
     toast(`基本面下载完成：${count} 期快照`, 'success');
   } catch (error) {
     toast(error.message, 'error');

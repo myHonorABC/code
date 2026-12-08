@@ -506,6 +506,44 @@ class WebService:
         items.sort(key=lambda item: item["name"])
         return {"items": items}
 
+    def list_fundamentals_files(self, directory: str | None = None) -> dict[str, Any]:
+        """列出已生成的基本面快照文件（``*.csv``）。"""
+
+        base = self.resolve_path(directory or "data_fundamentals")
+        items: list[dict[str, Any]] = []
+        if base.is_dir():
+            for path in base.glob("*.csv"):
+                if not path.is_file():
+                    continue
+                stat = path.stat()
+                rows = 0
+                try:
+                    df = pd.read_csv(path, usecols=["code"], encoding="utf-8-sig")
+                    rows = int(len(df))
+                except Exception:  # noqa: BLE001 - 单个坏文件不影响列表展示
+                    pass
+                try:
+                    display = str(path.relative_to(Path.cwd())).replace("\\", "/")
+                except ValueError:
+                    display = str(path).replace("\\", "/")
+                items.append(
+                    {
+                        "name": path.name,
+                        "path": display,
+                        "snapshot_date": path.stem.replace("fundamentals_", ""),
+                        "rows": rows,
+                        "size_kb": round(stat.st_size / 1024, 1),
+                        "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                            "%Y-%m-%d %H:%M"
+                        ),
+                        "mtime": stat.st_mtime,
+                    }
+                )
+        items.sort(key=lambda item: item["mtime"], reverse=True)
+        for item in items:
+            item.pop("mtime", None)
+        return {"items": items}
+
     @staticmethod
     def _parse_cache_name(stem: str) -> tuple[str, str, str]:
         """解析 ``{symbol}_{adjust}_{source}`` 形式的缓存文件名。"""
