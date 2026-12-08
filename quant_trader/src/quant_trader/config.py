@@ -18,10 +18,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class DataConfig(BaseModel):
     """数据层配置。"""
 
-    source: Literal["tushare", "akshare", "csv"] = "csv"
+    source: Literal["xueqiu", "tushare", "akshare", "csv"] = "xueqiu"
     cache_dir: str = "data_cache"
     adjust: Literal["qfq", "hfq", "none"] = "qfq"
-    # 数据源 token（如 tushare），也可通过环境变量 QT_DATA__TOKEN 提供
+    # 数据源 token：雪球为浏览器 Cookie 中的 xq_a_token（可留空，首次请求自动获取）；
+    # tushare 为 API token。也可通过环境变量 QT_DATA__TOKEN 提供
     token: str | None = None
 
 

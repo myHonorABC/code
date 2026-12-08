@@ -16,10 +16,10 @@ strategy_params:
   weight: 0.4
 
 data:
-  source: "csv"          # csv / tushare / akshare
+  source: "xueqiu"       # xueqiu / csv / tushare / akshare
   cache_dir: "data_cache"
-  adjust: "qfq"
-  token: null
+  adjust: "qfq"          # qfq 前复权 / hfq 后复权 / none 不复权
+  token: null            # 雪球可留空；如需固定会话可填浏览器 Cookie 中的 xq_a_token
 
 cost:
   commission_rate: 0.00025

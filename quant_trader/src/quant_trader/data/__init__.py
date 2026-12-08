@@ -2,7 +2,7 @@
 
 from quant_trader.data.models import Bar, Order, OrderSide, OrderStatus, OrderType, Position, Trade
 from quant_trader.data.feed import DataFeed
-from quant_trader.data.sources import get_data_source
+from quant_trader.data.sources import XueQiuSource, get_data_source, to_xueqiu_symbol
 
 __all__ = [
     "Bar",
@@ -13,5 +13,7 @@ __all__ = [
     "Position",
     "Trade",
     "DataFeed",
+    "XueQiuSource",
     "get_data_source",
+    "to_xueqiu_symbol",
 ]

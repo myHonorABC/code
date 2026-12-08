@@ -1,9 +1,10 @@
 """命令行入口。
 
-提供三个子命令：
-- ``download``：下载并缓存行情数据
+提供四个子命令：
+- ``download``：从数据源（默认雪球）下载并缓存行情数据
 - ``backtest``：运行回测并生成 HTML 报告
 - ``list-strategies``：列出已注册策略
+- ``quickstart``：一行式快速回测（默认从雪球取数）
 """
 
 from __future__ import annotations
@@ -28,12 +29,14 @@ app = typer.Typer(help="A股/期货量化回测框架 CLI", add_completion=False
 def download(
     config: Path = typer.Option(..., "--config", "-c", help="YAML 配置文件路径"),
 ) -> None:
-    """按配置下载并缓存行情数据。"""
+    """按配置从数据源下载并缓存行情数据（覆盖旧缓存，确保数据一致）。"""
 
     cfg = load_config(config)
     source = get_data_source(cfg.data.source, token=cfg.data.token, cache_dir=cfg.data.cache_dir)
     cache = DataCache(cfg.data.cache_dir)
+    typer.echo(f"数据源: {cfg.data.source} | 复权: {cfg.data.adjust}")
     for symbol in cfg.universe:
+        cache.clear(symbol, cfg.data.adjust, source.name)
         df = cache.load(
             source, symbol, cfg.start_date, cfg.end_date, cfg.data.adjust, use_cache=False
         )
@@ -87,8 +90,9 @@ def quickstart(
     start: str = typer.Option("2023-01-01", help="开始日期 YYYY-MM-DD"),
     end: str = typer.Option("2023-12-31", help="结束日期 YYYY-MM-DD"),
     strategy: str = typer.Option("dual_ma", help="策略名称"),
+    source: str = typer.Option("xueqiu", help="数据源：xueqiu / csv / tushare / akshare"),
 ) -> None:
-    """快速回测（使用 CSV 数据源，需预先准备 data_cache/{symbol}.csv）。"""
+    """快速回测（默认从雪球下载数据，自动缓存到 data_cache/）。"""
 
     from quant_trader.config import BacktestConfig
 
@@ -97,7 +101,7 @@ def quickstart(
         end_date=date.fromisoformat(end),
         universe=[symbol],
         strategy=strategy,
-        data={"source": "csv"},
+        data={"source": source},
     )
     engine = BacktestEngine(cfg)
     result = engine.run()

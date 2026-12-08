@@ -40,15 +40,25 @@ flowchart TD
 | 文件 | 职责 |
 |---|---|
 | `models.py` | 统一数据模型：`Bar`、`Order`、`Trade`、`Position`、`AccountSnapshot` |
-| `sources.py` | 数据源适配器：`TushareSource`、`AkShareSource`、`CSVSource`，统一输出标准列 DataFrame |
+| `sources.py` | 数据源适配器：`XueQiuSource`（默认，雪球）、`TushareSource`、`AkShareSource`、`CSVSource`，统一输出标准列 DataFrame；`to_xueqiu_symbol` 负责代码格式转换 |
 | `cache.py` | Parquet 本地缓存，按标的存储，命中则读取、未命中回源落盘 |
 | `feed.py` | `DataFeed`：多标的加载、统一时间轴、按时间推进吐出 `Bar` |
+
+雪球数据源要点：
+
+- 接口：`https://stock.xueqiu.com/v5/stock/chart/kline.json`，`period=day`
+- 鉴权：首次请求访问雪球首页获取 `xq_a_token` Cookie，失败自动重建会话重试；
+  也可在配置 `data.token` 中直接给出该 Cookie 值（仅用标准库 `urllib`，无第三方依赖）
+- 代码格式：`600000.SH` / `SH600000` / `600000` 三种写法均可，内部转为 `SH600000`
+- 复权映射：`qfq` -> `type=before`，`hfq` -> `type=after`，`none` -> `type=normal`
+- 时间戳：接口返回北京时间零点的毫秒值，统一还原为本地日线日期（naive `datetime`）
+- 单位：`volume` 为股，`amount` 为元
 
 数据流：
 
 ```mermaid
 flowchart LR
-    Source[数据源 Tushare/AkShare/CSV] --> Cache[Parquet 缓存]
+    Source[数据源 雪球(默认)/Tushare/AkShare/CSV] --> Cache[Parquet 缓存]
     Cache --> Feed[DataFeed]
     Feed --> Engine[引擎逐根迭代]
 ```

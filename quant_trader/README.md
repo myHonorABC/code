@@ -6,7 +6,7 @@ A股/期货量化回测框架（Python），以「数据 → 策略 → 风控 �
 
 - **事件驱动回测引擎**：回测与未来实盘共用策略代码
 - **A股规则内置**：T+1、涨跌停、印花税、佣金、过户费、100 股最小单位
-- **多数据源适配**：Tushare / AkShare / CSV，Parquet 本地缓存
+- **多数据源适配**：雪球（默认，免 token）/ Tushare / AkShare / CSV，Parquet 本地缓存
 - **策略注册机制**：内置双均线、动量、均值回归示例策略
 - **风控层**：单票/总仓位限制、最大回撤熔断、止损止盈
 - **绩效分析**：收益、年化、夏普、最大回撤、卡玛、胜率、换手率
@@ -39,7 +39,7 @@ quant_trader/
 
 ```bash
 cd quant_trader
-pip install -e ".[dev]"          # 基础 + 开发依赖
+pip install -e ".[dev]"          # 基础 + 开发依赖（雪球数据源无需额外依赖）
 pip install -e ".[data]"         # 可选：安装 tushare / akshare
 ```
 
@@ -51,8 +51,8 @@ pip install -e ".[data]"         # 可选：安装 tushare / akshare
 ### 1. 生成示例数据并回测（离线）
 
 ```bash
-python scripts/gen_sample_data.py
-python run.py backtest -c configs/dual_ma.yaml
+python scripts/gen_sample_data.py                 # 生成 data_cache/*.csv
+python run.py backtest -c configs/dual_ma.yaml    # 需先把 data.source 改为 "csv"
 ```
 
 回测结束后会在 `reports/` 下生成 HTML 报告。
@@ -60,21 +60,38 @@ python run.py backtest -c configs/dual_ma.yaml
 > `run.py` 是免安装入口（自动把 `src` 加入路径）。若已 `pip install -e .`，
 > 也可直接使用 `quant-trader backtest -c configs/dual_ma.yaml`。
 
-### 2. 使用真实数据源
+### 2. 使用真实数据源（默认雪球）
 
-修改 `configs/dual_ma.yaml` 中 `data.source` 为 `tushare` 或 `akshare`，并配置 token：
+`configs/dual_ma.yaml` 默认从**雪球**下载行情，无需注册、无需 token（首次请求
+自动获取雪球 Cookie），仅使用 Python 标准库，无需额外安装依赖：
 
 ```yaml
 data:
-  source: "tushare"
-  token: "你的token"
+  source: "xueqiu"     # 默认数据源
+  cache_dir: "data_cache"
+  adjust: "qfq"        # 前复权
+  token: null          # 可留空；如需固定会话可填浏览器 Cookie 的 xq_a_token
 ```
 
 先下载数据再回测：
 
 ```bash
-quant-trader download -c configs/dual_ma.yaml
-quant-trader backtest -c configs/dual_ma.yaml
+python run.py download -c configs/dual_ma.yaml
+python run.py backtest -c configs/dual_ma.yaml
+```
+
+也可以直接一行跑通（默认同样走雪球）：
+
+```bash
+python run.py quickstart --symbol 000001.SZ --start 2023-01-01 --end 2023-12-31
+```
+
+若需换用其他数据源，把 `data.source` 改为 `tushare` / `akshare` 并配置 token：
+
+```yaml
+data:
+  source: "tushare"
+  token: "你的token"
 ```
 
 ### 3. 列出内置策略
@@ -137,7 +154,9 @@ pytest
 | `initial_capital` | 初始资金 |
 | `universe` | 标的列表 |
 | `strategy` / `strategy_params` | 策略名与参数 |
-| `data.source` | 数据源：csv / tushare / akshare |
+| `data.source` | 数据源：xueqiu（默认，雪球）/ csv / tushare / akshare |
+| `data.adjust` | 复权方式：qfq 前复权 / hfq 后复权 / none 不复权 |
+| `data.token` | 雪球可填 `xq_a_token`（可留空）；tushare 填 API token |
 | `cost.*` | 佣金、印花税、过户费、滑点 |
 | `risk.*` | 仓位、回撤熔断、止损止盈 |
 

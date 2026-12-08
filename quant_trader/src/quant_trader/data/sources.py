@@ -1,21 +1,36 @@
 """数据源适配器。
 
-采用适配器模式，将不同数据源（Tushare / AkShare / CSV）统一为返回
+采用适配器模式，将不同数据源（雪球 / Tushare / AkShare / CSV）统一为返回
 ``pandas.DataFrame`` 的接口，列名标准化为：
 ``datetime, open, high, low, close, volume, amount``。
 
-具体第三方库采用惰性导入，未安装时给出清晰提示，不影响框架其他部分。
+雪球（XueQiu）为默认数据源，直接走其公开行情接口，仅依赖标准库，无需
+注册账号与安装第三方包；Tushare / AkShare 采用惰性导入，未安装时给出清晰
+提示，不影响框架其他部分。
 """
 
 from __future__ import annotations
 
+import http.cookiejar
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from abc import ABC, abstractmethod
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
 STANDARD_COLUMNS = ["datetime", "open", "high", "low", "close", "volume", "amount"]
+
+# 中国市场固定时区（UTC+8），避免依赖系统 tzdata
+_CN_TZ = timezone(timedelta(hours=8))
+
+# 交易所前缀（雪球 / 大部分行情源通用）
+_EXCHANGES = ("SH", "SZ", "BJ")
 
 
 class DataSource(ABC):
@@ -48,8 +63,176 @@ def _normalize(df: pd.DataFrame, dt_col: str) -> pd.DataFrame:
     return df
 
 
+def _infer_exchange(code: str) -> str:
+    """按代码规则推断交易所：6/9 开头为沪市，4/8 开头为北交所，其余深市。"""
+
+    if code.startswith(("6", "9")):
+        return "SH"
+    if code.startswith(("4", "8")):
+        return "BJ"
+    return "SZ"
+
+
+def to_xueqiu_symbol(symbol: str) -> str:
+    """把标的代码转换为雪球格式。
+
+    支持三种常见写法，统一转为 ``SH600000`` 形式::
+
+        "600000.SH" -> "SH600000"
+        "SH600000"  -> "SH600000"
+        "600000"    -> "SH600000"   # 按代码规则推断交易所
+    """
+
+    s = symbol.strip().upper()
+    if "." in s:
+        code, _, market = s.partition(".")
+        if market in _EXCHANGES:
+            return f"{market}{code}"
+        if code in _EXCHANGES:
+            return f"{code}{market}"
+        raise ValueError(f"无法识别的标的代码: {symbol}")
+    if len(s) > 2 and s[:2] in _EXCHANGES:
+        return s
+    return f"{_infer_exchange(s)}{s}"
+
+
+def _to_ms(d: date, end_of_day: bool = False) -> int:
+    """按北京时间把日期转为毫秒时间戳（雪球行情接口使用）。"""
+
+    dt = datetime(d.year, d.month, d.day, tzinfo=_CN_TZ)
+    if end_of_day:
+        dt += timedelta(hours=23, minutes=59, seconds=59)
+    return int(dt.timestamp() * 1000)
+
+
+class XueQiuSource(DataSource):
+    """雪球（xueqiu.com）数据源。
+
+    直接调用雪球公开行情接口 ``/v5/stock/chart/kline.json``：
+
+    - 无需注册账号：首次请求会自动访问雪球首页获取 ``xq_a_token`` Cookie，
+      之后复用同一会话；若被限流（HTTP 400/429）会自动重建会话并重试；
+    - 也可在配置中显式提供 ``data.token``（即浏览器 Cookie 中的
+      ``xq_a_token`` 值），适合无首页访问权限或频繁请求的场景；
+    - 单次请求即可返回上万根日线，长区间回测无需分页。
+
+    约定：``volume`` 单位为股（非手），``amount`` 单位为元；
+    ``adjust`` 映射关系为 ``qfq`` -> 前复权、``hfq`` -> 后复权、
+    ``none`` -> 不复权。
+    """
+
+    name = "xueqiu"
+
+    BASE_URL = "https://stock.xueqiu.com/v5/stock/chart/kline.json"
+    HOME_URL = "https://xueqiu.com/"
+    USER_AGENT = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
+    _ADJUST_TYPE = {"qfq": "before", "hfq": "after", "none": "normal"}
+
+    def __init__(
+        self,
+        token: str | None = None,
+        timeout: float = 20.0,
+        retries: int = 3,
+        retry_interval: float = 1.0,
+    ) -> None:
+        self._token = token
+        self._timeout = timeout
+        self._retries = max(1, retries)
+        self._retry_interval = retry_interval
+        self._cookie_jar = http.cookiejar.CookieJar()
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar)
+        )
+        self._session_ready = False
+
+    # ------------------------------------------------------------------ 会话
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "User-Agent": self.USER_AGENT,
+            "Accept": "application/json, text/plain, */*",
+            "Referer": self.HOME_URL,
+        }
+        if self._token:
+            headers["Cookie"] = f"xq_a_token={self._token}"
+        return headers
+
+    def _init_session(self) -> None:
+        """访问雪球首页以获取行情接口所需的 Cookie。"""
+
+        if self._token:
+            self._session_ready = True
+            return
+        try:
+            req = urllib.request.Request(self.HOME_URL, headers=self._headers())
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                resp.read()
+        except (urllib.error.URLError, OSError) as exc:
+            raise ConnectionError(f"访问雪球首页失败，请检查网络: {exc}") from exc
+        self._session_ready = True
+
+    def _request(self, url: str) -> dict[str, Any]:
+        """带重试的 GET 请求，返回解析后的 JSON。"""
+
+        last_exc: Exception | None = None
+        for attempt in range(self._retries):
+            self._init_session()
+            try:
+                req = urllib.request.Request(url, headers=self._headers())
+                with self._opener.open(req, timeout=self._timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as exc:
+                last_exc = exc
+                # Cookie 失效 / 被限流：作废会话后重试
+                self._session_ready = False
+                self._cookie_jar.clear()
+                if attempt + 1 < self._retries:
+                    time.sleep(self._retry_interval)
+        raise ConnectionError(f"雪球行情请求失败: {url} ({last_exc})") from last_exc
+
+    # ------------------------------------------------------------------ 行情
+    def get_daily(self, symbol: str, start: date, end: date, adjust: str = "qfq") -> pd.DataFrame:
+        xq_symbol = to_xueqiu_symbol(symbol)
+        params = urllib.parse.urlencode(
+            {
+                "symbol": xq_symbol,
+                "begin": str(_to_ms(start)),
+                "end": str(_to_ms(end, end_of_day=True)),
+                "period": "day",
+                "type": self._ADJUST_TYPE.get(adjust, "before"),
+                "count": "-10000",
+                "indicator": "kline",
+            }
+        )
+        payload = self._request(f"{self.BASE_URL}?{params}")
+        return self._to_frame(payload, start, end)
+
+    @staticmethod
+    def _to_frame(payload: dict[str, Any], start: date, end: date) -> pd.DataFrame:
+        """把雪球返回的 ``column/item`` 结构转换为标准列 DataFrame。"""
+
+        inner = payload.get("data") or {}
+        columns = inner.get("column") or []
+        rows = inner.get("item") or []
+        if not columns or not rows or "timestamp" not in columns:
+            return pd.DataFrame(columns=STANDARD_COLUMNS)
+
+        df = pd.DataFrame(rows, columns=columns)
+        # 雪球时间戳为该交易日北京时间 00:00 对应的 UTC 毫秒值，加 8 小时还原日期
+        stamps = pd.to_datetime(df["timestamp"].astype("int64"), unit="ms", utc=True)
+        df["datetime"] = (stamps.dt.tz_localize(None) + pd.Timedelta(hours=8)).dt.normalize()
+
+        df = _normalize(df, "datetime").sort_values("datetime").reset_index(drop=True)
+        mask = (df["datetime"].dt.date >= start) & (df["datetime"].dt.date <= end)
+        return df.loc[mask].reset_index(drop=True)
+
+
 class TushareSource(DataSource):
     """Tushare 数据源。"""
+
+    name = "tushare"
 
     def __init__(self, token: str | None = None) -> None:
         try:
@@ -104,6 +287,8 @@ class TushareSource(DataSource):
 class AkShareSource(DataSource):
     """AkShare 数据源。"""
 
+    name = "akshare"
+
     def __init__(self, token: str | None = None) -> None:
         try:
             import akshare as ak  # type: ignore
@@ -142,6 +327,8 @@ class CSVSource(DataSource):
     约定文件名：``{cache_dir}/{symbol}.csv``，需含标准列。
     """
 
+    name = "csv"
+
     def __init__(self, cache_dir: str = "data_cache") -> None:
         self.cache_dir = Path(cache_dir)
 
@@ -159,6 +346,8 @@ def get_data_source(name: str, token: str | None = None, cache_dir: str = "data_
     """数据源工厂。"""
 
     name = name.lower()
+    if name == "xueqiu":
+        return XueQiuSource(token=token)
     if name == "tushare":
         return TushareSource(token=token)
     if name == "akshare":
