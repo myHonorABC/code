@@ -1,0 +1,6 @@
+"""策略层：策略基类、注册机制与内置示例策略。"""
+
+from quant_trader.strategy.base import Strategy, StrategyContext, register_strategy, get_strategy
+from quant_trader.strategy import builtin  # noqa: F401  触发内置策略注册
+
+__all__ = ["Strategy", "StrategyContext", "register_strategy", "get_strategy"]

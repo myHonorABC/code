@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ title }}</title>
+  <style>
+    body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; padding: 24px; background: #f5f6fa; color: #2c3e50; }
+    h1 { font-size: 22px; margin-bottom: 4px; }
+    .meta { color: #7f8c8d; font-size: 13px; margin-bottom: 20px; }
+    .card { background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 20px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
+    .metric { background: #f8f9fb; border-radius: 6px; padding: 12px 14px; }
+    .metric .label { font-size: 12px; color: #7f8c8d; }
+    .metric .value { font-size: 20px; font-weight: 600; margin-top: 4px; }
+    .pos { color: #27ae60; }
+    .neg { color: #c0392b; }
+    img { max-width: 100%; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid #ecf0f1; }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { background: #f8f9fb; color: #7f8c8d; font-weight: 600; }
+    .scroll { max-height: 480px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <h1>{{ title }}</h1>
+  <div class="meta">生成时间：{{ generated_at }}</div>
+
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">绩效指标</h2>
+    <div class="metrics">
+      <div class="metric"><div class="label">总收益率</div><div class="value {{ 'pos' if metrics.total_return >= 0 else 'neg' }}">{{ '%.2f%%' | format(metrics.total_return * 100) }}</div></div>
+      <div class="metric"><div class="label">年化收益率</div><div class="value {{ 'pos' if metrics.annual_return >= 0 else 'neg' }}">{{ '%.2f%%' | format(metrics.annual_return * 100) }}</div></div>
+      <div class="metric"><div class="label">年化波动率</div><div class="value">{{ '%.2f%%' | format(metrics.annual_volatility * 100) }}</div></div>
+      <div class="metric"><div class="label">夏普比率</div><div class="value">{{ '%.2f' | format(metrics.sharpe) }}</div></div>
+      <div class="metric"><div class="label">最大回撤</div><div class="value neg">{{ '%.2f%%' | format(metrics.max_drawdown * 100) }}</div></div>
+      <div class="metric"><div class="label">卡玛比率</div><div class="value">{{ '%.2f' | format(metrics.calmar) }}</div></div>
+      <div class="metric"><div class="label">胜率</div><div class="value">{{ '%.2f%%' | format(metrics.win_rate * 100) }}</div></div>
+      <div class="metric"><div class="label">成交笔数</div><div class="value">{{ metrics.trade_count }}</div></div>
+      <div class="metric"><div class="label">换手率</div><div class="value">{{ '%.2f' | format(metrics.turnover) }}</div></div>
+      <div class="metric"><div class="label">期末资产</div><div class="value">{{ '%.2f' | format(metrics.final_value) }}</div></div>
+    </div>
+  </div>
+
+  {% if equity_img %}
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">净值曲线</h2>
+    <img src="data:image/png;base64,{{ equity_img }}" alt="Equity Curve">
+  </div>
+  {% endif %}
+
+  {% if drawdown_img %}
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">回撤曲线</h2>
+    <img src="data:image/png;base64,{{ drawdown_img }}" alt="Drawdown">
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">成交明细（共 {{ trades | length }} 笔）</h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>金额</th><th>费用</th></tr>
+        </thead>
+        <tbody>
+          {% for t in trades %}
+          <tr>
+            <td>{{ t.datetime }}</td>
+            <td>{{ t.symbol }}</td>
+            <td>{{ t.side }}</td>
+            <td>{{ t.quantity }}</td>
+            <td>{{ t.price }}</td>
+            <td>{{ t.amount }}</td>
+            <td>{{ t.cost }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>
