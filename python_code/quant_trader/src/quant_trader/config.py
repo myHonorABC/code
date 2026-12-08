@@ -1,0 +1,90 @@
+"""配置管理。
+
+使用 pydantic 定义强类型配置，支持从 YAML 文件加载，并允许环境变量覆盖
+（前缀 ``QT_``）。所有回测参数集中在此，便于批量实验与复现。
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class DataConfig(BaseModel):
+    """数据层配置。"""
+
+    source: Literal["tushare", "akshare", "csv"] = "csv"
+    cache_dir: str = "data_cache"
+    adjust: Literal["qfq", "hfq", "none"] = "qfq"
+    # 数据源 token（如 tushare），也可通过环境变量 QT_DATA__TOKEN 提供
+    token: str | None = None
+
+
+class CostConfig(BaseModel):
+    """交易成本配置（A股默认值）。"""
+
+    commission_rate: float = Field(0.00025, description="佣金费率，双边")
+    min_commission: float = Field(5.0, description="单笔最低佣金")
+    stamp_tax_rate: float = Field(0.0005, description="印花税，仅卖出")
+    transfer_fee_rate: float = Field(0.00001, description="过户费，双边")
+    slippage_bps: float = Field(2.0, description="滑点，单位基点(bp)")
+
+
+class RiskConfig(BaseModel):
+    """风控配置。"""
+
+    max_position_pct: float = Field(0.2, description="单票最大仓位占比")
+    max_total_position_pct: float = Field(0.95, description="总仓位上限")
+    max_drawdown_stop: float = Field(0.2, description="最大回撤熔断阈值")
+    stop_loss_pct: float | None = Field(None, description="个股止损比例")
+    take_profit_pct: float | None = Field(None, description="个股止盈比例")
+
+
+class BacktestConfig(BaseSettings):
+    """回测总配置。
+
+    支持从 YAML 加载，也支持环境变量覆盖，例如 ``QT_INITIAL_CAPITAL=2000000``。
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="QT_",
+        env_nested_delimiter="__",
+        extra="ignore",
+    )
+
+    start_date: date
+    end_date: date
+    initial_capital: float = 1_000_000.0
+    benchmark: str = "000300.SH"
+    universe: list[str] = Field(default_factory=list)
+    frequency: Literal["1d", "1m"] = "1d"
+    strategy: str = "dual_ma"
+    strategy_params: dict[str, Any] = Field(default_factory=dict)
+    data: DataConfig = Field(default_factory=DataConfig)
+    cost: CostConfig = Field(default_factory=CostConfig)
+    risk: RiskConfig = Field(default_factory=RiskConfig)
+    report_dir: str = "reports"
+
+    @field_validator("end_date")
+    @classmethod
+    def _check_dates(cls, v: date, info: Any) -> date:
+        start = info.data.get("start_date")
+        if start is not None and v < start:
+            raise ValueError("end_date 不能早于 start_date")
+        return v
+
+
+def load_config(path: str | Path) -> BacktestConfig:
+    """从 YAML 文件加载回测配置。"""
+
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"配置文件不存在: {path}")
+    with path.open("r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    return BacktestConfig(**raw)

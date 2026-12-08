@@ -1,0 +1,137 @@
+"""策略基类与上下文。
+
+策略通过钩子函数接入回测引擎：
+- ``on_init``：初始化，可预计算指标
+- ``on_bar``：每根 K 线触发，策略在此下单
+- ``on_order``：订单状态变化回调
+- ``on_finish``：回测结束回调
+
+策略通过 ``StrategyContext`` 访问行情、账户与下单接口，不直接依赖引擎实现。
+"""
+
+from __future__ import annotations
+
+import uuid
+from abc import ABC, abstractmethod
+from datetime import datetime
+from typing import TYPE_CHECKING, Callable
+
+import pandas as pd
+
+from quant_trader.data.models import Bar, Order, OrderSide, OrderType
+
+if TYPE_CHECKING:
+    from quant_trader.engine.account import Account
+    from quant_trader.data.feed import DataFeed
+
+
+class StrategyContext:
+    """策略运行上下文，封装对行情、账户与下单的访问。"""
+
+    def __init__(
+        self,
+        feed: "DataFeed",
+        account: "Account",
+        submit_order: Callable[[Order], None],
+    ) -> None:
+        self.feed = feed
+        self.account = account
+        self._submit_order = submit_order
+        self.current_dt: datetime | None = None
+        self.current_bars: dict[str, Bar] = {}
+
+    # ---------- 行情 ----------
+    def history(self, symbol: str, window: int) -> pd.DataFrame:
+        if self.current_dt is None:
+            return pd.DataFrame()
+        return self.feed.get_history(symbol, self.current_dt, window)
+
+    def bar(self, symbol: str) -> Bar | None:
+        return self.current_bars.get(symbol)
+
+    # ---------- 账户 ----------
+    @property
+    def cash(self) -> float:
+        return self.account.cash
+
+    @property
+    def total_value(self) -> float:
+        return self.account.total_value
+
+    def position(self, symbol: str):
+        return self.account.get_position(symbol)
+
+    # ---------- 下单 ----------
+    def order(
+        self,
+        symbol: str,
+        side: OrderSide,
+        quantity: int,
+        order_type: OrderType = OrderType.MARKET,
+        price: float | None = None,
+    ) -> Order:
+        order = Order(
+            order_id=str(uuid.uuid4()),
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            order_type=order_type,
+            price=price,
+            created_at=self.current_dt,
+        )
+        self._submit_order(order)
+        return order
+
+    def buy(self, symbol: str, quantity: int, price: float | None = None) -> Order:
+        return self.order(symbol, OrderSide.BUY, quantity, price=price)
+
+    def sell(self, symbol: str, quantity: int, price: float | None = None) -> Order:
+        return self.order(symbol, OrderSide.SELL, quantity, price=price)
+
+
+class Strategy(ABC):
+    """策略抽象基类。"""
+
+    #: 策略名称，用于注册与配置引用
+    name: str = "base"
+
+    def __init__(self, params: dict | None = None) -> None:
+        self.params = params or {}
+        self.ctx: StrategyContext | None = None
+
+    def bind(self, ctx: StrategyContext) -> None:
+        self.ctx = ctx
+
+    # ---------- 生命周期钩子 ----------
+    def on_init(self) -> None:
+        """初始化钩子，默认空实现。"""
+
+    @abstractmethod
+    def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        """每根 K 线触发，子类必须实现。"""
+        raise NotImplementedError
+
+    def on_order(self, order: Order) -> None:
+        """订单状态变化回调，默认空实现。"""
+
+    def on_finish(self) -> None:
+        """回测结束回调，默认空实现。"""
+
+
+# ---------- 策略注册表 ----------
+_REGISTRY: dict[str, type[Strategy]] = {}
+
+
+def register_strategy(cls: type[Strategy]) -> type[Strategy]:
+    """策略注册装饰器。"""
+
+    _REGISTRY[cls.name] = cls
+    return cls
+
+
+def get_strategy(name: str, params: dict | None = None) -> Strategy:
+    """按名称实例化策略。"""
+
+    if name not in _REGISTRY:
+        raise KeyError(f"未注册的策略: {name}，可用: {list(_REGISTRY)}")
+    return _REGISTRY[name](params)
