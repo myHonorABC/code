@@ -353,6 +353,7 @@ footer {
         <li><a href="#cli-list">list-strategies</a></li>
         <li><a href="#cli-quickstart">quickstart</a></li>
         <li><a href="#cli-web">web</a></li>
+        <li><a href="#cli-fundamentals">基本面数据脚本</a></li>
       </ol>
     </li>
     <li><a href="#config">配置文件详解</a></li>
@@ -484,7 +485,8 @@ python run.py backtest -c configs/dual_ma.yaml -o reports/my.html</pre>
 <pre>已注册策略:
   - dual_ma
   - mean_reversion
-  - momentum</pre>
+  - momentum
+  - white_horse</pre>
   <p>用于确认 YAML 中 <code class="inline">strategy</code> 字段可填写的名称。</p>
 
   <h3 id="cli-quickstart">3.4 quickstart — 无配置文件试跑</h3>
@@ -503,6 +505,17 @@ python run.py web --no-browser        <span class="c"># 不自动开浏览器</s
     <li><code class="inline">--host</code> 默认 127.0.0.1，仅监听本机；<strong>无鉴权，不要暴露到公网</strong>。</li>
     <li>页面包含「数据下载 / 回测配置 / 回测报告」三个页签，详见 <a href="#web">Web 控制台</a>。</li>
   </ul>
+
+  <h3 id="cli-fundamentals">3.6 基本面数据脚本</h3>
+<pre>python scripts/fetch_fundamentals.py --quarters 13 --end 2024-12-31
+python scripts/fetch_fundamentals.py --index-code 000905   <span class="c"># 中证500</span></pre>
+  <ul>
+    <li>抓取<strong>指定指数</strong>（<code class="inline">--index-code</code>，默认 000300 沪深300）当前成分股，写入 <code class="inline">--universe-file</code>（默认 <code class="inline">configs/hs300_universe.txt</code>）。</li>
+    <li>逐只抓取历史 PB（百度股市通），再按报告期抓取业绩报表（东财），生成 <code class="inline">data_fundamentals/fundamentals_&lt;报告期+45天&gt;.csv</code>。</li>
+    <li>基本面快照是通用数据，白马策略及后续基本面策略都可复用；不限于沪深300，换 <code class="inline">--index-code</code> 即可。</li>
+    <li>常用参数：<code class="inline">--quarters</code>（报告期数）、<code class="inline">--end</code>（报告期截止，回测历史区间时必填）、<code class="inline">--out-dir</code>。</li>
+    <li>需要网络与 <code class="inline">pip install akshare</code>；Web 的「数据下载」页提供同功能按钮。</li>
+  </ul>
 </section>
 
 <!-- ============================================================ -->
@@ -520,7 +533,9 @@ python run.py web --no-browser        <span class="c"># 不自动开浏览器</s
         <tr><td><code>end_date</code></td><td>日期，必填</td><td>回测结束日期，不能早于开始日期</td></tr>
         <tr><td><code>initial_capital</code></td><td>float，1000000</td><td>初始资金</td></tr>
         <tr><td><code>benchmark</code></td><td>str，000300.SH</td><td>基准指数，用于计算基准与超额收益；取数失败只告警</td></tr>
+        <tr><td><code>benchmarks</code></td><td>list[str]，[]</td><td>额外对比基准，仅用于报告图表叠加，如 <code>["000300.SH","000016.SH"]</code>；不参与超额收益计算</td></tr>
         <tr><td><code>universe</code></td><td>list[str]，[]</td><td>标的列表，如 <code>"000001.SZ"</code>，必须带交易所后缀</td></tr>
+        <tr><td><code>universe_file</code></td><td>str，null</td><td>标的列表文件；<code>universe</code> 为空时逐行读取（<code>#</code> 开头为注释）</td></tr>
         <tr><td><code>frequency</code></td><td><code>1d</code> / <code>1m</code>，1d</td><td>预留字段，当前引擎按日线运行</td></tr>
         <tr><td><code>strategy</code></td><td>str，dual_ma</td><td>策略注册名</td></tr>
         <tr><td><code>strategy_params</code></td><td>dict，{}</td><td>策略参数，见 <a href="#strategy">策略开发</a></td></tr>
@@ -624,9 +639,10 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
 └── 000300_SH_qfq_xueqiu.parquet   <span class="c"># 基准</span></pre>
   <ul>
     <li>文件名格式：<code class="inline">{标的}_{复权}_{数据源}.parquet</code>，切换复权或数据源会使用不同文件，不会串数据。</li>
-    <li>命中条件：缓存首尾日期<strong>覆盖</strong>所需区间（允许 10 天偏差以容忍周末/节假日）。</li>
+    <li>命中条件：缓存首尾日期<strong>覆盖</strong>所需区间（允许 10 天偏差以容忍周末/节假日），且区间内不存在超过 60 天的空洞。</li>
     <li>未命中时回源下载，并与已有缓存合并去重后落盘。</li>
     <li>扩大区间会自动补数据，不会再出现"返回旧区间子集"的静默截断。</li>
+    <li>雪球首页偶发 400 时会自动重建会话重试；仍失败则自动切换到备用源（akshare），数据仍以主源文件名落盘，后续回测直接命中缓存。</li>
   </ul>
 
   <h3>5.3 刷新数据的三种方式</h3>
@@ -639,6 +655,19 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
   <div class="warn">
     <p>改了 <code class="inline">adjust</code> 或 <code class="inline">source</code> 不需要手动删缓存，文件名不同会自动分开；只有怀疑数据本身有误时才需要强制刷新。</p>
   </div>
+
+  <h3>5.4 基本面数据快照</h3>
+<pre>data_fundamentals/
+├── fundamentals_2025-02-14.csv
+├── fundamentals_2025-05-15.csv
+└── ...                          <span class="c"># 文件名日期 = 报告期 + 45 天</span></pre>
+  <ul>
+    <li>由 <code class="inline">scripts/fetch_fundamentals.py</code> 或 Web「数据下载」页的「基本面数据」卡片生成，默认输出到 <code class="inline">data_fundamentals/</code>。</li>
+    <li>每期快照包含成分股的 PB、ROA、营收/净利同比、经营现金流等字段，供各类基本面策略选股使用，不绑定某个策略。</li>
+    <li>成分股列表写入 <code class="inline">configs/hs300_universe.txt</code>（可在表单或 <code class="inline">--universe-file</code> 指定新文件），首行为指数本身，其后为成分股。</li>
+    <li>指数代码可配置（默认 000300），例如 000905 中证500、000016 上证50；后续策略可直接复用同一批快照。</li>
+    <li>策略通过 <code class="inline">fundamental_dir</code> 参数定位快照目录，白马策略默认即 <code class="inline">data_fundamentals</code>。</li>
+  </ul>
 </section>
 
 <!-- ============================================================ -->
@@ -749,10 +778,19 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
           <td>价格低于均线 entry_z 倍标准差买入，回归均线卖出</td>
           <td><code>window</code>=20、<code>entry_z</code>=1.0、<code>weight</code>=0.9</td>
         </tr>
+        <tr>
+          <td><code>white_horse</code></td>
+          <td>白马攻防·动量增强：月度调仓，指数温度决定持仓数量与动量上限，基本面初选后按加权动量排序等权持有</td>
+          <td><code>index_symbol</code>=000300.SH、<code>num_stock_bull</code>=8、<code>num_stock_bear</code>=4、<code>pool_depth</code>=50、<code>momentum_days</code>=25、<code>momentum_cap</code>=0.15、<code>momentum_cap_bear</code>=0.105、<code>min_r_sq</code>=0.4、<code>fundamental_dir</code>=data_fundamentals</td>
+        </tr>
       </tbody>
     </table>
   </div>
   <p><code class="inline">weight</code> 是单标的<strong>目标市值占总资产比例</strong>；多标的时注意合计不要超过 <code class="inline">max_total_position_pct</code>，超出部分会被风控缩量。</p>
+
+  <div class="note">
+    <p><strong>白马策略依赖基本面快照</strong>：运行前需先下载 <code class="inline">data_fundamentals/</code> 下的快照，并准备成分股列表（如 <code class="inline">configs/hs300_universe.txt</code>）。示例配置见 <code class="inline">configs/white_horse.yaml</code>，策略细节见 <a href="../white-horse/white-horse.html">白马攻防策略文档</a>。</p>
+  </div>
 
   <h3>8.2 自定义策略</h3>
   <p>继承 <code class="inline">Strategy</code> 并用 <code class="inline">@register_strategy</code> 注册，然后在 YAML 中把 <code class="inline">strategy</code> 写成注册名：</p>
@@ -810,21 +848,28 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
     <table>
       <thead><tr><th>页签</th><th>功能</th></tr></thead>
       <tbody>
-        <tr><td>数据下载</td><td>选择数据源、复权、日期与标的；展示进度、日志与本地缓存列表</td></tr>
+        <tr><td>数据下载</td><td>行情下载（数据源、复权、日期、标的）与基本面数据下载（指数代码、成分股列表文件）；展示进度、日志、本地行情缓存与已下载的基本面快照</td></tr>
         <tr><td>回测配置</td><td>区间、资金、标的、策略参数、成本、风控；支持载入/保存 YAML</td></tr>
-        <tr><td>回测报告</td><td>指标卡、净值与回撤曲线（固定 460×200）、成交明细搜索、历史报告入口</td></tr>
+        <tr><td>回测报告</td><td>指标卡、净值与回撤曲线（含额外基准虚线）、成交明细搜索、历史报告入口</td></tr>
       </tbody>
     </table>
   </div>
 
-  <h3>9.2 推荐操作顺序</h3>
+  <h3>9.2 数据下载页要点</h3>
+  <ul>
+    <li><strong>行情卡片</strong>：选择数据源、复权、日期区间，填写标的代码（每行一个或逗号分隔），下载后可在「本地数据缓存」表查看覆盖区间。</li>
+    <li><strong>基本面卡片</strong>：填写指数代码（默认 000300）、报告期数、报告期截止、输出目录与成分股列表文件。列表文件输入框可直接输入新文件名，也可从已有文件中下拉选择；下载完成后会写入该文件，并在「已下载的基本面快照」表列出所有 CSV。</li>
+    <li><strong>进度与日志</strong>：两类任务都有独立进度卡片，实时输出每一步日志，失败原因会直接显示。</li>
+  </ul>
+
+  <h3>9.3 推荐操作顺序</h3>
   <ol>
     <li>「回测配置」页载入或编辑参数，保存为 <code class="inline">configs/xxx.yaml</code>。</li>
     <li>需要最新数据时先在「数据下载」页执行下载。</li>
     <li>点击运行回测，完成后自动跳到「回测报告」。</li>
   </ol>
 
-  <h3>9.3 注意事项</h3>
+  <h3>9.4 注意事项</h3>
   <ul>
     <li>服务只监听 <code class="inline">127.0.0.1</code>，<strong>没有登录与鉴权</strong>，不要绑定到 0.0.0.0 或暴露公网。</li>
     <li>Web 保存的配置会写入 <code class="inline">configs/</code>，生成的报告写入 <code class="inline">reports/</code>，与 CLI 完全互通。</li>
@@ -869,8 +914,18 @@ pytest tests/test_cache.py -q</pre>
         </tr>
         <tr>
           <td>雪球接口 400 / 429</td>
-          <td>会话失效或被限流</td>
-          <td>在配置里填 <code>data.token</code>（Cookie 的 <code>xq_a_token</code>），或稍后重试</td>
+          <td>首页会话偶发 400，或请求过多被限流</td>
+          <td>程序会自动重建会话重试，仍失败则切换 akshare 备用源；也可在配置里填 <code>data.token</code>（Cookie 的 <code>xq_a_token</code>）</td>
+        </tr>
+        <tr>
+          <td>akshare 报 push2 限流</td>
+          <td>东财行情接口对本机 IP 临时限流</td>
+          <td>等待 5~40 分钟，期间不要重复请求；或改用 <code>source: xueqiu</code></td>
+        </tr>
+        <tr>
+          <td>白马策略本月不调仓 / 无基本面快照</td>
+          <td><code>data_fundamentals/</code> 为空或日期早于最早快照</td>
+          <td>先运行 <code>scripts/fetch_fundamentals.py</code> 或 Web「基本面数据」下载；确认快照日期覆盖回测区间</td>
         </tr>
         <tr>
           <td>回测结果与预期不符</td>
@@ -908,14 +963,15 @@ pytest tests/test_cache.py -q</pre>
 
 <pre>quant_trader/
 ├── run.py                   <span class="c"># 免安装入口</span>
-├── configs/                 <span class="c"># YAML 配置</span>
-├── scripts/                 <span class="c"># 示例数据生成等脚本</span>
+├── configs/                 <span class="c"># YAML 配置 + 成分股列表 txt</span>
+├── scripts/                 <span class="c"># 示例数据生成、基本面抓取等脚本</span>
 ├── data_cache/              <span class="c"># Parquet 行情缓存</span>
+├── data_fundamentals/       <span class="c"># 季度基本面快照 CSV</span>
 ├── reports/                 <span class="c"># HTML 报告</span>
 ├── src/quant_trader/
 │   ├── config.py            <span class="c"># 配置模型</span>
 │   ├── cli.py               <span class="c"># 命令行入口</span>
-│   ├── data/                <span class="c"># 模型 / 数据源 / 缓存 / 馈送</span>
+│   ├── data/                <span class="c"># 模型 / 数据源 / 缓存 / 馈送 / 基本面</span>
 │   ├── engine/              <span class="c"># 主循环 / 撮合 / 账户</span>
 │   ├── strategy/            <span class="c"># 策略基类与内置策略</span>
 │   ├── risk/                <span class="c"># 风控</span>
@@ -940,7 +996,7 @@ pytest tests/test_cache.py -q</pre>
 </section>
 
 <footer>
-  <p>quant-trader 使用手册 · 生成于 2026-12-08 · 与代码版本随仓库维护</p>
+  <p>quant-trader 使用手册 · 生成于 2026-12-09 · 与代码版本随仓库维护</p>
 </footer>
 
 </div>
