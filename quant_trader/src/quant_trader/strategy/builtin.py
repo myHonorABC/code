@@ -22,9 +22,22 @@ def _target_quantity(ctx, symbol: str, price: float, weight: float) -> int:
     return max(qty, 0)
 
 
+#: 组合模式下跌需跳过的指数（不可直接交易）
+_INDEX_SYMBOLS = {"000300.SH", "000016.SH", "000905.SH", "000852.SH", "000001.SH"}
+
+
+def _is_index(symbol: str) -> bool:
+    return symbol in _INDEX_SYMBOLS or symbol.startswith("399")
+
+
 @register_strategy
 class DualMAStrategy(Strategy):
-    """双均线策略：短均线上穿长均线买入，下穿卖出。"""
+    """双均线策略：短均线上穿长均线买入，下穿卖出。
+
+    单标的时按 ``weight`` 作为该标的的目标仓位；多标的时自动切换为
+    组合模式：金叉买入、死叉卖出，最多持有 ``max_positions`` 只并等权分配。
+    默认叠加指数趋势过滤（指数收盘价在 200 日均线之上才允许开仓）。
+    """
 
     name = "dual_ma"
 
@@ -33,8 +46,31 @@ class DualMAStrategy(Strategy):
         self.short = int(self.params.get("short", 5))
         self.long = int(self.params.get("long", 20))
         self.weight = float(self.params.get("weight", 0.9))
+        self.max_positions = int(self.params.get("max_positions", 10))
+        self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
+        self.index_ma = int(self.params.get("index_ma", 200))
+        self.use_index_filter = bool(self.params.get("use_index_filter", True))
+
+    def _regime_ok(self) -> bool:
+        """指数位于长期均线上方时才允许开新仓；数据不足时不干预。"""
+
+        if not self.use_index_filter:
+            return True
+        hist = self.ctx.history(self.index_symbol, self.index_ma + 1)
+        if len(hist) < self.index_ma:
+            return True
+        close = hist["close"]
+        return float(close.iloc[-1]) > float(close.iloc[-self.index_ma :].mean())
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        ctx = self.ctx
+        tradable = {s: b for s, b in bars.items() if not _is_index(s)}
+        if len(tradable) <= 1:
+            self._on_bar_single(tradable)
+            return
+        self._on_bar_portfolio(tradable)
+
+    def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
             hist = ctx.history(symbol, self.long + 1)
@@ -55,6 +91,44 @@ class DualMAStrategy(Strategy):
             elif prev_diff >= 0 > curr_diff:  # 死叉
                 if pos.available > 0:
                     ctx.sell(symbol, pos.available)
+
+    def _on_bar_portfolio(self, bars: dict[str, Bar]) -> None:
+        """多标的：金叉买入、死叉卖出，最多持有 ``max_positions`` 只，等权分配。"""
+
+        ctx = self.ctx
+        allow_entry = self._regime_ok()
+        slot_value = ctx.total_value * self.weight / max(1, self.max_positions)
+        entries: list[tuple[float, str, float]] = []
+        for symbol, bar in bars.items():
+            hist = ctx.history(symbol, self.long + 1)
+            if len(hist) < self.long + 1:
+                continue
+            close = hist["close"]
+            short_ma = close.rolling(self.short).mean()
+            long_ma = close.rolling(self.long).mean()
+            prev_diff = short_ma.iloc[-2] - long_ma.iloc[-2]
+            curr_diff = short_ma.iloc[-1] - long_ma.iloc[-1]
+
+            pos = ctx.position(symbol)
+            if prev_diff >= 0 > curr_diff:  # 死叉离场
+                if pos.available > 0:
+                    ctx.sell(symbol, pos.available)
+            elif allow_entry and prev_diff <= 0 < curr_diff:  # 金叉入场
+                entries.append((curr_diff, symbol, bar.close))
+
+        if not entries:
+            return
+        held = sum(1 for p in ctx.account.positions.values() if p.quantity > 0)
+        free_slots = max(0, self.max_positions - held)
+        if free_slots <= 0:
+            return
+        entries.sort(reverse=True)
+        for _, symbol, price in entries[:free_slots]:
+            target_qty = int(slot_value / price // 100 * 100) if price > 0 else 0
+            pos = ctx.position(symbol)
+            delta = target_qty - pos.quantity
+            if delta >= 100:
+                ctx.buy(symbol, delta)
 
 
 @register_strategy

@@ -38,14 +38,30 @@ STRATEGY_META: list[dict[str, Any]] = [
     {
         "name": "dual_ma",
         "label": "双均线",
-        "description": "短期均线上穿长期均线时买入，下穿时卖出。",
+        "description": "短期均线上穿长期均线时买入，下穿时卖出；多标的时等权分散持有，并可选择指数趋势过滤。",
         "params": [
             {"name": "short", "label": "短均线周期", "default": 5, "min": 2, "max": 120, "step": 1},
-            {"name": "long", "label": "长均线周期", "default": 20, "min": 3, "max": 250, "step": 1},
+            {"name": "long", "label": "长均线周期", "default": 90, "min": 3, "max": 250, "step": 1},
+            {
+                "name": "max_positions",
+                "label": "最大持仓数",
+                "default": 10,
+                "min": 1,
+                "max": 30,
+                "step": 1,
+            },
+            {
+                "name": "index_ma",
+                "label": "指数过滤均线",
+                "default": 200,
+                "min": 20,
+                "max": 250,
+                "step": 10,
+            },
             {
                 "name": "weight",
-                "label": "目标仓位权重",
-                "default": 0.4,
+                "label": "总仓位上限",
+                "default": 0.95,
                 "min": 0.05,
                 "max": 1.0,
                 "step": 0.05,
@@ -100,7 +116,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "num_stock_bull",
                 "label": "多头持仓数",
-                "default": 8,
+                "default": 12,
                 "min": 1,
                 "max": 30,
                 "step": 1,
@@ -108,7 +124,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "num_stock_bear",
                 "label": "空头持仓数",
-                "default": 4,
+                "default": 3,
                 "min": 1,
                 "max": 30,
                 "step": 1,
@@ -116,7 +132,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "pool_depth",
                 "label": "基本面初选池",
-                "default": 50,
+                "default": 80,
                 "min": 5,
                 "max": 200,
                 "step": 1,
@@ -124,7 +140,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "momentum_days",
                 "label": "动量窗口",
-                "default": 25,
+                "default": 20,
                 "min": 5,
                 "max": 120,
                 "step": 1,
@@ -132,7 +148,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "momentum_cap",
                 "label": "多头动量上限",
-                "default": 0.15,
+                "default": 0.25,
                 "min": 0.0,
                 "max": 2.0,
                 "step": 0.005,
@@ -148,7 +164,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "min_r_sq",
                 "label": "最低 R²",
-                "default": 0.4,
+                "default": 0.3,
                 "min": 0.0,
                 "max": 1.0,
                 "step": 0.05,

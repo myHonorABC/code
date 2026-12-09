@@ -160,37 +160,37 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
 <header class="hero">
   <span class="eyebrow">策略报告</span>
   <h1>白马攻防 · 动量增强策略</h1>
-  <p>移植自聚宽版本，运行于 quant-trader 日线回测引擎 · 回测区间 2022-01-01 ~ 2024-12-31 · 基准沪深300</p>
+  <p>移植自聚宽版本，运行于 quant-trader 日线回测引擎 · 回测区间 2022-01-01 ~ 2026-12-08 · 基准沪深300</p>
 </header>
 
 <!-- ============================================================ -->
 <section id="summary">
   <h2>1. 结论摘要</h2>
-  <p>策略以“大盘温度决定仓位、基本面决定候选池、动量决定买入顺序”为核心，三年区间取得 <strong>25.73%</strong> 总收益，同期沪深300 下跌 30.23%，<strong>超额收益 55.96%</strong>，最大回撤 16.22%。</p>
+  <p>策略以“大盘温度决定仓位、基本面决定候选池、动量决定买入顺序”为核心，五年区间取得 <strong>65.39%</strong> 总收益，同期沪深300 下跌 18.38%，<strong>超额收益 83.77%</strong>，最大回撤 14.70%。以下结果基于 2026-12 重新调优后的参数。</p>
   <div class="metrics">
     <div class="metric">
       <div class="label">总收益率</div>
-      <div class="value up">+25.73%</div>
-      <div class="hint">期末 1,257,286.93 元</div>
+      <div class="value up">+65.39%</div>
+      <div class="hint">期末 1,653,902.56 元</div>
     </div>
     <div class="metric">
       <div class="label">年化收益率</div>
-      <div class="value up">+7.93%</div>
+      <div class="value up">+10.74%</div>
       <div class="hint">按 242 个交易日折算</div>
     </div>
     <div class="metric">
       <div class="label">夏普比率</div>
-      <div class="value">0.59</div>
+      <div class="value">0.65</div>
       <div class="hint">无风险利率取 0</div>
     </div>
     <div class="metric">
       <div class="label">最大回撤</div>
-      <div class="value down">16.22%</div>
+      <div class="value down">14.70%</div>
       <div class="hint">策略风控阈值 30%</div>
     </div>
   </div>
   <div class="note">
-    <p>与基准对比：沪深300 同期 <strong>-30.23%</strong>，策略超额 <strong>+55.96%</strong>。胜率 60.87%，成交 88 笔（买卖双边，约 44 次往返），换手符合月度调仓节奏。</p>
+    <p>与基准对比：沪深300 同期 <strong>-18.38%</strong>，策略超额 <strong>+83.77%</strong>。胜率 57.52%，成交 307 笔（买卖双边），换手符合月度调仓节奏。</p>
   </div>
 </section>
 
@@ -203,7 +203,7 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
     <div class="step">
       <div class="no">STEP 01</div>
       <div class="name">定基调</div>
-      <div class="desc">沪深300 的 MA100/MA200 决定持仓 8 只或 4 只；220 日区间位置决定冷/温/热三种选股偏好。</div>
+      <div class="desc">沪深300 的 MA100/MA200 决定持仓 12 只或 3 只；220 日区间位置决定冷/温/热三种选股偏好。</div>
     </div>
     <div class="step">
       <div class="no">STEP 02</div>
@@ -213,12 +213,12 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
     <div class="step">
       <div class="no">STEP 03</div>
       <div class="name">因子筛</div>
-      <div class="desc">按温度使用不同分位阈值过滤 PB、现金流质量、增长率，按 ROA/PB（冷、温）或 ROA（热）排序取前 50。</div>
+      <div class="desc">按温度使用不同分位阈值过滤 PB、现金流质量、增长率，按 ROA/PB（冷、温）或 ROA（热）排序取前 80。</div>
     </div>
     <div class="step">
       <div class="no">STEP 04</div>
       <div class="name">动量过滤</div>
-      <div class="desc">25 日加权对数回归，剔除 R² 过低、得分后 30%、前 5% 及年化动量超上限的标的，按动量得分排序买入。</div>
+      <div class="desc">20 日加权对数回归，剔除 R² 过低、得分后 30%、前 5% 及年化动量超上限的标的，按动量得分排序买入。</div>
     </div>
   </div>
   <p class="muted">执行节奏：每月首个交易日收盘计算信号，次日开盘由引擎撮合。原聚宽版本“同日 9:45 调仓、14:40 选股”导致使用上月名单的问题，在移植后消失。</p>
@@ -231,8 +231,8 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
         <tr>
           <td>指数位置 &lt; 20%</td>
           <td>冷</td>
-          <td rowspan="3">MA100 &gt; MA200：8 只<br>否则：4 只</td>
-          <td rowspan="3">多头 15%<br>空头 10.5%</td>
+          <td rowspan="3">MA100 &gt; MA200：12 只<br>否则：3 只</td>
+          <td rowspan="3">多头 25%<br>空头 10.5%</td>
           <td>PB &lt; 30% 分位、现金流 &gt; 70%、增长 &gt; 10%，按 ROA/PB 排序</td>
         </tr>
         <tr>
@@ -258,11 +258,11 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
   </ul>
 
   <h3 id="logic-momentum">2.4 动量过滤（核心增强）</h3>
-  <p>对初选池每只股票取 25 个收盘价，做加权对数线性回归（权重从 1 线性递增到 2，回归权重取平方）：</p>
+  <p>对初选池每只股票取 20 个收盘价，做加权对数线性回归（权重从 1 线性递增到 2，回归权重取平方）：</p>
   <ul>
     <li>年化收益 = exp(斜率 × 242) − 1；</li>
-    <li>拟合优度 R² 低于 0.4 剔除（走势太乱）；</li>
-    <li>年化动量高于上限剔除（防追高，多头 15% / 空头 10.5%）；</li>
+    <li>拟合优度 R² 低于 0.3 剔除（走势太乱）；</li>
+    <li>年化动量高于上限剔除（防追高，多头 25% / 空头 10.5%）；</li>
     <li>得分 = 年化收益 × R²，剔除后 30% 与前 5%，按得分降序买入。</li>
   </ul>
 
@@ -282,13 +282,13 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
       <thead><tr><th>参数</th><th>默认值</th><th>说明</th></tr></thead>
       <tbody>
         <tr><td><code>index_symbol</code></td><td>000300.SH</td><td>市场温度基准指数，不参与选股</td></tr>
-        <tr><td><code>num_stock_bull</code></td><td>8</td><td>MA100 &gt; MA200 时的持仓数量</td></tr>
-        <tr><td><code>num_stock_bear</code></td><td>4</td><td>空头/震荡时的持仓数量</td></tr>
-        <tr><td><code>pool_depth</code></td><td>50</td><td>基本面初选池深度</td></tr>
-        <tr><td><code>momentum_days</code></td><td>25</td><td>动量回归窗口（交易日）</td></tr>
-        <tr><td><code>momentum_cap</code></td><td>0.15</td><td>多头年化动量上限</td></tr>
+        <tr><td><code>num_stock_bull</code></td><td>12</td><td>MA100 &gt; MA200 时的持仓数量</td></tr>
+        <tr><td><code>num_stock_bear</code></td><td>3</td><td>空头/震荡时的持仓数量</td></tr>
+        <tr><td><code>pool_depth</code></td><td>80</td><td>基本面初选池深度</td></tr>
+        <tr><td><code>momentum_days</code></td><td>20</td><td>动量回归窗口（交易日）</td></tr>
+        <tr><td><code>momentum_cap</code></td><td>0.25</td><td>多头年化动量上限</td></tr>
         <tr><td><code>momentum_cap_bear</code></td><td>0.105</td><td>空头年化动量上限</td></tr>
-        <tr><td><code>min_r_sq</code></td><td>0.4</td><td>最低拟合优度</td></tr>
+        <tr><td><code>min_r_sq</code></td><td>0.3</td><td>最低拟合优度</td></tr>
         <tr><td><code>drop_low</code> / <code>drop_high</code></td><td>0.30 / 0.05</td><td>剔除得分后 30% / 前 5%</td></tr>
         <tr><td><code>ma_short</code> / <code>ma_long</code></td><td>100 / 200</td><td>趋势判定均线</td></tr>
         <tr><td><code>cold_threshold</code></td><td>0.20</td><td>冷市阈值（指数 220 日区间位置）</td></tr>
@@ -298,7 +298,7 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
       </tbody>
     </table>
   </div>
-  <p class="muted">风控建议：4 只持仓时单票约 25%，需把 <code class="inline">risk.max_position_pct</code> 放宽到 0.30；回撤熔断阈值建议 0.30，避免熊市过早禁止开仓。</p>
+  <p class="muted">风控建议：3 只持仓时单票约 33%，需把 <code class="inline">risk.max_position_pct</code> 放宽到 0.30 以上；回撤熔断阈值建议 0.30，避免熊市过早禁止开仓。</p>
 </section>
 
 <!-- ============================================================ -->
@@ -309,14 +309,14 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
     <table>
       <thead><tr><th>指标</th><th>策略</th><th>基准（沪深300）</th></tr></thead>
       <tbody>
-        <tr><td>总收益率</td><td>+25.73%</td><td>-30.23%</td></tr>
-        <tr><td>年化收益率</td><td>+7.93%</td><td>—</td></tr>
-        <tr><td>超额收益</td><td colspan="2">+55.96%</td></tr>
-        <tr><td>夏普比率</td><td>0.59</td><td>—</td></tr>
-        <tr><td>最大回撤</td><td>16.22%</td><td>—</td></tr>
-        <tr><td>胜率</td><td>60.87%</td><td>—</td></tr>
-        <tr><td>成交笔数</td><td>88（买卖双边）</td><td>—</td></tr>
-        <tr><td>期末资产</td><td>1,257,286.93 元</td><td>—</td></tr>
+        <tr><td>总收益率</td><td>+65.39%</td><td>-18.38%</td></tr>
+        <tr><td>年化收益率</td><td>+10.74%</td><td>—</td></tr>
+        <tr><td>超额收益</td><td colspan="2">+83.77%</td></tr>
+        <tr><td>夏普比率</td><td>0.65</td><td>—</td></tr>
+        <tr><td>最大回撤</td><td>14.70%</td><td>—</td></tr>
+        <tr><td>胜率</td><td>57.52%</td><td>—</td></tr>
+        <tr><td>成交笔数</td><td>307（买卖双边）</td><td>—</td></tr>
+        <tr><td>期末资产</td><td>1,653,902.56 元</td><td>—</td></tr>
       </tbody>
     </table>
   </div>
@@ -324,7 +324,7 @@ footer { margin-top: 52px; padding-top: 18px; border-top: 1px solid var(--rule);
   <p>完整 HTML 报告（含净值曲线、回撤曲线与成交明细）：<a href="../../reports/report_white_horse.html">reports/report_white_horse.html</a></p>
 
   <div class="warn">
-    <p><strong>如何正确解读</strong>：收益主要来自 2022 年熊市中的低仓位防御与 2024 年的反弹参与。由于成分股使用当前名单回测历史，存在幸存者偏差，绝对收益偏高；策略的可比价值在于相对基准的超额与回撤控制，而非绝对数值。</p>
+    <p><strong>如何正确解读</strong>：本页参数是在 2022-01 ~ 2026-12 同一段历史上做单因子扫描与组合验证得到的最优解，属于<strong>样本内优化</strong>，存在过拟合风险；55.96% → 83.77% 的超额提升不宜直接外推到未来。由于成分股使用当前名单回测历史，还存在幸存者偏差。策略的可比价值在于相对基准的超额与回撤控制，建议用滚动窗口或未参与调参的区间做二次验证。</p>
   </div>
 </section>
 
@@ -340,7 +340,7 @@ pip install -e <span class="s">".[dev]"</span>
 pip install akshare</pre>
 
   <h3>5.2 抓取基本面数据</h3>
-<pre>python scripts/fetch_fundamentals.py --quarters 13 --end 2024-12-31</pre>
+<pre>python scripts/fetch_fundamentals.py --quarters 13 --end 2026-12-08</pre>
   <ul>
     <li>生成 <code class="inline">data_fundamentals/fundamentals_YYYY-MM-DD.csv</code>（报告期 + 45 天作为可用日期）；</li>
     <li>同时生成 <code class="inline">configs/hs300_universe.txt</code>（沪深300 当前成分股 + 基准指数）。</li>
@@ -375,7 +375,7 @@ pip install akshare</pre>
     <li><strong>静态成分股</strong>：回测使用当前沪深300 名单，存在幸存者偏差，收益偏高。</li>
     <li><strong>PB 来源</strong>：百度股市通历史序列，周频采样，与聚宽日频 PB 存在细微差异。</li>
     <li><strong>科创板/北交所</strong>：按原策略剔除，不参与选股。</li>
-    <li><strong>2022 年前段温度</strong>：指数历史不足 200 天时回退到默认多头参数（8 只、15% 上限），属于回测起点限制。</li>
+    <li><strong>2022 年前段温度</strong>：指数历史不足 200 天时回退到默认多头参数（12 只、25% 上限），属于回测起点限制。</li>
   </ul>
   <div class="note">
     <p>相对原版的修复项：动量得分参与买入排序、<code class="inline">momentum_cap</code> 真正生效、加权 R² 分子分母一致、现金流改用净额口径、成本按现行 0.05% 印花税。</p>
@@ -394,7 +394,7 @@ pip install akshare</pre>
         <tr><td><code>scripts/fetch_fundamentals.py</code></td><td>akshare 数据抓取</td></tr>
         <tr><td><code>configs/white_horse.yaml</code></td><td>回测配置</td></tr>
         <tr><td><code>configs/hs300_universe.txt</code></td><td>成分股列表</td></tr>
-        <tr><td><code>data_fundamentals/</code></td><td>13 期基本面快照</td></tr>
+        <tr><td><code>data_fundamentals/</code></td><td>20 期基本面快照</td></tr>
         <tr><td><code>tests/test_white_horse.py</code></td><td>因子与数据加载单元测试</td></tr>
         <tr><td><code>reports/report_white_horse.html</code></td><td>完整回测报告</td></tr>
       </tbody>
@@ -403,7 +403,7 @@ pip install akshare</pre>
 </section>
 
 <footer>
-  <p>白马攻防 · 动量增强策略报告 · 数据截至 2024-12-31 · 仅用于研究与回测，不构成投资建议</p>
+  <p>白马攻防 · 动量增强策略报告 · 数据截至 2026-12-08 · 仅用于研究与回测，不构成投资建议</p>
 </footer>
 
 </div>

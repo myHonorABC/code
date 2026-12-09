@@ -215,8 +215,14 @@ class BacktestEngine:
             self.risk.update_equity(snap.total_value)
 
         self.strategy.on_finish()
+        # 未显式配置对比基准时，默认画出主基准与上证50，保证报告始终有参照线
+        compare_symbols = list(dict.fromkeys(self.config.benchmarks))
+        if not compare_symbols:
+            compare_symbols = [s for s in (self.config.benchmark, "000016.SH") if s]
+            if not compare_symbols:
+                compare_symbols = ["000300.SH", "000016.SH"]
         benchmarks: dict[str, pd.Series] = {}
-        for symbol in self.config.benchmarks:
+        for symbol in compare_symbols:
             series = self._load_benchmark_series(source, symbol)
             if series is not None:
                 benchmarks[symbol] = series

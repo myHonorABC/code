@@ -9,10 +9,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from quant_trader.config import RiskConfig
 from quant_trader.data.models import Order, OrderSide
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -38,8 +41,13 @@ class RiskManager:
         self._peak_value = max(self._peak_value, total_value)
         if self._peak_value > 0:
             drawdown = 1 - total_value / self._peak_value
-            if drawdown >= self.config.max_drawdown_stop:
+            if drawdown >= self.config.max_drawdown_stop and not self._halted:
                 self._halted = True
+                logger.warning(
+                    "净值回撤 %.2f%% 达到熔断阈值 %.2f%%，后续禁止开仓",
+                    drawdown * 100,
+                    self.config.max_drawdown_stop * 100,
+                )
 
     @property
     def halted(self) -> bool:

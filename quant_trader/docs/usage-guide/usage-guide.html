@@ -582,7 +582,7 @@ python scripts/fetch_fundamentals.py --index-code 000905   <span class="c"># 中
       <tbody>
         <tr><td><code>max_position_pct</code></td><td>0.2</td><td>单票市值占总资产上限；超限自动缩量到 100 股整数倍</td></tr>
         <tr><td><code>max_total_position_pct</code></td><td>0.95</td><td>全部持仓市值占总资产上限；与单票上限取更严格者</td></tr>
-        <tr><td><code>max_drawdown_stop</code></td><td>0.2</td><td>净值从峰值回撤达到该比例后<strong>禁止开新仓</strong>（不清仓）</td></tr>
+        <tr><td><code>max_drawdown_stop</code></td><td>0.2</td><td>净值从峰值回撤达到该比例后<strong>禁止开新仓</strong>（不清仓）；该状态在本次回测内不会自动解除，若此时已空仓，后续净值会走成直线</td></tr>
         <tr><td><code>stop_loss_pct</code></td><td>null</td><td>个股止损比例；收盘触发，次日开盘卖出</td></tr>
         <tr><td><code>take_profit_pct</code></td><td>null</td><td>个股止盈比例；同上</td></tr>
       </tbody>
@@ -765,8 +765,8 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
       <tbody>
         <tr>
           <td><code>dual_ma</code></td>
-          <td>短均线上穿长均线买入，下穿清仓</td>
-          <td><code>short</code>=5、<code>long</code>=20、<code>weight</code>=0.9</td>
+          <td>短均线上穿长均线买入，下穿清仓；多标的时等权分散持有，可选指数趋势过滤</td>
+          <td><code>short</code>=20、<code>long</code>=90、<code>weight</code>=0.95、<code>max_positions</code>=10、<code>index_ma</code>=200</td>
         </tr>
         <tr>
           <td><code>momentum</code></td>
@@ -781,7 +781,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
         <tr>
           <td><code>white_horse</code></td>
           <td>白马攻防·动量增强：月度调仓，指数温度决定持仓数量与动量上限，基本面初选后按加权动量排序等权持有</td>
-          <td><code>index_symbol</code>=000300.SH、<code>num_stock_bull</code>=8、<code>num_stock_bear</code>=4、<code>pool_depth</code>=50、<code>momentum_days</code>=25、<code>momentum_cap</code>=0.15、<code>momentum_cap_bear</code>=0.105、<code>min_r_sq</code>=0.4、<code>fundamental_dir</code>=data_fundamentals</td>
+          <td><code>index_symbol</code>=000300.SH、<code>num_stock_bull</code>=12、<code>num_stock_bear</code>=3、<code>pool_depth</code>=80、<code>momentum_days</code>=20、<code>momentum_cap</code>=0.25、<code>momentum_cap_bear</code>=0.105、<code>min_r_sq</code>=0.3、<code>fundamental_dir</code>=data_fundamentals</td>
         </tr>
       </tbody>
     </table>
