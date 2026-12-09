@@ -221,8 +221,19 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 session = service.start_paper(payload)
                 self._send_json(session, HTTPStatus.ACCEPTED)
                 return
+            if path == "/api/paper/batch":
+                payload = self._read_json()
+                result = service.batch_paper_sessions(
+                    str(payload.get("action") or ""),
+                    list(payload.get("ids") or []),
+                )
+                self._send_json(result)
+                return
             if path.startswith("/api/paper/"):
                 parts = path[len("/api/paper/") :].split("/")
+                if len(parts) == 2 and parts[1] == "delete":
+                    self._send_json(service.delete_paper_session(parts[0]))
+                    return
                 if len(parts) == 2 and parts[1] in {"pause", "resume", "stop"}:
                     session = service.control_paper(parts[0], parts[1])
                     self._send_json(session)

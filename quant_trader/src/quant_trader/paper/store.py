@@ -34,6 +34,9 @@ class SessionStore:
             json.dump(data, fh, ensure_ascii=False, indent=2)
         os.replace(temp, target)
 
+    def delete(self, session_id: str) -> None:
+        self.path(session_id).unlink(missing_ok=True)
+
     def load(self, session_id: str) -> dict[str, Any] | None:
         path = self.path(session_id)
         if not path.is_file():

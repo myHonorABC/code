@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import date
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from quant_trader.config import BacktestConfig
 from quant_trader.data.models import Bar
@@ -78,6 +80,34 @@ def test_replay_session_finishes_and_persists(tmp_path, sample_bars: pd.DataFram
     assert manager.list_sessions()[0]["id"] == session["id"]
 
 
+def test_delete_and_batch_sessions(tmp_path, sample_bars: pd.DataFrame) -> None:
+    cache_dir = tmp_path / "cache"
+    _write_csv(cache_dir, "000001.SZ", sample_bars)
+    service = WebService(root=tmp_path)
+
+    def start_finished() -> str:
+        payload = _paper_config(cache_dir, "000001.SZ")
+        payload["paper"] = {"mode": "replay", "speed": 0, "warmup_days": 60}
+        session = service.start_paper(payload)
+        done = _wait_status(service.paper, session["id"], {"finished", "error"})
+        assert done["status"] == "finished", done.get("error")
+        return session["id"]
+
+    first = start_finished()
+    second = start_finished()
+
+    service.delete_paper_session(first)
+    assert not (tmp_path / "paper_sessions" / f"{first}.json").exists()
+    with pytest.raises(FileNotFoundError):
+        service.get_paper_session(first)
+
+    result = service.batch_paper_sessions("delete", [second])
+    assert result["succeeded"] == [second]
+    assert result["errors"] == []
+    assert service.list_paper_sessions() == []
+    assert not (tmp_path / "paper_sessions" / f"{second}.json").exists()
+
+
 def test_live_session_with_fake_quotes(tmp_path) -> None:
     cache_dir = tmp_path / "cache"
     dates = pd.bdate_range(end=date.today(), periods=80)
@@ -142,10 +172,15 @@ def test_live_session_with_fake_quotes(tmp_path) -> None:
 
         paused = manager.control(session["id"], "pause")
         assert paused["status"] == "paused"
+        with pytest.raises(ValueError):
+            manager.delete_session(session["id"])
     finally:
         manager.control(session["id"], "stop")
     stopped = manager.get_session(session["id"])
     assert stopped["status"] == "stopped"
+    manager.delete_session(session["id"])
+    assert manager.list_sessions() == []
+    assert not (tmp_path / "paper_sessions" / f"{session['id']}.json").exists()
 
 
 def test_http_paper_routes(tmp_path, sample_bars: pd.DataFrame, monkeypatch) -> None:
@@ -189,6 +224,24 @@ def test_http_paper_routes(tmp_path, sample_bars: pd.DataFrame, monkeypatch) -> 
         with urllib.request.urlopen(f"{base}/api/paper/sessions", timeout=5) as response:
             items = json.loads(response.read().decode("utf-8"))
         assert items and items[0]["id"] == session["id"]
+
+        batch_body = json.dumps(
+            {"action": "delete", "ids": [session["id"]]}, ensure_ascii=False
+        ).encode("utf-8")
+        batch_request = urllib.request.Request(
+            f"{base}/api/paper/batch",
+            data=batch_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(batch_request, timeout=5) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        assert result["succeeded"] == [session["id"]]
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(
+                f"{base}/api/paper/sessions/{session['id']}", timeout=5
+            )
+        assert exc_info.value.code == 404
     finally:
         server.shutdown()
         server.server_close()

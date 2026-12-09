@@ -640,7 +640,11 @@
             <h2>历史会话</h2>
             <p class="sub">paper_sessions/ 目录下已保存的模拟交易会话</p>
           </div>
-          <button class="btn small ghost" type="button" id="refreshPaperHistory">刷新</button>
+          <div class="paper-controls">
+            <button class="btn small ghost" type="button" id="paperBatchStopBtn" disabled>批量停止</button>
+            <button class="btn small ghost" type="button" id="paperBatchDeleteBtn" disabled>批量删除</button>
+            <button class="btn small ghost" type="button" id="refreshPaperHistory">刷新</button>
+          </div>
         </div>
         <div class="table-wrap" id="paperHistoryWrap"></div>
       </div>

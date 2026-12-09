@@ -419,6 +419,18 @@ td .link { font-weight: 600; }
 .task-badge.paused { background: #fef3c7; color: #b45309; }
 .task-badge.stopped { background: #f1f5f9; color: #64748b; }
 .task-badge.finished { background: var(--green-soft); color: var(--green); }
+#paperHistoryWrap .paper-history-table th.check,
+#paperHistoryWrap .paper-history-table td.check {
+  width: 36px;
+  padding-left: 0;
+  padding-right: 0;
+  text-align: center;
+}
+#paperHistoryWrap input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
 @media (max-width: 1280px) {
   .paper-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

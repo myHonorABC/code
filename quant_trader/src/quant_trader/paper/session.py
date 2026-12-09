@@ -475,6 +475,37 @@ class PaperSessionManager:
             raise ValueError(f"不支持的控制操作: {action}")
         return session.to_dict()
 
+    def delete_session(self, session_id: str) -> None:
+        """删除已结束的会话（运行中/暂停中需先停止）。"""
+
+        session = self._get(session_id)
+        if session.status in {"running", "pending", "paused"}:
+            raise ValueError("会话仍在运行或暂停中，请先停止再删除")
+        self.store.delete(session_id)
+        with self._lock:
+            self._sessions.pop(session_id, None)
+
+    def batch(self, action: str, session_ids: list[str]) -> dict[str, Any]:
+        """批量停止或删除会话，逐条返回成功与失败结果。"""
+
+        action = str(action or "").lower()
+        if action not in {"delete", "stop"}:
+            raise ValueError("批量操作仅支持 delete 或 stop")
+        if not session_ids:
+            raise ValueError("请至少选择一个会话")
+        result: dict[str, Any] = {"action": action, "succeeded": [], "errors": []}
+        for session_id in dict.fromkeys(str(item) for item in session_ids if item):
+            try:
+                if action == "delete":
+                    self.delete_session(session_id)
+                else:
+                    self.control(session_id, "stop")
+            except Exception as exc:  # noqa: BLE001 - 单条失败不影响其他会话
+                result["errors"].append({"id": session_id, "error": str(exc)})
+            else:
+                result["succeeded"].append(session_id)
+        return result
+
     def _has_other_active(self, session: PaperSession) -> bool:
         with self._lock:
             return any(

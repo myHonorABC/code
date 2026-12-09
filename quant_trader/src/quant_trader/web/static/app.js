@@ -40,6 +40,8 @@ const PAPER_STATUS_TEXT = {
   error: '失败',
 };
 
+const PAPER_ACTIVE_STATUSES = new Set(['running', 'pending', 'paused']);
+
 const state = {
   strategies: [],
   configs: [],
@@ -48,7 +50,7 @@ const state = {
   lastResult: null,
   trades: [],
   activeTab: 'download',
-  paper: { session: null, timer: null },
+  paper: { session: null, timer: null, selected: new Set(), history: [] },
 };
 
 /* ------------------------------------------------------------------ 基础工具 */
@@ -252,7 +254,10 @@ function bindEvents() {
   $('paperResumeBtn').addEventListener('click', () => paperControl('resume'));
   $('paperStopBtn').addEventListener('click', () => paperControl('stop'));
   $('refreshPaperHistory').addEventListener('click', refreshPaperHistory);
+  $('paperBatchStopBtn').addEventListener('click', () => paperBatch('stop'));
+  $('paperBatchDeleteBtn').addEventListener('click', () => paperBatch('delete'));
   $('paperHistoryWrap').addEventListener('click', handlePaperHistoryClick);
+  $('paperHistoryWrap').addEventListener('change', handlePaperHistoryCheck);
 
   let resizeTimer = null;
   window.addEventListener('resize', () => {
@@ -1128,42 +1133,196 @@ function handlePaperHistoryClick(event) {
   const action = button.dataset.sessionAction;
   if (action === 'view') {
     loadPaperSession(sessionId, button.dataset.sessionStatus === 'running');
+  } else if (action === 'delete') {
+    deletePaperSession(sessionId);
   } else if (action) {
     paperControlFor(sessionId, action);
   }
+}
+
+function handlePaperHistoryCheck(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  if (target.id === 'paperSelectAll') {
+    state.paper.selected = target.checked
+      ? new Set(state.paper.history.map((item) => item.id))
+      : new Set();
+    $$('[data-check-session]', $('paperHistoryWrap')).forEach((input) => {
+      input.checked = target.checked;
+    });
+    updatePaperBatchButtons();
+    return;
+  }
+  const sessionId = target.dataset.checkSession;
+  if (!sessionId) return;
+  if (target.checked) {
+    state.paper.selected.add(sessionId);
+  } else {
+    state.paper.selected.delete(sessionId);
+  }
+  const allSelected =
+    state.paper.history.length > 0 &&
+    state.paper.history.every((item) => state.paper.selected.has(item.id));
+  const selectAll = $('paperSelectAll');
+  if (selectAll) selectAll.checked = allSelected;
+  updatePaperBatchButtons();
+}
+
+function updatePaperBatchButtons() {
+  const stopButton = $('paperBatchStopBtn');
+  const deleteButton = $('paperBatchDeleteBtn');
+  if (!stopButton || !deleteButton) return;
+  const selectedRows = state.paper.history.filter((item) =>
+    state.paper.selected.has(item.id)
+  );
+  stopButton.disabled = !selectedRows.some((item) => PAPER_ACTIVE_STATUSES.has(item.status));
+  deleteButton.disabled = !selectedRows.some(
+    (item) => !PAPER_ACTIVE_STATUSES.has(item.status)
+  );
+}
+
+async function deletePaperSession(sessionId) {
+  if (!window.confirm('确定删除该会话？删除后无法恢复。')) return;
+  try {
+    await api(`/api/paper/${encodeURIComponent(sessionId)}/delete`, {
+      method: 'POST',
+      body: '{}',
+    });
+    const currentId = state.paper.session && state.paper.session.id;
+    if (currentId === sessionId) {
+      stopPaperPolling();
+      state.paper.session = null;
+      resetPaperMonitor();
+    }
+    state.paper.selected.delete(sessionId);
+    await refreshPaperHistory();
+    toast('会话已删除', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function paperBatch(action) {
+  const selected = Array.from(state.paper.selected);
+  if (!selected.length) {
+    toast('请先勾选要操作的会话', 'warn');
+    return;
+  }
+  const rows = new Map(state.paper.history.map((item) => [item.id, item]));
+  const ids = selected.filter((id) => {
+    const row = rows.get(id);
+    if (!row) return false;
+    return action === 'delete'
+      ? !PAPER_ACTIVE_STATUSES.has(row.status)
+      : PAPER_ACTIVE_STATUSES.has(row.status);
+  });
+  if (!ids.length) {
+    toast(
+      action === 'delete'
+        ? '运行中或已暂停的会话请先停止再删除'
+        : '选中的会话都不在运行或暂停状态',
+      'warn'
+    );
+    return;
+  }
+  const label = action === 'delete' ? '删除' : '停止';
+  const extra = action === 'delete' ? '删除后无法恢复。' : '';
+  if (!window.confirm(`确定${label}选中的 ${ids.length} 个会话？${extra}`)) return;
+  try {
+    const result = await api('/api/paper/batch', {
+      method: 'POST',
+      body: JSON.stringify({ action, ids }),
+    });
+    const succeeded = result.succeeded || [];
+    const errors = result.errors || [];
+    const currentId = state.paper.session && state.paper.session.id;
+    state.paper.selected.clear();
+    if (action === 'delete' && currentId && succeeded.includes(currentId)) {
+      stopPaperPolling();
+      state.paper.session = null;
+      resetPaperMonitor();
+    } else if (action === 'stop' && currentId && succeeded.includes(currentId)) {
+      await loadPaperSession(currentId, false);
+    }
+    await refreshPaperHistory();
+    if (succeeded.length) {
+      toast(
+        `已${label} ${succeeded.length} 个会话${errors.length ? `，${errors.length} 个失败` : ''}`,
+        errors.length ? 'warn' : 'success'
+      );
+    } else {
+      toast(errors.length ? errors[0].error : '没有可操作的会话', 'warn');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function resetPaperMonitor() {
+  const badge = $('paperStatusBadge');
+  badge.textContent = '未启动';
+  badge.className = 'task-badge';
+  $('paperStatusMessage').textContent = '尚未启动';
+  $('paperProgress').style.width = '0%';
+  $('paperMetricGrid').innerHTML = '';
+  $('paperAccountMeta').textContent = '—';
+  $('paperPositionsWrap').innerHTML = '';
+  $('paperPositionSummary').textContent = '—';
+  $('paperTradesWrap').innerHTML = '';
+  $('paperTradeSummary').textContent = '—';
+  $('paperConsole').textContent = '';
+  $('paperPauseBtn').disabled = true;
+  $('paperResumeBtn').disabled = true;
+  $('paperStopBtn').disabled = true;
+  drawPaperChart(null);
 }
 
 function renderPaperHistory(items) {
   const wrap = $('paperHistoryWrap');
   if (!wrap) return;
   const rows = items || [];
+  state.paper.history = rows;
+  const validIds = new Set(rows.map((item) => item.id));
+  state.paper.selected = new Set(
+    Array.from(state.paper.selected).filter((id) => validIds.has(id))
+  );
   if (!rows.length) {
     wrap.innerHTML = '<div class="empty-mini">暂无模拟交易会话，请在上方配置并启动。</div>';
+    updatePaperBatchButtons();
     return;
   }
+  const allSelected = rows.every((item) => state.paper.selected.has(item.id));
   const body = rows
     .map((item) => {
+      const sessionId = escapeHtml(item.id);
+      const checked = state.paper.selected.has(item.id) ? 'checked' : '';
       const actions = [
-        `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="view" data-session-status="${escapeHtml(item.status)}">查看</button>`,
+        `<button class="btn small ghost" type="button" data-session-id="${sessionId}" data-session-action="view" data-session-status="${escapeHtml(item.status)}">查看</button>`,
       ];
       if (item.status === 'running') {
         actions.push(
-          `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="pause">暂停</button>`
+          `<button class="btn small ghost" type="button" data-session-id="${sessionId}" data-session-action="pause">暂停</button>`
         );
       }
       if (item.status === 'paused') {
         actions.push(
-          `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="resume">继续</button>`
+          `<button class="btn small ghost" type="button" data-session-id="${sessionId}" data-session-action="resume">继续</button>`
         );
       }
       if (['running', 'paused'].includes(item.status)) {
         actions.push(
-          `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="stop">停止</button>`
+          `<button class="btn small ghost" type="button" data-session-id="${sessionId}" data-session-action="stop">停止</button>`
+        );
+      }
+      if (!PAPER_ACTIVE_STATUSES.has(item.status)) {
+        actions.push(
+          `<button class="btn small ghost" type="button" data-session-id="${sessionId}" data-session-action="delete">删除</button>`
         );
       }
       const progress = item.progress || {};
       return `<tr>
-        <td><strong>${escapeHtml(item.id)}</strong></td>
+        <td class="check"><input type="checkbox" data-check-session="${sessionId}" ${checked} aria-label="选择会话 ${sessionId}"></td>
+        <td><strong>${sessionId}</strong></td>
         <td>${item.mode === 'live' ? '实时行情' : '日线回放'}</td>
         <td><span class="task-badge ${escapeHtml(item.status)}">${escapeHtml(
           PAPER_STATUS_TEXT[item.status] || item.status
@@ -1175,10 +1334,11 @@ function renderPaperHistory(items) {
       </tr>`;
     })
     .join('');
-  wrap.innerHTML = `<table>
-    <thead><tr><th>会话</th><th>模式</th><th>状态</th><th>当前日期</th><th>收益率</th><th>更新时间</th><th>操作</th></tr></thead>
+  wrap.innerHTML = `<table class="paper-history-table">
+    <thead><tr><th class="check"><input type="checkbox" id="paperSelectAll" ${allSelected ? 'checked' : ''} aria-label="全选会话"></th><th>会话</th><th>模式</th><th>状态</th><th>当前日期</th><th>收益率</th><th>更新时间</th><th>操作</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
+  updatePaperBatchButtons();
 }
 
 function renderPaperSession(session) {

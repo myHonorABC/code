@@ -752,6 +752,13 @@ class WebService:
     def control_paper(self, session_id: str, action: str) -> dict[str, Any]:
         return self.paper.control(session_id, action)
 
+    def delete_paper_session(self, session_id: str) -> dict[str, Any]:
+        self.paper.delete_session(session_id)
+        return {"deleted": session_id}
+
+    def batch_paper_sessions(self, action: str, session_ids: list[str]) -> dict[str, Any]:
+        return self.paper.batch(action, session_ids)
+
     def _run_fundamentals(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         end = payload.get("end")
         end_date = date.fromisoformat(str(end)) if end else None
