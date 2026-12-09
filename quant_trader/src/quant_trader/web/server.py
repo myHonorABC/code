@@ -153,6 +153,13 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 report_dir = (query.get("report_dir") or [None])[0]
                 self._send_json(self.server.service.list_reports(report_dir))
                 return
+            if path == "/api/paper/sessions":
+                self._send_json(self.server.service.list_paper_sessions())
+                return
+            if path.startswith("/api/paper/sessions/"):
+                session_id = path[len("/api/paper/sessions/") :]
+                self._send_json(self.server.service.get_paper_session(session_id))
+                return
             if path == "/api/tasks":
                 self._send_json(self.server.service.tasks.list())
                 return
@@ -209,6 +216,17 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.CREATED,
                 )
                 return
+            if path == "/api/paper/start":
+                payload = self._read_json()
+                session = service.start_paper(payload)
+                self._send_json(session, HTTPStatus.ACCEPTED)
+                return
+            if path.startswith("/api/paper/"):
+                parts = path[len("/api/paper/") :].split("/")
+                if len(parts) == 2 and parts[1] in {"pause", "resume", "stop"}:
+                    session = service.control_paper(parts[0], parts[1])
+                    self._send_json(session)
+                    return
             self._send_json({"detail": "接口不存在"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:  # noqa: BLE001 - 统一转换为 JSON 错误
             self._handle_error(exc)

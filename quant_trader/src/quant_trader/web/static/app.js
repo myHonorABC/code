@@ -18,12 +18,25 @@ const TABS = {
     title: '回测报告',
     desc: '查看绩效指标、净值曲线、回撤曲线与成交明细。',
   },
+  paper: {
+    title: '模拟交易',
+    desc: '配置参数后启动日线回放或实时行情模拟，实时监控持仓、成交与净值。',
+  },
 };
 
 const STATUS_TEXT = {
   pending: '排队中',
   running: '执行中',
   success: '已完成',
+  error: '失败',
+};
+
+const PAPER_STATUS_TEXT = {
+  pending: '排队中',
+  running: '运行中',
+  paused: '已暂停',
+  stopped: '已停止',
+  finished: '已完成',
   error: '失败',
 };
 
@@ -35,6 +48,7 @@ const state = {
   lastResult: null,
   trades: [],
   activeTab: 'download',
+  paper: { session: null, timer: null },
 };
 
 /* ------------------------------------------------------------------ 基础工具 */
@@ -65,6 +79,12 @@ function fmtPct(value, digits = 2) {
 
 function fmtMoney(value) {
   return `¥${fmtNumber(value, 2)}`;
+}
+
+function todayString() {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
 }
 
 function splitSymbols(value) {
@@ -148,6 +168,9 @@ function switchTab(name) {
   if (name === 'report' && state.lastResult) {
     window.requestAnimationFrame(() => drawReportCharts(state.lastResult));
   }
+  if (name === 'paper' && state.paper.session) {
+    window.requestAnimationFrame(() => drawPaperChart(state.paper.session));
+  }
 }
 
 /* ------------------------------------------------------------------ 初始化 */
@@ -167,13 +190,21 @@ async function init() {
     if (state.defaultConfig) {
       populateConfig(state.defaultConfig);
       syncDownloadFromConfig(state.defaultConfig);
+      populatePaperFromConfig(state.defaultConfig);
     }
     fillConfigSelect(state.configs);
+    fillPaperStrategySelect();
     renderDataTable(boot.data || []);
     renderReportsTable(boot.reports || []);
+    renderPaperHistory(boot.paper_sessions || []);
     loadUniverseFiles();
     loadFundamentalFiles();
     if (boot.last_result) renderReport(boot.last_result);
+    const activePaper = (boot.paper_sessions || []).find(
+      (item) => item.status === 'running'
+    );
+    if (activePaper) loadPaperSession(activePaper.id, true);
+    setPaperModeState();
   } catch (error) {
     setServerState(false);
     toast(`初始化失败：${error.message}`, 'error');
@@ -211,12 +242,27 @@ function bindEvents() {
   $('tradeSearch').addEventListener('input', () => renderTrades(state.trades));
   $('gotoConfigBtn').addEventListener('click', () => switchTab('config'));
 
+  $('paperConfigForm').addEventListener('submit', handlePaperStart);
+  $('paperMode').addEventListener('change', setPaperModeState);
+  $('paperStrategy').addEventListener('change', () => {
+    renderStrategyParams($('paperStrategy').value, {}, 'paperStrategyParams');
+  });
+  $('paperCopyBtn').addEventListener('click', copyBacktestToPaper);
+  $('paperPauseBtn').addEventListener('click', () => paperControl('pause'));
+  $('paperResumeBtn').addEventListener('click', () => paperControl('resume'));
+  $('paperStopBtn').addEventListener('click', () => paperControl('stop'));
+  $('refreshPaperHistory').addEventListener('click', refreshPaperHistory);
+  $('paperHistoryWrap').addEventListener('click', handlePaperHistoryClick);
+
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
       if (state.activeTab === 'report' && state.lastResult) {
         drawReportCharts(state.lastResult);
+      }
+      if (state.activeTab === 'paper' && state.paper.session) {
+        drawPaperChart(state.paper.session);
       }
     }, 160);
   });
@@ -240,10 +286,11 @@ function fillConfigSelect(names, selected = '') {
   if (selected) select.value = selected;
 }
 
-function renderStrategyParams(strategyName, values = {}) {
+function renderStrategyParams(strategyName, values = {}, containerId = 'strategyParams') {
   const meta = state.strategies.find((item) => item.name === strategyName);
-  const container = $('strategyParams');
-  const desc = $('strategyDesc');
+  const container = $(containerId);
+  const desc = $(containerId.replace('Params', 'Desc'));
+  if (!container) return;
   if (!meta) {
     container.innerHTML = '';
     desc.textContent = '';
@@ -830,6 +877,445 @@ async function handleBacktest(event) {
   } catch (error) {
     toast(error.message, 'error');
   }
+}
+
+/* ------------------------------------------------------------------ 模拟交易 */
+function fillPaperStrategySelect() {
+  const select = $('paperStrategy');
+  if (!select) return;
+  select.innerHTML = state.strategies
+    .map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.label)}</option>`)
+    .join('');
+  const preferred = (state.defaultConfig && state.defaultConfig.strategy) || 'dual_ma';
+  if (Array.from(select.options).some((option) => option.value === preferred)) {
+    select.value = preferred;
+  }
+  renderStrategyParams(select.value, {}, 'paperStrategyParams');
+}
+
+function setPaperModeState() {
+  const modeEl = $('paperMode');
+  if (!modeEl) return;
+  const live = modeEl.value === 'live';
+  ['paperStart', 'paperEnd'].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = live;
+  });
+  const speed = $('paperSpeed');
+  if (speed) speed.disabled = live;
+  const poll = $('paperPoll');
+  if (poll) poll.disabled = !live;
+  if (live) {
+    const today = todayString();
+    setValue('paperStart', today);
+    setValue('paperEnd', today);
+  }
+}
+
+function populatePaperFromConfig(config) {
+  if (!config) return;
+  setValue('paperCapital', config.initial_capital);
+  $('paperUniverse').value = (config.universe || []).join('\n');
+  const strategy = config.strategy || 'dual_ma';
+  setValue('paperStrategy', strategy);
+  renderStrategyParams(strategy, config.strategy_params || {}, 'paperStrategyParams');
+
+  const data = config.data || {};
+  setValue('paperSource', data.source || 'xueqiu');
+  setValue('paperAdjust', data.adjust || 'qfq');
+  setValue('paperCacheDir', data.cache_dir || 'data_cache');
+  setValue('paperToken', data.token || '');
+
+  const cost = config.cost || {};
+  setValue('paperCommission', cost.commission_rate);
+  setValue('paperMinCommission', cost.min_commission);
+  setValue('paperStampTax', cost.stamp_tax_rate);
+  setValue('paperTransferFee', cost.transfer_fee_rate);
+  setValue('paperSlippage', cost.slippage_bps);
+
+  const risk = config.risk || {};
+  setValue('paperMaxPosition', risk.max_position_pct);
+  setValue('paperMaxTotalPosition', risk.max_total_position_pct);
+  setValue('paperMaxDrawdown', risk.max_drawdown_stop);
+  setValue('paperStopLoss', risk.stop_loss_pct);
+  setValue('paperTakeProfit', risk.take_profit_pct);
+
+  setValue('paperStart', config.start_date || todayString());
+  setValue('paperEnd', config.end_date || config.start_date || todayString());
+  setPaperModeState();
+}
+
+function copyBacktestToPaper() {
+  try {
+    const config = collectConfig();
+    populatePaperFromConfig(config);
+    toast('已复制当前回测配置', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function collectPaperConfig() {
+  const universe = splitSymbols(valueOf('paperUniverse'));
+  if (!universe.length) throw new Error('请至少填写一个标的代码');
+  const mode = valueOf('paperMode') || 'replay';
+  let start = valueOf('paperStart');
+  let end = valueOf('paperEnd');
+  if (mode === 'live') {
+    start = todayString();
+    end = start;
+  }
+  if (!start || !end) throw new Error('请选择开始与结束日期');
+  if (end < start) throw new Error('结束日期不能早于开始日期');
+
+  const params = {};
+  const strategyMeta = state.strategies.find((item) => item.name === valueOf('paperStrategy'));
+  $$('[data-param]', $('paperStrategyParams')).forEach((input) => {
+    const paramMeta = (strategyMeta?.params || []).find(
+      (item) => item.name === input.dataset.param
+    );
+    const label = paramMeta?.label || input.dataset.param;
+    const raw = String(input.value || '').trim();
+    if (!raw) throw new Error(`请填写策略参数「${label}」`);
+    const value = Number(raw);
+    if (!Number.isFinite(value)) throw new Error(`策略参数「${label}」必须是数字`);
+    if (paramMeta?.min !== undefined && value < paramMeta.min) {
+      throw new Error(`策略参数「${label}」不能小于 ${paramMeta.min}`);
+    }
+    if (paramMeta?.max !== undefined && value > paramMeta.max) {
+      throw new Error(`策略参数「${label}」不能大于 ${paramMeta.max}`);
+    }
+    params[input.dataset.param] = value;
+  });
+
+  const token = valueOf('paperToken');
+  const base = state.defaultConfig || {};
+  return {
+    start_date: start,
+    end_date: end,
+    initial_capital: numberValue('paperCapital', { label: '初始资金' }),
+    benchmark: base.benchmark || '000300.SH',
+    benchmarks: base.benchmarks || ['000300.SH', '000016.SH'],
+    frequency: '1d',
+    universe,
+    strategy: valueOf('paperStrategy'),
+    strategy_params: params,
+    data: {
+      source: valueOf('paperSource'),
+      cache_dir: valueOf('paperCacheDir') || 'data_cache',
+      adjust: valueOf('paperAdjust'),
+      token: token || null,
+    },
+    cost: {
+      commission_rate: numberValue('paperCommission', { label: '佣金费率' }),
+      min_commission: numberValue('paperMinCommission', { label: '最低佣金' }),
+      stamp_tax_rate: numberValue('paperStampTax', { label: '印花税率' }),
+      transfer_fee_rate: numberValue('paperTransferFee', { label: '过户费率' }),
+      slippage_bps: numberValue('paperSlippage', { label: '滑点' }),
+    },
+    risk: {
+      max_position_pct: numberValue('paperMaxPosition', { label: '单票最大仓位' }),
+      max_total_position_pct: numberValue('paperMaxTotalPosition', { label: '总仓位上限' }),
+      max_drawdown_stop: numberValue('paperMaxDrawdown', { label: '最大回撤熔断' }),
+      stop_loss_pct: numberValue('paperStopLoss', { optional: true, label: '个股止损' }),
+      take_profit_pct: numberValue('paperTakeProfit', { optional: true, label: '个股止盈' }),
+    },
+    paper: {
+      mode,
+      speed: Number(valueOf('paperSpeed') || 0),
+      poll_seconds: Number(valueOf('paperPoll') || 30),
+      warmup_days: Number(valueOf('paperWarmup') || 400),
+    },
+  };
+}
+
+async function handlePaperStart(event) {
+  event.preventDefault();
+  try {
+    const payload = collectPaperConfig();
+    const session = await api('/api/paper/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    renderPaperSession(session);
+    startPaperPolling(session.id);
+    refreshPaperHistory();
+    switchTab('paper');
+    toast('模拟交易已启动', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function startPaperPolling(sessionId) {
+  stopPaperPolling();
+  state.paper.timer = window.setInterval(() => pollPaperSession(sessionId), 1000);
+  pollPaperSession(sessionId);
+}
+
+function stopPaperPolling() {
+  if (state.paper.timer) {
+    window.clearInterval(state.paper.timer);
+    state.paper.timer = null;
+  }
+}
+
+async function pollPaperSession(sessionId) {
+  try {
+    const session = await api(`/api/paper/sessions/${encodeURIComponent(sessionId)}`);
+    renderPaperSession(session);
+    if (['finished', 'stopped', 'error'].includes(session.status)) {
+      stopPaperPolling();
+      refreshPaperHistory();
+    }
+  } catch (error) {
+    stopPaperPolling();
+    toast(error.message, 'error');
+  }
+}
+
+async function loadPaperSession(sessionId, poll = false) {
+  stopPaperPolling();
+  try {
+    const session = await api(`/api/paper/sessions/${encodeURIComponent(sessionId)}`);
+    renderPaperSession(session);
+    if (poll && session.status === 'running') startPaperPolling(sessionId);
+    switchTab('paper');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function paperControl(action) {
+  const session = state.paper.session;
+  if (!session) {
+    toast('请先启动或选择一个模拟交易会话', 'warn');
+    return;
+  }
+  await paperControlFor(session.id, action);
+}
+
+async function paperControlFor(sessionId, action) {
+  try {
+    const session = await api(
+      `/api/paper/${encodeURIComponent(sessionId)}/${action}`,
+      { method: 'POST', body: '{}' }
+    );
+    renderPaperSession(session);
+    if (action === 'resume') startPaperPolling(sessionId);
+    if (action === 'stop') stopPaperPolling();
+    refreshPaperHistory();
+    const labels = { pause: '已暂停', resume: '已继续', stop: '已停止' };
+    toast(labels[action] || '操作成功', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function refreshPaperHistory() {
+  try {
+    const items = await api('/api/paper/sessions');
+    renderPaperHistory(items || []);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function handlePaperHistoryClick(event) {
+  const button = event.target.closest('[data-session-id]');
+  if (!button) return;
+  const sessionId = button.dataset.sessionId;
+  const action = button.dataset.sessionAction;
+  if (action === 'view') {
+    loadPaperSession(sessionId, button.dataset.sessionStatus === 'running');
+  } else if (action) {
+    paperControlFor(sessionId, action);
+  }
+}
+
+function renderPaperHistory(items) {
+  const wrap = $('paperHistoryWrap');
+  if (!wrap) return;
+  const rows = items || [];
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="empty-mini">暂无模拟交易会话，请在上方配置并启动。</div>';
+    return;
+  }
+  const body = rows
+    .map((item) => {
+      const actions = [
+        `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="view" data-session-status="${escapeHtml(item.status)}">查看</button>`,
+      ];
+      if (item.status === 'running') {
+        actions.push(
+          `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="pause">暂停</button>`
+        );
+      }
+      if (item.status === 'paused') {
+        actions.push(
+          `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="resume">继续</button>`
+        );
+      }
+      if (['running', 'paused'].includes(item.status)) {
+        actions.push(
+          `<button class="btn small ghost" type="button" data-session-id="${escapeHtml(item.id)}" data-session-action="stop">停止</button>`
+        );
+      }
+      const progress = item.progress || {};
+      return `<tr>
+        <td><strong>${escapeHtml(item.id)}</strong></td>
+        <td>${item.mode === 'live' ? '实时行情' : '日线回放'}</td>
+        <td><span class="task-badge ${escapeHtml(item.status)}">${escapeHtml(
+          PAPER_STATUS_TEXT[item.status] || item.status
+        )}</span></td>
+        <td>${escapeHtml(progress.current_date || '—')}</td>
+        <td class="num">${fmtPct(item.total_return)}</td>
+        <td>${escapeHtml(item.updated_at || '—')}</td>
+        <td>${actions.join(' ')}</td>
+      </tr>`;
+    })
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>会话</th><th>模式</th><th>状态</th><th>当前日期</th><th>收益率</th><th>更新时间</th><th>操作</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+function renderPaperSession(session) {
+  if (!session) return;
+  state.paper.session = session;
+  const status = session.status || 'pending';
+  const badge = $('paperStatusBadge');
+  badge.textContent = PAPER_STATUS_TEXT[status] || status;
+  badge.className = `task-badge ${status}`;
+
+  const progress = session.progress || {};
+  const modeLabel = session.mode === 'live' ? '实时行情' : '日线回放';
+  const percent = Number(progress.percent || 0);
+  const pieces = [modeLabel, PAPER_STATUS_TEXT[status] || status];
+  if (progress.current_date) pieces.push(`当前：${progress.current_date}`);
+  if (session.mode === 'replay' && progress.total_days) {
+    pieces.push(`${progress.done_days || 0}/${progress.total_days} 个交易日`);
+  }
+  if (session.error) pieces.push(`错误：${session.error}`);
+  $('paperStatusMessage').textContent = pieces.join(' · ');
+  $('paperProgress').style.width = `${Math.round(percent * 100)}%`;
+
+  renderPaperMetrics(session);
+  renderPaperPositions(session);
+  renderPaperTrades(session);
+
+  const logs = session.logs || [];
+  const consoleEl = $('paperConsole');
+  consoleEl.textContent = logs.join('\n');
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+
+  $('paperPauseBtn').disabled = status !== 'running';
+  $('paperResumeBtn').disabled = status !== 'paused';
+  $('paperStopBtn').disabled = !['running', 'paused'].includes(status);
+
+  window.requestAnimationFrame(() => drawPaperChart(session));
+}
+
+function renderPaperMetrics(session) {
+  const account = session.account || {};
+  const defs = [
+    ['总资产', fmtMoney(account.total_value || 0), ''],
+    ['现金', fmtMoney(account.cash || 0), ''],
+    ['持仓市值', fmtMoney(account.market_value || 0), ''],
+    ['总收益率', fmtPct(account.total_return || 0), Number(account.total_return) >= 0 ? 'positive' : 'negative'],
+    ['最大回撤', fmtPct(account.drawdown || 0), Number(account.drawdown) < 0 ? 'negative' : ''],
+    ['成交笔数', fmtNumber(account.trade_count || 0, 0), ''],
+  ];
+  $('paperMetricGrid').innerHTML = defs
+    .map(
+      ([label, value, cls]) => `<div class="metric">
+        <div class="label">${escapeHtml(label)}</div>
+        <div class="value ${cls}">${escapeHtml(value)}</div>
+      </div>`
+    )
+    .join('');
+  const progress = session.progress || {};
+  $('paperAccountMeta').textContent = [
+    `初始资金 ${fmtMoney(account.initial_capital || 0)}`,
+    `持仓 ${account.position_count || 0} 只`,
+    `当前 ${progress.current_date || '—'}`,
+    `更新于 ${session.updated_at || '—'}`,
+  ].join(' · ');
+}
+
+function renderPaperPositions(session) {
+  const wrap = $('paperPositionsWrap');
+  const positions = session.positions || [];
+  $('paperPositionSummary').textContent = positions.length
+    ? `共 ${positions.length} 只`
+    : '当前空仓';
+  if (!positions.length) {
+    wrap.innerHTML = '<div class="empty-mini">当前没有持仓。</div>';
+    return;
+  }
+  const body = positions
+    .map((item) => {
+      const pnl = Number(item.unrealized_pnl || 0);
+      return `<tr>
+        <td><strong>${escapeHtml(item.symbol)}</strong></td>
+        <td class="num">${fmtNumber(item.quantity, 0)}</td>
+        <td class="num">${fmtNumber(item.available, 0)}</td>
+        <td class="num">${fmtNumber(item.avg_price, 3)}</td>
+        <td class="num">${fmtNumber(item.last_price, 3)}</td>
+        <td class="num">${fmtNumber(item.market_value, 2)}</td>
+        <td class="num ${pnl >= 0 ? 'positive' : 'negative'}">${fmtNumber(pnl, 2)}</td>
+        <td class="num ${pnl >= 0 ? 'positive' : 'negative'}">${fmtPct(item.pnl_pct)}</td>
+      </tr>`;
+    })
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>代码</th><th>数量</th><th>可卖</th><th>成本价</th><th>现价</th><th>市值</th><th>浮动盈亏</th><th>盈亏率</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+function renderPaperTrades(session) {
+  const wrap = $('paperTradesWrap');
+  const trades = (session.trades || []).slice(-200).reverse();
+  $('paperTradeSummary').textContent = (session.trades || []).length
+    ? `共 ${(session.trades || []).length} 笔，展示最近 ${trades.length} 笔`
+    : '暂无成交';
+  if (!trades.length) {
+    wrap.innerHTML = '<div class="empty-mini">本次会话还没有成交。</div>';
+    return;
+  }
+  const body = trades
+    .map((trade) => {
+      const isBuy = trade.side === 'buy';
+      return `<tr>
+        <td>${escapeHtml(trade.datetime)}</td>
+        <td>${escapeHtml(trade.symbol)}</td>
+        <td><span class="side ${isBuy ? 'buy' : 'sell'}">${isBuy ? '买入' : '卖出'}</span></td>
+        <td class="num">${fmtNumber(trade.quantity, 0)}</td>
+        <td class="num">${fmtNumber(trade.price, 3)}</td>
+        <td class="num">${fmtNumber(trade.amount, 2)}</td>
+        <td class="num">${fmtNumber(trade.cost, 2)}</td>
+      </tr>`;
+    })
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>金额</th><th>费用</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+function drawPaperChart(session) {
+  const canvas = $('paperEquityChart');
+  if (!canvas) return;
+  // 先恢复自适应宽度，renderChart 才能按当前容器宽度计算坐标
+  canvas.style.width = '100%';
+  drawLineChart(canvas, (session && session.equity) || [], {
+    color: '#2563eb',
+    fillColor: 'rgba(37, 99, 235, 0.12)',
+    baseline: 1,
+    kind: 'equity',
+  });
 }
 
 /* ------------------------------------------------------------------ 图表 */

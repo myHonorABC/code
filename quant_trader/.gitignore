@@ -18,6 +18,7 @@ htmlcov/
 # 项目数据与产物
 data_cache/
 reports/
+paper_sessions/
 *.parquet
 *.db
 *.sqlite

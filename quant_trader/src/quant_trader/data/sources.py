@@ -24,6 +24,8 @@ from typing import Any
 
 import pandas as pd
 
+from quant_trader.data.models import Bar
+
 STANDARD_COLUMNS = ["datetime", "open", "high", "low", "close", "volume", "amount"]
 
 # 中国市场固定时区（UTC+8），避免依赖系统 tzdata
@@ -71,6 +73,29 @@ def _infer_exchange(code: str) -> str:
     if code.startswith(("4", "8")):
         return "BJ"
     return "SZ"
+
+
+def _limit_pct(symbol: str) -> float:
+    """按板块返回涨跌停幅度：北交所 30%，创业板/科创板 20%，其余 10%。"""
+
+    code = symbol.split(".")[0]
+    upper = symbol.upper()
+    if upper.endswith(".BJ") or code.startswith(("4", "8")):
+        return 0.30
+    if upper.endswith(".SZ") and code.startswith(("300", "301")):
+        return 0.20
+    if upper.endswith(".SH") and code.startswith(("688", "689")):
+        return 0.20
+    return 0.10
+
+
+def from_xueqiu_symbol(xq_symbol: str) -> str:
+    """把 ``SH600000`` 转回 ``600000.SH`` 形式。"""
+
+    s = xq_symbol.strip().upper()
+    if len(s) > 2 and s[:2] in _EXCHANGES:
+        return f"{s[2:]}.{s[:2]}"
+    return s
 
 
 def to_xueqiu_symbol(symbol: str) -> str:
@@ -126,6 +151,7 @@ class XueQiuSource(DataSource):
     name = "xueqiu"
 
     BASE_URL = "https://stock.xueqiu.com/v5/stock/chart/kline.json"
+    QUOTE_URL = "https://stock.xueqiu.com/v5/stock/quote.json"
     # 雪球首页已不再种下 xq_a_token，/hq 与 /about 才会下发鉴权 Cookie
     HOME_URL = "https://xueqiu.com/hq"
     WARMUP_URLS = ("https://xueqiu.com/hq", "https://xueqiu.com/about")
@@ -231,6 +257,86 @@ class XueQiuSource(DataSource):
         )
         payload = self._request(f"{self.BASE_URL}?{params}")
         return self._to_frame(payload, start, end)
+
+    def get_quotes(self, symbols: list[str]) -> dict[str, Bar]:
+        """逐个获取实时报价（雪球 ``quote.json`` 接口）。
+
+        ``quotec`` 批量接口当前返回空响应，因此按标的一次请求；返回
+        ``symbol -> Bar``，``open/high/low/close`` 均为最新价。无有效报价的
+        标的不会出现在结果中。
+        """
+
+        result: dict[str, Bar] = {}
+        last_exc: Exception | None = None
+        for symbol in dict.fromkeys(s for s in symbols if s):
+            xq_symbol = to_xueqiu_symbol(symbol)
+            params = urllib.parse.urlencode({"symbol": xq_symbol, "extend": "detail"})
+            try:
+                payload = self._request(f"{self.QUOTE_URL}?{params}")
+            except Exception as exc:  # noqa: BLE001 - 单只失败不影响其他标的
+                last_exc = exc
+                continue
+            inner = payload.get("data") or {}
+            rows: list[dict[str, Any]]
+            if isinstance(inner, dict):
+                quote = inner.get("quote")
+                rows = [quote] if isinstance(quote, dict) else []
+            elif isinstance(inner, list):
+                rows = [row for row in inner if isinstance(row, dict)]
+            else:
+                rows = []
+            for row in rows:
+                bar = self._quote_to_bar(row)
+                if bar is not None:
+                    result[bar.symbol] = bar
+        if not result and last_exc is not None:
+            raise last_exc
+        return result
+
+    @staticmethod
+    def _quote_to_bar(row: dict[str, Any]) -> Bar | None:
+        try:
+            xq_symbol = str(row.get("symbol") or "")
+            current = float(row.get("current") or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if not xq_symbol or current <= 0:
+            return None
+        symbol = from_xueqiu_symbol(xq_symbol)
+
+        def number(key: str, default: float | None = None) -> float | None:
+            value = row.get(key)
+            if value in (None, "", "-"):
+                return default
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return default
+
+        last_close = number("last_close")
+        limit_up = number("limit_up")
+        limit_down = number("limit_down")
+        if limit_up is None and last_close:
+            limit_up = round(last_close * (1 + _limit_pct(symbol)), 2)
+        if limit_down is None and last_close:
+            limit_down = round(last_close * (1 - _limit_pct(symbol)), 2)
+        timestamp = number("timestamp")
+        if timestamp:
+            dt = datetime.fromtimestamp(timestamp / 1000.0, tz=_CN_TZ).replace(tzinfo=None)
+        else:
+            dt = datetime.now(_CN_TZ).replace(tzinfo=None)
+        return Bar(
+            symbol=symbol,
+            datetime=dt,
+            open=number("open", current) or current,
+            high=number("high", current) or current,
+            low=number("low", current) or current,
+            close=current,
+            volume=number("volume", 0.0) or 0.0,
+            amount=number("amount", 0.0) or 0.0,
+            limit_up=limit_up,
+            limit_down=limit_down,
+        )
 
     @staticmethod
     def _to_frame(payload: dict[str, Any], start: date, end: date) -> pd.DataFrame:

@@ -30,6 +30,7 @@ from quant_trader.data.cache import DataCache
 from quant_trader.data.fundamentals_fetch import fetch_all
 from quant_trader.data.sources import get_data_source
 from quant_trader.engine.engine import BacktestEngine
+from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
 
@@ -391,6 +392,7 @@ class WebService:
         self._report_lock = threading.Lock()
         self._report_files: dict[str, Path] = {}
         self._last_result: dict[str, Any] | None = None
+        self.paper = PaperSessionManager(self.root / "paper_sessions")
 
     # ------------------------------------------------------------------ 通用
     def resolve_path(self, path: str | Path) -> Path:
@@ -727,6 +729,29 @@ class WebService:
         }
         return self.tasks.submit("fundamentals", options, self._run_fundamentals)
 
+    # ------------------------------------------------------------------ 模拟交易
+    def start_paper(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """校验配置并启动模拟交易会话。"""
+
+        payload = dict(payload or {})
+        options = payload.pop("paper", {}) or {}
+        mode = str(options.get("mode") or "replay").lower()
+        if mode == "live":
+            today = date.today().isoformat()
+            payload.setdefault("start_date", today)
+            payload.setdefault("end_date", today)
+        cfg = self.build_config(payload)
+        return self.paper.start(cfg, options)
+
+    def list_paper_sessions(self) -> list[dict[str, Any]]:
+        return self.paper.list_sessions()
+
+    def get_paper_session(self, session_id: str) -> dict[str, Any]:
+        return self.paper.get_session(session_id)
+
+    def control_paper(self, session_id: str, action: str) -> dict[str, Any]:
+        return self.paper.control(session_id, action)
+
     def _run_fundamentals(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         end = payload.get("end")
         end_date = date.fromisoformat(str(end)) if end else None
@@ -943,6 +968,7 @@ class WebService:
             "configs": self.list_configs(),
             "data": self.list_data(),
             "reports": self.list_reports(),
+            "paper_sessions": self.list_paper_sessions(),
             "last_result": self._last_result_value(),
             "root": str(self.root),
             "version": "0.1.0",

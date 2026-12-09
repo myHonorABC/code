@@ -30,6 +30,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 16V9m4 7v-3m4 3V7"/></svg>
         <span>回测报告</span>
       </button>
+      <button class="nav-item" data-tab="paper" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+        <span>模拟交易</span>
+      </button>
     </nav>
 
     <div class="sidebar-foot">
@@ -430,6 +434,215 @@
           <button class="btn small ghost" type="button" id="refreshReports">刷新</button>
         </div>
         <div class="table-wrap" id="reportsTableWrap"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-paper">
+      <form id="paperConfigForm" class="config-form">
+        <div class="layout-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>模拟交易参数</h2>
+                <p class="sub">日线回放逐日推进；实时行情按最新报价撮合</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>运行模式</span>
+                <select id="paperMode">
+                  <option value="replay">日线回放（历史区间）</option>
+                  <option value="live">实时行情（当天）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>开始日期</span>
+                <input type="date" id="paperStart" required>
+              </label>
+              <label class="field">
+                <span>结束日期 <em>实时模式自动取当天</em></span>
+                <input type="date" id="paperEnd" required>
+              </label>
+              <label class="field">
+                <span>初始资金（元）</span>
+                <input type="number" id="paperCapital" min="10000" step="10000" required>
+              </label>
+              <label class="field">
+                <span>回放速度 <em>交易日/秒，0=全速</em></span>
+                <input type="number" id="paperSpeed" min="0" step="0.5" value="2">
+              </label>
+              <label class="field">
+                <span>实时轮询间隔（秒）</span>
+                <input type="number" id="paperPoll" min="1" step="1" value="30">
+              </label>
+              <label class="field">
+                <span>指标预热天数</span>
+                <input type="number" id="paperWarmup" min="60" max="1500" step="20" value="400">
+              </label>
+              <label class="field span-2">
+                <span>标的列表 <em>每行或用逗号分隔</em></span>
+                <textarea id="paperUniverse" rows="4" required></textarea>
+              </label>
+              <label class="field span-2">
+                <span>策略</span>
+                <select id="paperStrategy"></select>
+                <small class="field-hint" id="paperStrategyDesc"></small>
+              </label>
+            </div>
+            <div class="strategy-params" id="paperStrategyParams"></div>
+
+            <div class="form-grid">
+              <label class="field">
+                <span>数据源</span>
+                <select id="paperSource">
+                  <option value="xueqiu">雪球</option>
+                  <option value="csv">CSV</option>
+                  <option value="tushare">Tushare</option>
+                  <option value="akshare">AkShare</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>复权方式</span>
+                <select id="paperAdjust">
+                  <option value="qfq">前复权</option>
+                  <option value="hfq">后复权</option>
+                  <option value="none">不复权</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>缓存目录</span>
+                <input type="text" id="paperCacheDir" placeholder="data_cache">
+              </label>
+              <label class="field">
+                <span>数据源 Token <em>雪球可留空</em></span>
+                <input type="password" id="paperToken" placeholder="可选">
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>交易成本与风控</h2>
+                <p class="sub">与回测共用 A 股默认口径，可按需调整</p>
+              </div>
+            </div>
+            <details class="detail-block" open>
+              <summary>交易成本</summary>
+              <div class="form-grid">
+                <label class="field">
+                  <span>佣金费率</span>
+                  <input type="number" id="paperCommission" step="0.00001" min="0">
+                </label>
+                <label class="field">
+                  <span>最低佣金（元）</span>
+                  <input type="number" id="paperMinCommission" step="0.5" min="0">
+                </label>
+                <label class="field">
+                  <span>印花税率（卖出）</span>
+                  <input type="number" id="paperStampTax" step="0.0001" min="0">
+                </label>
+                <label class="field">
+                  <span>过户费率</span>
+                  <input type="number" id="paperTransferFee" step="0.000001" min="0">
+                </label>
+                <label class="field">
+                  <span>滑点（bp）</span>
+                  <input type="number" id="paperSlippage" step="0.5" min="0">
+                </label>
+              </div>
+            </details>
+            <details class="detail-block" open>
+              <summary>风控</summary>
+              <div class="form-grid">
+                <label class="field">
+                  <span>单票最大仓位</span>
+                  <input type="number" id="paperMaxPosition" step="0.05" min="0" max="1">
+                </label>
+                <label class="field">
+                  <span>总仓位上限</span>
+                  <input type="number" id="paperMaxTotalPosition" step="0.05" min="0" max="1">
+                </label>
+                <label class="field">
+                  <span>最大回撤熔断</span>
+                  <input type="number" id="paperMaxDrawdown" step="0.05" min="0" max="1">
+                </label>
+                <label class="field">
+                  <span>个股止损（可空）</span>
+                  <input type="number" id="paperStopLoss" step="0.01" min="0" max="1" placeholder="不启用">
+                </label>
+                <label class="field">
+                  <span>个股止盈（可空）</span>
+                  <input type="number" id="paperTakeProfit" step="0.01" min="0" max="1" placeholder="不启用">
+                </label>
+              </div>
+            </details>
+            <p class="note">实时模式仅雪球支持盘中报价；其他数据源或报价失败时自动回退到最新日线收盘价。</p>
+          </div>
+        </div>
+
+        <div class="card sticky-actions">
+          <div class="actions-left">
+            <button class="btn primary" type="submit" id="paperStartBtn">启动模拟交易</button>
+            <button class="btn ghost" type="button" id="paperCopyBtn">复制回测配置</button>
+          </div>
+          <span class="hint">同一时间只允许一个运行中或暂停中的会话</span>
+        </div>
+      </form>
+
+      <div class="card" id="paperMonitorCard">
+        <div class="card-head">
+          <div>
+            <h2>实时监控</h2>
+            <p class="sub" id="paperStatusMessage">尚未启动</p>
+          </div>
+          <div class="paper-controls">
+            <span class="task-badge" id="paperStatusBadge">未启动</span>
+            <button class="btn small ghost" type="button" id="paperPauseBtn">暂停</button>
+            <button class="btn small ghost" type="button" id="paperResumeBtn">继续</button>
+            <button class="btn small ghost" type="button" id="paperStopBtn">停止</button>
+          </div>
+        </div>
+        <div class="progress"><div class="progress-bar" id="paperProgress"></div></div>
+        <div class="metric-grid paper-metric-grid" id="paperMetricGrid"></div>
+        <p class="sub" id="paperAccountMeta">—</p>
+        <div class="card chart-card">
+          <div class="card-head">
+            <div><h2>净值曲线</h2><p class="sub">初始净值 = 1.0，实时刷新</p></div>
+          </div>
+          <canvas id="paperEquityChart" width="1000" height="260" data-chart-height="260"></canvas>
+        </div>
+        <div class="layout-2">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>持仓</h2><p class="sub" id="paperPositionSummary">—</p></div>
+            </div>
+            <div class="table-wrap" id="paperPositionsWrap"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div><h2>成交</h2><p class="sub" id="paperTradeSummary">—</p></div>
+            </div>
+            <div class="table-wrap tall" id="paperTradesWrap"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div><h2>运行日志</h2><p class="sub">最近 500 条</p></div>
+          </div>
+          <pre class="console" id="paperConsole"></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>历史会话</h2>
+            <p class="sub">paper_sessions/ 目录下已保存的模拟交易会话</p>
+          </div>
+          <button class="btn small ghost" type="button" id="refreshPaperHistory">刷新</button>
+        </div>
+        <div class="table-wrap" id="paperHistoryWrap"></div>
       </div>
     </section>
   </main>

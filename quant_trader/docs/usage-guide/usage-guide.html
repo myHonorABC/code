@@ -361,7 +361,12 @@ footer {
     <li><a href="#engine">回测撮合规则</a></li>
     <li><a href="#metrics">指标口径</a></li>
     <li><a href="#strategy">策略开发</a></li>
-    <li><a href="#web">Web 控制台</a></li>
+    <li>
+      <a href="#web">Web 控制台</a>
+      <ol>
+        <li><a href="#web-paper">模拟交易</a></li>
+      </ol>
+    </li>
     <li><a href="#report">HTML 报告</a></li>
     <li><a href="#trouble">测试与排错</a></li>
     <li><a href="#structure">项目结构与扩展</a></li>
@@ -844,7 +849,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
 
   <p>启动后访问 <code class="inline">http://127.0.0.1:8000/</code>，浏览器内完成全部流程，与 CLI 共用同一套配置、缓存和引擎。</p>
 
-  <h3>9.1 三个页签</h3>
+  <h3>9.1 四个页签</h3>
   <div class="table-wrap">
     <table>
       <thead><tr><th>页签</th><th>功能</th></tr></thead>
@@ -852,6 +857,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
         <tr><td>数据下载</td><td>行情下载（数据源、复权、日期、标的）与基本面数据下载（指数代码、成分股列表文件）；展示进度、日志、本地行情缓存与已下载的基本面快照</td></tr>
         <tr><td>回测配置</td><td>区间、资金、标的、策略参数、成本、风控；支持载入/保存 YAML</td></tr>
         <tr><td>回测报告</td><td>指标卡、净值/收益率/回撤曲线（含额外基准虚线）、成交明细搜索、历史报告入口</td></tr>
+        <tr><td>模拟交易</td><td>用日线回放或实时行情驱动策略，实时监控持仓、成交、盈亏与净值；支持暂停、继续、停止与会话恢复</td></tr>
       </tbody>
     </table>
   </div>
@@ -868,6 +874,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
     <li>「回测配置」页载入或编辑参数，保存为 <code class="inline">configs/xxx.yaml</code>。</li>
     <li>需要最新数据时先在「数据下载」页执行下载。</li>
     <li>点击运行回测，完成后自动跳到「回测报告」。</li>
+    <li>需要观察策略逐日推进或盘中表现时，进入「模拟交易」页启动会话，详见 <a href="#web-paper">9.5 模拟交易</a>。</li>
   </ol>
 
   <h3>9.4 注意事项</h3>
@@ -876,6 +883,140 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
     <li>Web 保存的配置会写入 <code class="inline">configs/</code>，生成的报告写入 <code class="inline">reports/</code>，与 CLI 完全互通。</li>
     <li><code class="inline">st_periods</code> 目前在 Web 表单中没有编辑项，但保存配置时会原样保留；新增 ST 区间请直接编辑 YAML。</li>
   </ul>
+
+  <h3 id="web-paper">9.5 模拟交易</h3>
+
+  <p>「模拟交易」页签用现有策略在本地模拟买卖，<strong>不连接券商、不会真实下单</strong>。它复用回测的账户、撮合、T+1、手续费与风控规则，适合验证策略在“逐日推进”或“盘中报价”下的表现。</p>
+
+  <h4>9.5.1 前置条件</h4>
+  <ul>
+    <li><strong>准备行情数据</strong>：先在「数据下载」页下载标的日线。回放至少需要覆盖“开始日期 − 预热天数”到结束日期；实时模式建议常用标的已有缓存，报价失败时可回退最新日线。</li>
+    <li><strong>圈定标的范围</strong>：实时模式每个轮询周期都会逐个请求报价，标的越多耗时越长，建议先用 5~20 只验证。</li>
+    <li><strong>同一时间只允许一个会话</strong>：存在「运行中」或「已暂停」的会话时，不能启动新会话，需先在「历史会话」中停止旧会话。</li>
+  </ul>
+
+  <h4>9.5.2 参数说明</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>参数</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>运行模式</td><td><strong>日线回放</strong>：按历史交易日逐日推进；<strong>实时行情</strong>：按当天最新报价轮询。切换模式后日期、速度、轮询间隔会自动启用/禁用。</td></tr>
+        <tr><td>开始日期 / 结束日期</td><td>回放区间。实时模式会强制取当天，输入框自动禁用。</td></tr>
+        <tr><td>初始资金</td><td>模拟账户初始现金，默认 1,000,000 元。</td></tr>
+        <tr><td>回放速度</td><td>单位“交易日/秒”。<code class="inline">2</code> 表示每秒推进 2 个交易日；<code class="inline">0</code> 表示不等待、全速跑完。仅回放模式生效。</td></tr>
+        <tr><td>实时轮询间隔</td><td>秒，最小 1，默认 30。每隔该时间拉取一次报价并撮合。仅实时模式生效。</td></tr>
+        <tr><td>指标预热天数</td><td>60~1500，默认 400。只加载更早的历史用于均线、动量等指标，<strong>不参与交易与收益统计</strong>。</td></tr>
+        <tr><td>标的列表</td><td>每行一个或用逗号分隔，例如 <code class="inline">600000.SH</code>。指数代码可用于策略的指数趋势过滤，不会直接买卖。</td></tr>
+        <tr><td>策略与参数</td><td>与「回测配置」页相同的策略下拉与参数输入；双均线、动量、均值回归、白马攻防均可选。</td></tr>
+        <tr><td>数据源 / 复权 / 缓存目录 / Token</td><td>与回测共用。实时报价目前只支持雪球；其他数据源或报价失败时自动回退日线收盘价。</td></tr>
+        <tr><td>交易成本</td><td>佣金费率、最低佣金、印花税率、过户费率、滑点（bp），默认 A 股口径。</td></tr>
+        <tr><td>风控</td><td>单票最大仓位、总仓位上限、最大回撤熔断、个股止损/止盈；与回测风控完全一致。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>9.5.3 日线回放操作步骤</h4>
+  <ol>
+    <li>打开「模拟交易」，运行模式选择<strong>日线回放</strong>。</li>
+    <li>填写开始/结束日期、初始资金、回放速度。</li>
+    <li>填写标的列表，选择策略并核对策略参数。</li>
+    <li>如需沿用调好的回测参数，可先到「回测配置」页填写，再回到本页点击 <strong>「复制回测配置」</strong> 一键带入。</li>
+    <li>点击 <strong>「启动模拟交易」</strong>。页面会显示会话状态与进度，并每秒刷新监控数据。</li>
+    <li>可随时点击「暂停」「继续」「停止」。回放跑到结束日期后自动变为「已完成」。</li>
+    <li>会话结束后可在底部「历史会话」点击「查看」，重新打开指标、持仓、成交与净值曲线。</li>
+  </ol>
+
+  <div class="note">
+    <p>回放的信号与成交时点与回测一致：<strong>当日收盘产生信号，次日开盘撮合</strong>；待成交订单在下一根 K 线处理。预热区间的行情只用于计算指标，不产生交易，也不计入净值。</p>
+  </div>
+
+  <h4>9.5.4 实时行情操作步骤</h4>
+  <ol>
+    <li>运行模式选择<strong>实时行情</strong>，开始/结束日期会自动变为当天。</li>
+    <li>设置实时轮询间隔（建议 30 秒；标的较少时可设 5~10 秒）。</li>
+    <li>数据源选择<strong>雪球</strong>（可留空 Token）；确认标的列表与策略参数。</li>
+    <li>点击「启动模拟交易」。首次会先加载预热历史，随后日志出现“开始轮询实时报价”。</li>
+    <li>盘中观察价格、持仓、成交、净值变化；收盘或非交易日同样可运行，会按最新收盘价推进。</li>
+    <li>点击「停止」结束会话，状态与全部数据会保存到磁盘。</li>
+  </ol>
+
+  <ul>
+    <li><strong>信号按日触发</strong>：策略每天只在第一次轮询时运行一次，盘中轮询主要负责刷新价格、撮合上一轮订单和执行止损止盈，避免动量等策略在一天内重复调仓。</li>
+    <li><strong>T+1</strong>：日期切换时执行日终结算，当日买入的股票次日才可卖出。</li>
+    <li><strong>撮合价格</strong>：订单按最新报价撮合，并叠加配置的滑点、佣金、印花税与过户费；涨停不能买入、跌停不能卖出。</li>
+    <li><strong>报价失败</strong>：日志提示“实时报价失败，已回退日线收盘价”，会话继续运行；恢复网络后下一轮自动重试。</li>
+  </ul>
+
+  <h4>9.5.5 监控面板说明</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>区域</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td>状态与进度</td><td>当前模式、状态（排队中/运行中/已暂停/已停止/已完成/失败）、当前日期；回放还会显示已完成/总交易日与进度条。</td></tr>
+        <tr><td>指标卡</td><td>总资产、现金、持仓市值、总收益率、最大回撤、成交笔数。收益率按初始资金计算。</td></tr>
+        <tr><td>账户信息</td><td>初始资金、当前持仓只数、当前日期与最后更新时间。</td></tr>
+        <tr><td>持仓表</td><td>代码、数量、可卖数量（T+1）、成本价、现价、市值、浮动盈亏、盈亏率。</td></tr>
+        <tr><td>成交表</td><td>最近 200 笔成交：时间、标的、方向、数量、价格、金额、费用。</td></tr>
+        <tr><td>净值曲线</td><td>初始净值为 1.0，随会话推进实时刷新；鼠标悬停可查看具体数值。</td></tr>
+        <tr><td>运行日志</td><td>会话创建、行情加载、报价失败、逐笔成交、日终结算、暂停/继续/停止等事件，保留最近 500 条。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>9.5.6 状态与控制</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>状态</th><th>可用操作</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>排队中 / 运行中</td><td>暂停、停止</td><td>后台线程正在推进；页面每秒轮询状态。</td></tr>
+        <tr><td>已暂停</td><td>继续、停止</td><td>保留持仓、成交与净值，不再推进或拉取新行情。</td></tr>
+        <tr><td>已停止</td><td>查看</td><td>会话已终止并保存，不能继续；可查看全部历史数据。</td></tr>
+        <tr><td>已完成</td><td>查看</td><td>回放到达结束日期，账户与净值已定型。</td></tr>
+        <tr><td>失败</td><td>查看</td><td>查看状态消息与日志中的错误；常见原因是行情加载失败或数据区间不足。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>9.5.7 会话保存与恢复</h4>
+  <ul>
+    <li>会话保存在项目根目录的 <code class="inline">paper_sessions/{id}.json</code>，包含配置、账户、持仓、成交、净值点与日志；运行期间至少每秒节流写入一次，暂停/停止/完成时强制写入。</li>
+    <li>服务重启后，原先「运行中/已暂停」的会话会变为<strong>已暂停</strong>，可在历史会话中点击「继续」：
+      <ul>
+        <li><strong>日线回放</strong>：先按保存日期快速重放，重建账户与策略状态，再从下一天继续；不会重复计入已保存的成交与净值。</li>
+        <li><strong>实时行情</strong>：恢复现金、持仓与成交后继续轮询；策略内部的按日计数器（如动量调仓计数）会重置，日志中会注明。</li>
+      </ul>
+    </li>
+    <li>「已完成」「已停止」的会话保持原状态，仅可查看。</li>
+    <li>清理旧会话：停止服务后直接删除对应的 JSON 文件即可；该目录已加入 <code class="inline">.gitignore</code>，不会被版本库跟踪。</li>
+  </ul>
+
+  <div class="warn">
+    <p><strong>安全提示</strong>：如果填写了数据源 Token，它会随会话配置写入本地 JSON。请不要把 <code class="inline">paper_sessions/</code> 目录或页面端口暴露到公网。</p>
+  </div>
+
+  <h4>9.5.8 常见问题</h4>
+  <ul>
+    <li><strong>提示“已有模拟交易会话在运行或暂停中”</strong>：在「历史会话」中找到状态为运行中/已暂停的会话并点击「停止」，再启动新会话。</li>
+    <li><strong>长时间没有成交</strong>：先看日志与策略条件（如双均线是否出现金叉）；确认预热天数足够、仓位/总仓位上限未把订单缩减为 0、回撤熔断是否已触发。双均线组合还要求指数位于长期均线上方。</li>
+    <li><strong>实时模式没有最新价</strong>：雪球报价可能被限流或网络异常，日志会提示已回退日线；稍后自动重试。非交易时段看到的是最近收盘价。</li>
+    <li><strong>实时结果与回测不同</strong>：实时按最新报价撮合、信号每天触发一次，且没有盘中完整价格路径；回放与同区间回测的结果应基本一致。</li>
+    <li><strong>会话数据过大</strong>：单会话净值点与成交各保留最近 5000 条、日志保留 500 条；长期运行时建议定期停止并另存，或清理旧会话文件。</li>
+  </ul>
+
+  <h4>9.5.9 接口一览（进阶）</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td>POST</td><td><code>/api/paper/start</code></td><td>启动会话；请求体为回测配置加 <code class="inline">paper</code> 选项（mode/speed/poll_seconds/warmup_days）</td></tr>
+        <tr><td>POST</td><td><code>/api/paper/{id}/pause</code></td><td>暂停会话</td></tr>
+        <tr><td>POST</td><td><code>/api/paper/{id}/resume</code></td><td>继续会话（含服务重启后的恢复）</td></tr>
+        <tr><td>POST</td><td><code>/api/paper/{id}/stop</code></td><td>停止并保存会话</td></tr>
+        <tr><td>GET</td><td><code>/api/paper/sessions</code></td><td>会话摘要列表</td></tr>
+        <tr><td>GET</td><td><code>/api/paper/sessions/{id}</code></td><td>会话完整状态（账户、持仓、成交、净值、日志）</td></tr>
+      </tbody>
+    </table>
+  </div>
 </section>
 
 <!-- ============================================================ -->

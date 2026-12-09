@@ -404,3 +404,24 @@ td .link { font-weight: 600; }
   .sticky-actions { position: static; }
   .search { width: 100%; }
 }
+
+/* ---------------- 模拟交易 ---------------- */
+#paperConfigForm + .card { margin-top: 18px; }
+.paper-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.paper-metric-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+#paperMonitorCard .chart-card { width: 100%; max-width: none; margin-top: 18px; }
+#paperMonitorCard .chart-card canvas { width: 100%; max-width: 100%; height: 260px; }
+#paperMonitorCard > .layout-2 { margin-top: 18px; }
+#paperMonitorCard > .card:last-child { margin-top: 18px; }
+.detail-block { border-top: 1px dashed var(--line); padding-top: 12px; margin-top: 14px; }
+.detail-block summary { cursor: pointer; font-weight: 600; margin-bottom: 10px; }
+.task-badge.pending { background: #fef3c7; color: #b45309; }
+.task-badge.paused { background: #fef3c7; color: #b45309; }
+.task-badge.stopped { background: #f1f5f9; color: #64748b; }
+.task-badge.finished { background: var(--green-soft); color: var(--green); }
+@media (max-width: 1280px) {
+  .paper-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .paper-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

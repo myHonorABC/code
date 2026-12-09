@@ -64,6 +64,7 @@ class BacktestEngine:
         strategy: Strategy | None = None,
         progress: Callable[[float, str], None] | None = None,
         log: Callable[[str], None] | None = None,
+        warm_start: date | None = None,
     ) -> None:
         self.config = config
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
@@ -77,6 +78,8 @@ class BacktestEngine:
         # 数据加载阶段的进度与日志回调（Web 任务使用，CLI 为 None）
         self._progress = progress
         self._log = log
+        # 预热起点：只加载行情、不交易，用于模拟交易时让策略指标有足够历史
+        self.warm_start = warm_start
 
     # ---------- 订单提交 ----------
     def _submit_order(self, order: Order) -> None:
@@ -161,7 +164,24 @@ class BacktestEngine:
                 self.orders.append(order)
 
     # ---------- 主循环 ----------
-    def run(self) -> BacktestResult:
+    def run(
+        self,
+        *,
+        on_step: Callable[[datetime, Account, int, int], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        pace: Callable[[], None] | None = None,
+        fast_forward_until: date | None = None,
+    ) -> BacktestResult:
+        """执行回测或模拟交易回放。
+
+        - ``on_step``：每个交易日处理完成后回调 ``(dt, account, done, total)``，
+          ``done/total`` 只统计回测区间内的交易日，供 Web 实时监控使用。
+        - ``should_stop``：返回 True 时立即中断（不再调用 ``on_finish``）。
+        - ``pace``：每根 K 线处理后的等待/暂停回调，由模拟交易运行器控制速度。
+        - ``fast_forward_until``：该日期及之前只静默重建账户状态，不回调、
+          不等待，用于服务重启后恢复回放会话。
+        """
+
         source = get_data_source(
             self.config.data.source,
             token=self.config.data.token,
@@ -171,10 +191,13 @@ class BacktestEngine:
         for period in self.config.data.st_periods:
             st_periods.setdefault(period.symbol, []).append((period.start, period.end))
 
+        data_start = self.config.start_date
+        if self.warm_start is not None and self.warm_start < data_start:
+            data_start = self.warm_start
         self._feed = DataFeed(
             source=source,
             symbols=self.config.universe,
-            start=self.config.start_date,
+            start=data_start,
             end=self.config.end_date,
             adjust=self.config.data.adjust,
             cache_dir=self.config.data.cache_dir,
@@ -192,7 +215,19 @@ class BacktestEngine:
                 f"{self.config.start_date} ~ {self.config.end_date}"
             )
 
+        total_days = sum(
+            1 for dt in self._feed.timeline if dt.date() >= self.config.start_date
+        )
+        done_days = 0
+        stopped = False
         for dt, bars in self._feed.iter_bars():
+            # 预热区间只提供历史数据，不交易
+            if dt.date() < self.config.start_date:
+                continue
+            if should_stop is not None and should_stop():
+                stopped = True
+                break
+
             self._ctx.current_dt = dt
             self._ctx.current_bars = bars
 
@@ -213,8 +248,20 @@ class BacktestEngine:
             self.account.settle()
             snap = self.account.snapshot(dt)
             self.risk.update_equity(snap.total_value)
+            done_days += 1
 
-        self.strategy.on_finish()
+            fast_forwarding = (
+                fast_forward_until is not None and dt.date() <= fast_forward_until
+            )
+            if fast_forwarding:
+                continue
+            if on_step is not None:
+                on_step(dt, self.account, done_days, total_days)
+            if pace is not None:
+                pace()
+
+        if not stopped:
+            self.strategy.on_finish()
         # 未显式配置对比基准时，默认画出主基准与上证50，保证报告始终有参照线
         compare_symbols = list(dict.fromkeys(self.config.benchmarks))
         if not compare_symbols:
