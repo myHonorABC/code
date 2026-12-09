@@ -131,9 +131,21 @@ class DualMAStrategy(Strategy):
                 ctx.buy(symbol, delta)
 
 
+def _regime_ok(ctx, symbol: str, ma: int, enabled: bool) -> bool:
+    """指数趋势过滤：收盘价在 ``ma`` 日均线上方时允许开仓。"""
+
+    if not enabled:
+        return True
+    hist = ctx.history(symbol, ma + 1)
+    if len(hist) < ma:
+        return True
+    close = hist["close"]
+    return float(close.iloc[-1]) > float(close.iloc[-ma:].mean())
+
+
 @register_strategy
 class MomentumStrategy(Strategy):
-    """动量策略：过去 N 日收益为正则持有，否则清仓。"""
+    """动量策略：按过去 N 日收益排序，做多最强的若干只，定期再平衡。"""
 
     name = "momentum"
 
@@ -141,8 +153,24 @@ class MomentumStrategy(Strategy):
         super().__init__(params)
         self.lookback = int(self.params.get("lookback", 20))
         self.weight = float(self.params.get("weight", 0.9))
+        self.max_positions = int(self.params.get("max_positions", 10))
+        self.rebalance_days = int(self.params.get("rebalance_days", 20))
+        self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
+        self.index_ma = int(self.params.get("index_ma", 200))
+        self.use_index_filter = bool(self.params.get("use_index_filter", True))
+        self._bars = 0
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        tradable = {s: b for s, b in bars.items() if not _is_index(s)}
+        if len(tradable) <= 1:
+            self._on_bar_single(tradable)
+            return
+        self._bars += 1
+        if self._bars % max(1, self.rebalance_days) != 0:
+            return
+        self._on_bar_portfolio(tradable)
+
+    def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
             hist = ctx.history(symbol, self.lookback + 1)
@@ -159,6 +187,35 @@ class MomentumStrategy(Strategy):
                 if pos.available > 0:
                     ctx.sell(symbol, pos.available)
 
+    def _on_bar_portfolio(self, bars: dict[str, Bar]) -> None:
+        ctx = self.ctx
+        allow_entry = _regime_ok(ctx, self.index_symbol, self.index_ma, self.use_index_filter)
+        scores: list[tuple[float, str, float]] = []
+        if allow_entry:
+            for symbol, bar in bars.items():
+                hist = ctx.history(symbol, self.lookback + 1)
+                if len(hist) < self.lookback + 1:
+                    continue
+                ret = float(hist["close"].iloc[-1] / hist["close"].iloc[0] - 1)
+                if ret > 0:
+                    scores.append((ret, symbol, bar.close))
+        scores.sort(reverse=True)
+        selected = scores[: max(1, self.max_positions)]
+        targets = {symbol for _, symbol, _ in selected}
+
+        for symbol, pos in list(ctx.account.positions.items()):
+            if pos.quantity > 0 and symbol not in targets and pos.available > 0:
+                ctx.sell(symbol, pos.available)
+        if not selected:
+            return
+        per_value = ctx.total_value * self.weight / len(selected)
+        for _, symbol, price in selected:
+            target_qty = int(per_value / price // 100 * 100) if price > 0 else 0
+            pos = ctx.position(symbol)
+            delta = target_qty - pos.quantity
+            if delta >= 100:
+                ctx.buy(symbol, delta)
+
 
 @register_strategy
 class MeanReversionStrategy(Strategy):
@@ -170,25 +227,83 @@ class MeanReversionStrategy(Strategy):
         super().__init__(params)
         self.window = int(self.params.get("window", 20))
         self.entry_z = float(self.params.get("entry_z", 1.0))
+        self.exit_z = float(self.params.get("exit_z", 0.0))
+        self.trend_ma = int(self.params.get("trend_ma", 0))
         self.weight = float(self.params.get("weight", 0.9))
+        self.max_positions = int(self.params.get("max_positions", 10))
+        self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
+        self.index_ma = int(self.params.get("index_ma", 200))
+        self.use_index_filter = bool(self.params.get("use_index_filter", True))
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        tradable = {s: b for s, b in bars.items() if not _is_index(s)}
+        if len(tradable) <= 1:
+            self._on_bar_single(tradable)
+            return
+        self._on_bar_portfolio(tradable)
+
+    def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
             hist = ctx.history(symbol, self.window + 1)
             if len(hist) < self.window + 1:
                 continue
-            close = hist["close"]
-            ma = close.rolling(self.window).mean().iloc[-1]
-            std = close.rolling(self.window).std().iloc[-1]
-            if std <= 0:
+            z, _ = self._zscore(hist, bar.close)
+            if z is None:
                 continue
-            z = (bar.close - ma) / std
             pos = ctx.position(symbol)
             if z <= -self.entry_z:  # 超跌买入
                 target = _target_quantity(ctx, symbol, bar.close, self.weight)
                 delta = target - pos.quantity
                 if delta >= 100:
                     ctx.buy(symbol, delta)
-            elif z >= 0 and pos.available > 0:  # 回归均线卖出
+            elif z >= self.exit_z and pos.available > 0:  # 回归到阈值上方卖出
                 ctx.sell(symbol, pos.available)
+
+    def _zscore(self, hist, price: float):
+        close = hist["close"]
+        ma = close.rolling(self.window).mean().iloc[-1]
+        std = close.rolling(self.window).std().iloc[-1]
+        if std <= 0:
+            return None, None
+        return (price - ma) / std, ma
+
+    def _on_bar_portfolio(self, bars: dict[str, Bar]) -> None:
+        ctx = self.ctx
+        allow_entry = _regime_ok(ctx, self.index_symbol, self.index_ma, self.use_index_filter)
+        slot_value = ctx.total_value * self.weight / max(1, self.max_positions)
+        lookback = max(self.window, self.trend_ma)
+        entries: list[tuple[float, str, float]] = []
+        for symbol, bar in bars.items():
+            hist = ctx.history(symbol, lookback + 1)
+            if len(hist) < self.window + 1:
+                continue
+            z, _ = self._zscore(hist, bar.close)
+            if z is None:
+                continue
+            uptrend = True
+            if self.trend_ma > 0:
+                if len(hist) < self.trend_ma:
+                    uptrend = False
+                else:
+                    trend_line = float(hist["close"].iloc[-self.trend_ma :].mean())
+                    uptrend = bar.close >= trend_line
+            pos = ctx.position(symbol)
+            if (z >= self.exit_z or not allow_entry or not uptrend) and pos.available > 0:
+                ctx.sell(symbol, pos.available)
+            elif allow_entry and uptrend and z <= -self.entry_z:
+                entries.append((z, symbol, bar.close))
+
+        if not entries:
+            return
+        held = sum(1 for p in ctx.account.positions.values() if p.quantity > 0)
+        free_slots = max(0, self.max_positions - held)
+        if free_slots <= 0:
+            return
+        entries.sort()
+        for _, symbol, price in entries[:free_slots]:
+            target_qty = int(slot_value / price // 100 * 100) if price > 0 else 0
+            pos = ctx.position(symbol)
+            delta = target_qty - pos.quantity
+            if delta >= 100:
+                ctx.buy(symbol, delta)

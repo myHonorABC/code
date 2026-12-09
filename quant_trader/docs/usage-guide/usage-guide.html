@@ -770,13 +770,13 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
         </tr>
         <tr>
           <td><code>momentum</code></td>
-          <td>过去 N 日收益为正则持有到目标仓位，否则清仓</td>
-          <td><code>lookback</code>=20、<code>weight</code>=0.9</td>
+          <td>按过去 N 日收益排序，做多最强的若干只并定期调仓；可选指数趋势过滤</td>
+          <td><code>lookback</code>=20、<code>max_positions</code>=10、<code>rebalance_days</code>=20、<code>weight</code>=0.95、<code>index_ma</code>=200</td>
         </tr>
         <tr>
           <td><code>mean_reversion</code></td>
-          <td>价格低于均线 entry_z 倍标准差买入，回归均线卖出</td>
-          <td><code>window</code>=20、<code>entry_z</code>=1.0、<code>weight</code>=0.9</td>
+          <td>价格低于均线 entry_z 倍标准差时买入，回升到 exit_z 上方卖出；只在上行趋势中买回调（trend_ma=0 关闭）</td>
+          <td><code>window</code>=10、<code>entry_z</code>=1.5、<code>exit_z</code>=-0.3、<code>trend_ma</code>=60、<code>max_positions</code>=10、<code>weight</code>=0.95</td>
         </tr>
         <tr>
           <td><code>white_horse</code></td>
@@ -786,7 +786,8 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
       </tbody>
     </table>
   </div>
-  <p><code class="inline">weight</code> 是单标的<strong>目标市值占总资产比例</strong>；多标的时注意合计不要超过 <code class="inline">max_total_position_pct</code>，超出部分会被风控缩量。</p>
+  <p><code class="inline">weight</code> 在单标的时是该标的<strong>目标市值占总资产比例</strong>；多标的时表示<strong>组合总仓位上限</strong>，按持仓数量等权分配，不再让每只股票都占满同一比例。</p>
+  <p class="muted">均值回归在沪深300 成分股日线上表现较弱（2022–2026 样本内最优组合仍为负收益），更适合震荡市、ETF 或更短周期；当前数据下建议优先使用动量、双均线与白马策略。</p>
 
   <div class="note">
     <p><strong>白马策略依赖基本面快照</strong>：运行前需先下载 <code class="inline">data_fundamentals/</code> 下的快照，并准备成分股列表（如 <code class="inline">configs/hs300_universe.txt</code>）。示例配置见 <code class="inline">configs/white_horse.yaml</code>，策略细节见 <a href="../white-horse/white-horse.html">白马攻防策略文档</a>。</p>
