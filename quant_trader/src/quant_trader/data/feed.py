@@ -68,6 +68,11 @@ class DataFeed:
         all_times: set[datetime] = set()
         skipped: list[str] = []
         total = max(len(self.symbols), 1)
+        if self._log:
+            self._log(
+                f"行情加载：{len(self.symbols)} 个标的 | {self.start} ~ {self.end} | "
+                f"源 {self.source.name} | 复权 {self.adjust} | 缓存 {self.cache.cache_dir}"
+            )
         for index, sym in enumerate(self.symbols, 1):
             if self._progress:
                 # 数据加载占总进度的 5% ~ 60%，逐只上报便于前端展示
@@ -79,13 +84,16 @@ class DataFeed:
             except Exception as exc:  # noqa: BLE001 - 单标的失败不应中断整体回测
                 logger.warning("标的 %s 行情加载失败，已跳过: %s", sym, exc)
                 if self._log:
-                    self._log(f"[{sym}] 行情加载失败，已跳过: {exc}")
+                    reason = f"{type(exc).__name__}: {exc}"
+                    if len(reason) > 200:
+                        reason = reason[:200] + "…"
+                    self._log(f"[{sym}] 行情加载失败，已跳过：{reason}")
                 skipped.append(sym)
                 continue
             if df.empty:
                 logger.warning("标的 %s 在 %s ~ %s 无行情数据，已跳过", sym, self.start, self.end)
                 if self._log:
-                    self._log(f"[{sym}] 无行情数据，已跳过")
+                    self._log(f"[{sym}] 无行情数据，已跳过（区间内为空）")
                 skipped.append(sym)
                 continue
             df = df.set_index("datetime").sort_index()
@@ -108,17 +116,31 @@ class DataFeed:
             df["limit_down"] = (prev_close * (1 - pct)).round(2)
             self._data[sym] = df
             all_times.update(df.index.to_pydatetime())
+            if self._log and (index % 25 == 0 or index == total):
+                self._log(
+                    f"加载进度 {index}/{total}：可用 {len(self._data)} 个，跳过 {len(skipped)} 个"
+                )
+        self._timeline = sorted(all_times)
+        if self._log:
+            if skipped:
+                preview = "、".join(skipped[:20])
+                suffix = f" 等 {len(skipped)} 个" if len(skipped) > 20 else ""
+                self._log(
+                    f"行情加载完成：可用 {len(self._data)} 个，跳过 {len(skipped)} 个"
+                    f"（{preview}{suffix}）"
+                )
+                self._log("提示：缺失标的可在「数据下载」页补齐行情后重试")
+            else:
+                self._log(
+                    f"行情加载完成：{len(self._data)} 个标的，"
+                    f"{len(self._timeline)} 个交易日"
+                )
         if skipped:
             logger.warning(
                 "共 %d 个标的行情加载失败，本次回测仅使用 %d 个标的，结果可能失真",
                 len(skipped),
                 len(self._data),
             )
-            if self._log:
-                self._log(
-                    f"数据加载完成：可用 {len(self._data)} 个标的，加载失败 {len(skipped)} 个"
-                )
-        self._timeline = sorted(all_times)
 
     @property
     def timeline(self) -> list[datetime]:

@@ -120,6 +120,11 @@ def run_live(
 
     session.mark_running()
     session.log("实时行情会话启动" if not resume else "实时会话已恢复，继续轮询")
+    session.log(
+        f"标的 {len(config.universe)} 个 | 策略 {config.strategy} | "
+        f"数据源 {config.data.source} | 复权 {config.data.adjust} | "
+        f"预热 {warmup_days} 天"
+    )
     session.log("正在加载历史行情用于策略指标…")
 
     source = get_data_source(
@@ -141,7 +146,7 @@ def run_live(
         log=session.log,
     )
     live_feed = LiveFeed(feed)
-    core = PaperTradingCore(config)
+    core = PaperTradingCore(config, log=session.log)
     ctx = core.bind(live_feed)
     if resume:
         session.load_account(core.account)
@@ -154,6 +159,7 @@ def run_live(
     last_signal_date: date | None = None
     next_run = 0.0
     last_failure_log = 0.0
+    last_quote_log = 0.0
     while not session.stop_event.is_set():
         now_ts = time.time()
         if now_ts < next_run:
@@ -166,7 +172,14 @@ def run_live(
         now = datetime.now()
         if last_date is not None and now.date() != last_date:
             core.account.settle()
-            session.log(f"日终结算（T+1）：{last_date} → {now.date()}")
+            position_count = sum(
+                1 for item in core.account.positions.values() if item.quantity > 0
+            )
+            session.log(
+                f"日终结算（T+1）：{last_date} → {now.date()} | "
+                f"总资产 {core.account.total_value:,.2f} | 现金 {core.account.cash:,.2f} | "
+                f"持仓 {position_count} 只"
+            )
         last_date = now.date()
 
         quotes: dict[str, Bar] = {}
@@ -185,6 +198,19 @@ def run_live(
             if bar is not None:
                 bars[symbol] = bar
 
+        missing = [symbol for symbol in symbols if symbol not in quotes]
+        if quotes and missing and now_ts - last_quote_log > 60:
+            preview = "、".join(missing[:10])
+            suffix = f" 等 {len(missing)} 个" if len(missing) > 10 else ""
+            session.log(
+                f"报价缺失 {len(missing)}/{len(symbols)}：{preview}{suffix}，"
+                f"缺失标的回退日线收盘价"
+            )
+            last_quote_log = now_ts
+        elif not missing and now_ts - last_quote_log > 300:
+            session.log(f"实时报价正常：{len(quotes)} 个标的")
+            last_quote_log = now_ts
+
         if bars:
             live_feed.set_bars(bars)
             for symbol, bar in bars.items():
@@ -195,8 +221,13 @@ def run_live(
             # 策略信号按日触发：盘中轮询只刷新价格与撮合，避免动量等
             # 按 bar 计数的策略在一天内重复调仓
             if last_signal_date != now.date():
+                session.log(
+                    f"运行当日信号：{now:%Y-%m-%d %H:%M} | "
+                    f"行情 {len(bars)} 个 | 待撮合 {len(core.pending)} 笔"
+                )
                 core.strategy.on_bar(now, bars)
                 core.check_stops(now, bars)
+                session.log(f"当日信号完成：待成交 {len(core.pending)} 笔")
                 last_signal_date = now.date()
 
         core.risk.update_equity(core.account.total_value)

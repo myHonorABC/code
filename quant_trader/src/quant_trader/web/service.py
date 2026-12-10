@@ -262,8 +262,8 @@ class Task:
     def log(self, message: str) -> None:
         with self._lock:
             self.logs.append(f"[{datetime.now():%H:%M:%S}] {message}")
-            if len(self.logs) > 500:
-                del self.logs[:-500]
+            if len(self.logs) > 1000:
+                del self.logs[:-1000]
             self.updated_at = _now()
 
     def set_progress(self, progress: float, message: str | None = None) -> None:
@@ -846,7 +846,36 @@ class WebService:
         cfg = BacktestConfig(**payload)
         task.set_progress(0.05, "加载行情数据…")
         task.log(f"开始回测: {cfg.strategy} | {cfg.start_date} ~ {cfg.end_date}")
-        task.log(f"标的: {', '.join(cfg.universe)}")
+        universe_preview = ", ".join(cfg.universe[:10])
+        if len(cfg.universe) > 10:
+            universe_preview += f" … 共 {len(cfg.universe)} 个"
+        else:
+            universe_preview += f"（共 {len(cfg.universe)} 个）"
+        task.log(f"标的: {universe_preview}")
+        task.log(
+            f"数据: 源 {cfg.data.source} | 复权 {cfg.data.adjust} | "
+            f"缓存 {cfg.data.cache_dir}"
+        )
+        task.log(
+            f"成本: 佣金 {cfg.cost.commission_rate:.4%}"
+            f"（最低 {cfg.cost.min_commission:.2f} 元）| "
+            f"印花税 {cfg.cost.stamp_tax_rate:.3%} | "
+            f"过户费 {cfg.cost.transfer_fee_rate:.4%} | "
+            f"滑点 {cfg.cost.slippage_bps:g}bp"
+        )
+        stop_loss = "未启用" if cfg.risk.stop_loss_pct is None else f"{cfg.risk.stop_loss_pct:.0%}"
+        take_profit = (
+            "未启用" if cfg.risk.take_profit_pct is None else f"{cfg.risk.take_profit_pct:.0%}"
+        )
+        task.log(
+            f"风控: 单票 {cfg.risk.max_position_pct:.0%} | "
+            f"总仓位 {cfg.risk.max_total_position_pct:.0%} | "
+            f"回撤熔断 {cfg.risk.max_drawdown_stop:.0%} | "
+            f"止损 {stop_loss} | 止盈 {take_profit}"
+        )
+        if cfg.strategy_params:
+            params = ", ".join(f"{key}={value}" for key, value in cfg.strategy_params.items())
+            task.log(f"策略参数: {params}")
 
         engine = BacktestEngine(cfg, progress=task.set_progress, log=task.log)
         result = engine.run()
@@ -857,8 +886,10 @@ class WebService:
         equity = result.equity_curve
         metrics = compute_metrics(equity, result.trades, cfg.initial_capital)
         task.log(
-            f"总收益率 {metrics.total_return:.2%} | 夏普 {metrics.sharpe:.2f} | "
-            f"最大回撤 {metrics.max_drawdown:.2%}"
+            f"总收益率 {metrics.total_return:.2%} | 年化 {metrics.annual_return:.2%} | "
+            f"年化波动 {metrics.annual_volatility:.2%} | 夏普 {metrics.sharpe:.2f} | "
+            f"卡玛 {metrics.calmar:.2f} | 最大回撤 {metrics.max_drawdown:.2%} | "
+            f"胜率 {metrics.win_rate:.2%} | 成交 {metrics.trade_count} 笔"
         )
 
         task.set_progress(0.8, "生成 HTML 报告…")

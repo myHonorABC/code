@@ -97,6 +97,13 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象")
         return payload
 
+    def _discard_body(self) -> None:
+        """消费不需要读取的请求体，避免 keep-alive 连接下污染下一个请求。"""
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if 0 < length <= _MAX_BODY_BYTES:
+            self.rfile.read(length)
+
     def _handle_error(self, exc: Exception) -> None:
         if isinstance(exc, FileNotFoundError):
             self._send_json({"detail": str(exc)}, HTTPStatus.NOT_FOUND)
@@ -232,12 +239,15 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/paper/"):
                 parts = path[len("/api/paper/") :].split("/")
                 if len(parts) == 2 and parts[1] == "delete":
+                    self._discard_body()
                     self._send_json(service.delete_paper_session(parts[0]))
                     return
                 if len(parts) == 2 and parts[1] in {"pause", "resume", "stop"}:
+                    self._discard_body()
                     session = service.control_paper(parts[0], parts[1])
                     self._send_json(session)
                     return
+            self._discard_body()
             self._send_json({"detail": "接口不存在"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:  # noqa: BLE001 - 统一转换为 JSON 错误
             self._handle_error(exc)

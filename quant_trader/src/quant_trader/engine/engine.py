@@ -65,6 +65,7 @@ class BacktestEngine:
         progress: Callable[[float, str], None] | None = None,
         log: Callable[[str], None] | None = None,
         warm_start: date | None = None,
+        log_label: str = "回测",
     ) -> None:
         self.config = config
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
@@ -80,15 +81,29 @@ class BacktestEngine:
         self._log = log
         # 预热起点：只加载行情、不交易，用于模拟交易时让策略指标有足够历史
         self.warm_start = warm_start
+        self._log_label = log_label
+        # 快速重建（模拟交易恢复）期间静默，避免重复输出历史订单与进度
+        self._quiet = False
+
+    def _log_msg(self, message: str) -> None:
+        """输出运行日志（CLI/测试未注入日志回调或快速重建时忽略）。"""
+
+        if self._quiet:
+            return
+        if self._log:
+            self._log(message)
 
     # ---------- 订单提交 ----------
     def _submit_order(self, order: Order) -> None:
         """策略下单入口：先风控，再进入待撮合队列。"""
 
+        side_text = "买入" if order.side == OrderSide.BUY else "卖出"
+        requested = order.quantity
         bar = self._ctx.current_bars.get(order.symbol) if self._ctx else None
         if bar is None:
             order.reason = "无行情"
             self.orders.append(order)
+            self._log_msg(f"委托失败：{side_text} {order.symbol} {requested} 股 | 当前无行情")
             return
 
         pos = self.account.get_position(order.symbol)
@@ -103,9 +118,16 @@ class BacktestEngine:
             order.reason = decision.reason
             self.orders.append(order)
             self.strategy.on_order(order)
+            self._log_msg(
+                f"委托被拒：{side_text} {order.symbol} {requested} 股 | {decision.reason}"
+            )
             return
         if decision.adjusted_quantity is not None:
             order.quantity = decision.adjusted_quantity
+            self._log_msg(
+                f"风控缩减：{order.symbol} {side_text} {requested} → "
+                f"{order.quantity} 股（{decision.reason}）"
+            )
 
         # 卖出数量不能超过可卖数量（T+1）
         if order.side == OrderSide.SELL:
@@ -114,10 +136,18 @@ class BacktestEngine:
                 order.reason = "无可卖数量(T+1)"
                 self.orders.append(order)
                 self.strategy.on_order(order)
+                self._log_msg(
+                    f"委托被拒：{side_text} {order.symbol} {requested} 股 | "
+                    f"可卖数量为 {pos.available}（T+1）"
+                )
                 return
 
         self._pending.append(order)
         self.orders.append(order)
+        self._log_msg(
+            f"委托提交：{side_text} {order.symbol} {order.quantity} 股 | "
+            f"参考价 {bar.close:.3f}，等待下一根 K 线撮合"
+        )
 
     # ---------- 撮合 ----------
     def _match_pending(self, dt: datetime, bars: dict[str, Bar]) -> None:
@@ -128,6 +158,7 @@ class BacktestEngine:
             if bar is None:
                 self._pending.append(order)
                 continue
+            side_text = "买入" if order.side == OrderSide.BUY else "卖出"
             if order.side == OrderSide.SELL:
                 # 成交前复核可卖数量，避免多张卖单叠加导致超卖
                 available = self.account.get_position(order.symbol).available
@@ -136,13 +167,25 @@ class BacktestEngine:
                     order.status = OrderStatus.REJECTED
                     order.reason = "可卖数量不足"
                     self.strategy.on_order(order)
+                    self._log_msg(
+                        f"成交失败：{side_text} {order.symbol} | 可卖数量不足（T+1）"
+                    )
                     continue
             trade = self.broker.match(order, bar, dt, cash=self.account.cash)
             if trade is not None:
                 self.account.apply_trade(trade)
+                self._log_msg(
+                    f"成交：{side_text} {trade.symbol} {trade.quantity} 股 "
+                    f"@ {trade.price:.3f} | 金额 {trade.amount:,.2f} | "
+                    f"费用 {trade.total_cost:,.2f}"
+                )
             elif order.status == OrderStatus.PENDING:
                 # 限价单未触及，继续挂单
                 self._pending.append(order)
+            elif order.status == OrderStatus.REJECTED:
+                self._log_msg(
+                    f"成交失败：{side_text} {order.symbol} {order.quantity} 股 | {order.reason}"
+                )
             self.strategy.on_order(order)
 
     # ---------- 风控止损止盈 ----------
@@ -162,6 +205,10 @@ class BacktestEngine:
                 order.reason = reason
                 self._pending.append(order)
                 self.orders.append(order)
+                self._log_msg(
+                    f"风控触发：{symbol} {reason} | 浮动盈亏 {pos.pnl_pct:.2%} | "
+                    f"卖出 {pos.available} 股"
+                )
 
     # ---------- 主循环 ----------
     def run(
@@ -194,6 +241,17 @@ class BacktestEngine:
         data_start = self.config.start_date
         if self.warm_start is not None and self.warm_start < data_start:
             data_start = self.warm_start
+        self._quiet = fast_forward_until is not None
+        if not self._quiet:
+            self._log_msg(
+                f"{self._log_label}区间：{self.config.start_date} ~ {self.config.end_date} | "
+                f"初始资金 {self.config.initial_capital:,.0f} | "
+                f"标的 {len(self.config.universe)} 个 | 策略 {self.config.strategy}"
+            )
+            if data_start < self.config.start_date:
+                self._log_msg(
+                    f"预热区间：{data_start} ~ {self.config.start_date}（仅加载行情，不交易）"
+                )
         self._feed = DataFeed(
             source=source,
             symbols=self.config.universe,
@@ -203,7 +261,8 @@ class BacktestEngine:
             cache_dir=self.config.data.cache_dir,
             st_periods=st_periods,
             progress=self._progress,
-            log=self._log,
+            # 快速重建时不重复输出历史行情加载明细
+            log=None if fast_forward_until is not None else self._log,
         )
         self._ctx = StrategyContext(self._feed, self.account, self._submit_order)
         self.strategy.bind(self._ctx)
@@ -218,12 +277,22 @@ class BacktestEngine:
         total_days = sum(
             1 for dt in self._feed.timeline if dt.date() >= self.config.start_date
         )
+        if not self._quiet:
+            self._log_msg(
+                f"行情就绪：{total_days} 个交易日（"
+                f"{self.config.start_date} ~ {self.config.end_date}）"
+            )
         done_days = 0
         stopped = False
+        progress_step = max(1, total_days // 20)
         for dt, bars in self._feed.iter_bars():
             # 预热区间只提供历史数据，不交易
             if dt.date() < self.config.start_date:
                 continue
+            # 恢复回放时，越过保存日期后才重新输出日志
+            self._quiet = (
+                fast_forward_until is not None and dt.date() <= fast_forward_until
+            )
             if should_stop is not None and should_stop():
                 stopped = True
                 break
@@ -255,11 +324,33 @@ class BacktestEngine:
             )
             if fast_forwarding:
                 continue
+            if done_days == 1 or done_days % progress_step == 0 or done_days == total_days:
+                positions = sum(
+                    1 for item in self.account.positions.values() if item.quantity > 0
+                )
+                self._log_msg(
+                    f"进度 {done_days}/{total_days} | {dt:%Y-%m-%d} | "
+                    f"总资产 {snap.total_value:,.2f} | "
+                    f"收益率 {snap.total_value / self.config.initial_capital - 1:.2%} | "
+                    f"持仓 {positions} 只 | 成交 {len(self.account.trades)} 笔"
+                )
             if on_step is not None:
                 on_step(dt, self.account, done_days, total_days)
             if pace is not None:
                 pace()
 
+        if stopped:
+            self._log_msg(
+                f"{self._log_label}中止：已处理 {done_days} 个交易日 | "
+                f"成交 {len(self.account.trades)} 笔"
+            )
+        else:
+            final_value = self.account.total_value
+            self._log_msg(
+                f"{self._log_label}结束：{done_days} 个交易日 | "
+                f"成交 {len(self.account.trades)} 笔 | 期末资产 {final_value:,.2f} | "
+                f"收益率 {final_value / self.config.initial_capital - 1:.2%}"
+            )
         if not stopped:
             self.strategy.on_finish()
         # 未显式配置对比基准时，默认画出主基准与上证50，保证报告始终有参照线

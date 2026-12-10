@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
@@ -224,6 +225,32 @@ def test_http_paper_routes(tmp_path, sample_bars: pd.DataFrame, monkeypatch) -> 
         with urllib.request.urlopen(f"{base}/api/paper/sessions", timeout=5) as response:
             items = json.loads(response.read().decode("utf-8"))
         assert items and items[0]["id"] == session["id"]
+
+        # 控制接口带空 JSON 请求体时，必须消费 body，否则 keep-alive
+        # 连接上的下一个请求会被解析成 "{}GET ..." 并返回 501
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            control_body = b"{}"
+            conn.request(
+                "POST",
+                f"/api/paper/{session['id']}/stop",
+                body=control_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Length": str(len(control_body)),
+                },
+            )
+            control_response = conn.getresponse()
+            control_response.read()
+            assert control_response.status == 200
+
+            conn.request("GET", "/api/paper/sessions")
+            list_response = conn.getresponse()
+            listed = json.loads(list_response.read().decode("utf-8"))
+            assert list_response.status == 200
+            assert listed and listed[0]["id"] == session["id"]
+        finally:
+            conn.close()
 
         batch_body = json.dumps(
             {"action": "delete", "ids": [session["id"]]}, ensure_ascii=False

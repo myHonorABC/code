@@ -26,7 +26,7 @@ STATUS_TEXT = {
     "error": "失败",
 }
 
-_MAX_LOGS = 500
+_MAX_LOGS = 1000
 _MAX_TRADES = 5000
 _MAX_EQUITY = 5000
 
@@ -232,10 +232,6 @@ class PaperSession:
             new_trades = account.trades[self._trade_cursor :]
             for trade in new_trades:
                 self.trades.append(self._trade_dict(trade))
-                side = "买入" if trade.side.value == "buy" else "卖出"
-                self.log(
-                    f"成交：{side} {trade.symbol} {trade.quantity} 股 @ {trade.price:.3f}"
-                )
             self._trade_cursor = len(account.trades)
             if len(self.trades) > _MAX_TRADES:
                 del self.trades[:-_MAX_TRADES]

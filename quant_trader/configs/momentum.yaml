@@ -1,9 +1,5 @@
-# 动量策略配置
-# 按过去 N 日收益排序，做多最强的 max_positions 只，定期调仓；
-# 指数在 200 日均线下方时不开新仓。
-# 用法: python run.py backtest -c configs/momentum.yaml
-start_date: '2022-01-01'
-end_date: '2026-12-08'
+start_date: '2017-09-18'
+end_date: '2026-12-10'
 initial_capital: 1000000.0
 benchmark: 000300.SH
 benchmarks:

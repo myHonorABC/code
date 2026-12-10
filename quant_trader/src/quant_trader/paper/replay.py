@@ -35,6 +35,8 @@ def run_replay(session: PaperSession, resume: bool = False) -> None:
     engine = BacktestEngine(
         config,
         warm_start=config.start_date - timedelta(days=warmup_days),
+        log=session.log,
+        log_label="回放",
     )
 
     def pace() -> None:

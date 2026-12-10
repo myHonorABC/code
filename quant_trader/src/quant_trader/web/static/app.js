@@ -622,7 +622,7 @@ async function runTask(options) {
   }
 
   try {
-    let renderedLogs = -1;
+    let renderedSignature = '';
     for (;;) {
       const task = await api(`/api/tasks/${started.id}`);
       const pct = Math.round((task.progress || 0) * 100);
@@ -630,10 +630,15 @@ async function runTask(options) {
       messageEl.textContent = `${task.message || '执行中'}（${pct}%）`;
       badge.textContent = STATUS_TEXT[task.status] || task.status;
       badge.className = `task-badge ${task.status}`;
-      if (task.logs && task.logs.length !== renderedLogs) {
-        consoleEl.textContent = task.logs.join('\n');
+      const logs = task.logs || [];
+      // 日志达到上限后长度不再变化，用首尾内容判断是否有更新
+      const signature = logs.length
+        ? `${logs.length}|${logs[0]}|${logs[logs.length - 1]}`
+        : '0';
+      if (signature !== renderedSignature) {
+        consoleEl.textContent = logs.join('\n');
         consoleEl.scrollTop = consoleEl.scrollHeight;
-        renderedLogs = task.logs.length;
+        renderedSignature = signature;
       }
       if (task.status === 'success') return task;
       if (task.status === 'error') {

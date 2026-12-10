@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Callable
 
 from quant_trader.config import BacktestConfig
 from quant_trader.data.models import Bar, Order, OrderSide, OrderStatus
@@ -19,7 +20,9 @@ from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy
 class PaperTradingCore:
     """实时模拟交易的账户、风控与撮合。"""
 
-    def __init__(self, config: BacktestConfig) -> None:
+    def __init__(
+        self, config: BacktestConfig, log: Callable[[str], None] | None = None
+    ) -> None:
         self.config = config
         self.account = Account(config.initial_capital)
         self.broker = Broker(config.cost)
@@ -28,6 +31,11 @@ class PaperTradingCore:
         self.pending: list[Order] = []
         self.orders: list[Order] = []
         self._ctx: StrategyContext | None = None
+        self._log = log
+
+    def _log_msg(self, message: str) -> None:
+        if self._log:
+            self._log(message)
 
     @property
     def ctx(self) -> StrategyContext | None:
@@ -41,10 +49,15 @@ class PaperTradingCore:
 
     # ---------- 订单提交 ----------
     def _submit_order(self, order: Order) -> None:
+        side_text = "买入" if order.side == OrderSide.BUY else "卖出"
+        requested = order.quantity
         bar = self._ctx.current_bars.get(order.symbol) if self._ctx else None
         if bar is None:
             order.reason = "无行情"
             self.orders.append(order)
+            self._log_msg(
+                f"委托失败：{side_text} {order.symbol} {requested} 股 | 当前无行情"
+            )
             return
 
         position = self.account.get_position(order.symbol)
@@ -59,9 +72,16 @@ class PaperTradingCore:
             order.reason = decision.reason
             self.orders.append(order)
             self.strategy.on_order(order)
+            self._log_msg(
+                f"委托被拒：{side_text} {order.symbol} {requested} 股 | {decision.reason}"
+            )
             return
         if decision.adjusted_quantity is not None:
             order.quantity = decision.adjusted_quantity
+            self._log_msg(
+                f"风控缩减：{order.symbol} {side_text} {requested} → "
+                f"{order.quantity} 股（{decision.reason}）"
+            )
 
         if order.side == OrderSide.SELL:
             order.quantity = min(order.quantity, position.available)
@@ -69,10 +89,18 @@ class PaperTradingCore:
                 order.reason = "无可卖数量(T+1)"
                 self.orders.append(order)
                 self.strategy.on_order(order)
+                self._log_msg(
+                    f"委托被拒：{side_text} {order.symbol} {requested} 股 | "
+                    f"可卖数量为 {position.available}（T+1）"
+                )
                 return
 
         self.pending.append(order)
         self.orders.append(order)
+        self._log_msg(
+            f"委托提交：{side_text} {order.symbol} {order.quantity} 股 | "
+            f"参考价 {bar.close:.3f}，等待下一轮报价撮合"
+        )
 
     # ---------- 撮合 ----------
     def match_pending(self, dt: datetime, bars: dict[str, Bar]) -> None:
@@ -82,6 +110,7 @@ class PaperTradingCore:
             if bar is None:
                 self.pending.append(order)
                 continue
+            side_text = "买入" if order.side == OrderSide.BUY else "卖出"
             if order.side == OrderSide.SELL:
                 available = self.account.get_position(order.symbol).available
                 order.quantity = min(order.quantity, available)
@@ -89,12 +118,24 @@ class PaperTradingCore:
                     order.status = OrderStatus.REJECTED
                     order.reason = "可卖数量不足"
                     self.strategy.on_order(order)
+                    self._log_msg(
+                        f"成交失败：{side_text} {order.symbol} | 可卖数量不足（T+1）"
+                    )
                     continue
             trade = self.broker.match(order, bar, dt, cash=self.account.cash)
             if trade is not None:
                 self.account.apply_trade(trade)
+                self._log_msg(
+                    f"成交：{side_text} {trade.symbol} {trade.quantity} 股 "
+                    f"@ {trade.price:.3f} | 金额 {trade.amount:,.2f} | "
+                    f"费用 {trade.total_cost:,.2f}"
+                )
             elif order.status == OrderStatus.PENDING:
                 self.pending.append(order)
+            elif order.status == OrderStatus.REJECTED:
+                self._log_msg(
+                    f"成交失败：{side_text} {order.symbol} {order.quantity} 股 | {order.reason}"
+                )
             self.strategy.on_order(order)
 
     # ---------- 止损止盈 ----------
@@ -114,3 +155,7 @@ class PaperTradingCore:
                 order.reason = reason
                 self.pending.append(order)
                 self.orders.append(order)
+                self._log_msg(
+                    f"风控触发：{symbol} {reason} | 浮动盈亏 {position.pnl_pct:.2%} | "
+                    f"卖出 {position.available} 股"
+                )
