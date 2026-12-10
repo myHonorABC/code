@@ -64,6 +64,37 @@
   </div>
   {% endif %}
 
+  {% if next_plan %}
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">次日交易建议{% if next_plan.trade_date %}（预计 {{ next_plan.trade_date }}）{% endif %}</h2>
+    <div class="meta" style="margin-bottom:12px;">信号日期 {{ next_plan.signal_date }} · {{ next_plan.execution }}</div>
+    {% if next_plan.trades %}
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th>标的</th><th>方向</th><th>类型</th><th>数量</th><th>参考价</th><th>预计金额</th><th>原因</th></tr>
+        </thead>
+        <tbody>
+          {% for t in next_plan.trades %}
+          <tr>
+            <td>{{ t.symbol }}</td>
+            <td>{{ '买入' if t.side == 'buy' else '卖出' }}</td>
+            <td>{{ '市价' if t.order_type == 'market' else '限价' }}</td>
+            <td>{{ t.quantity }}</td>
+            <td>{{ '%.3f' | format(t.reference_price) if t.reference_price is not none else '—' }}</td>
+            <td>{{ '%.2f' | format(t.amount) if t.amount is not none else '—' }}</td>
+            <td>{{ t.reason }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p style="color:#7f8c8d;font-size:13px;margin:0;">策略在最后一日没有产生待执行委托，次日无交易建议。</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2 style="font-size:16px;margin-top:0;">成交明细（共 {{ trades | length }} 笔）</h2>
     <div class="scroll">

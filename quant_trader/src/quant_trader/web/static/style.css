@@ -420,13 +420,16 @@ td .link { font-weight: 600; }
 .task-badge.stopped { background: #f1f5f9; color: #64748b; }
 .task-badge.finished { background: var(--green-soft); color: var(--green); }
 #paperHistoryWrap .paper-history-table th.check,
-#paperHistoryWrap .paper-history-table td.check {
+#paperHistoryWrap .paper-history-table td.check,
+#reportsTableWrap th.check,
+#reportsTableWrap td.check {
   width: 36px;
   padding-left: 0;
   padding-right: 0;
   text-align: center;
 }
-#paperHistoryWrap input[type="checkbox"] {
+#paperHistoryWrap input[type="checkbox"],
+#reportsTableWrap input[type="checkbox"] {
   width: 15px;
   height: 15px;
   cursor: pointer;
@@ -441,9 +444,88 @@ td .link { font-weight: 600; }
   flex: 1;
   min-width: 180px;
 }
+.quote-filter {
+  width: 180px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+.quote-up { color: var(--red); }
+.quote-down { color: var(--green); }
 @media (max-width: 1280px) {
   .paper-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
   .paper-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ---------------- 交易日历 ---------------- */
+.trade-calendar-card { margin-top: 0; }
+#calendarInfo { margin: 12px 0 0; }
+#calendarStatus { margin: 6px 0 0; font-size: 12.5px; }
+#calendarStatus.success { color: var(--green); }
+#calendarStatus.error { color: var(--red); }
+.calendar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 10px;
+}
+.calendar-month { font-size: 15px; font-weight: 600; }
+.calendar-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.calendar-legend .dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border: 1px solid #dbeafe;
+  border-radius: 3px;
+  background: var(--primary-soft);
+  vertical-align: -1px;
+}
+.calendar-legend .dot.closed { background: #f8fafc; border-color: var(--line); }
+.calendar-legend .dot.today { background: #fff; border: 2px solid var(--primary); }
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.calendar-weekday {
+  padding: 2px 0 4px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.calendar-cell {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  min-height: 42px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--muted);
+  font-size: 13px;
+}
+.calendar-cell.trading {
+  border-color: #dbeafe;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+}
+.calendar-cell.today { outline: 2px solid var(--primary); outline-offset: -2px; font-weight: 700; }
+.calendar-cell.empty { border-color: transparent; background: transparent; }
+@media (max-width: 720px) {
+  .calendar-cell { min-height: 34px; padding: 4px 5px; font-size: 12px; }
 }

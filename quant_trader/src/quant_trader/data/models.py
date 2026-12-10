@@ -49,6 +49,8 @@ class Bar:
     # 涨跌停价（A股），用于撮合约束；None 表示不限制
     limit_up: float | None = None
     limit_down: float | None = None
+    # 上一交易日收盘价，实时报价用于计算涨跌幅；回测数据可为空
+    prev_close: float | None = None
 
     @property
     def is_limit_up(self) -> bool:
@@ -57,6 +59,18 @@ class Bar:
     @property
     def is_limit_down(self) -> bool:
         return self.limit_down is not None and self.close <= self.limit_down + 1e-6
+
+    @property
+    def is_sealed_limit_up(self) -> bool:
+        """全天封死涨停：最低价也触及涨停价。"""
+
+        return self.limit_up is not None and self.low >= self.limit_up - 1e-6
+
+    @property
+    def is_sealed_limit_down(self) -> bool:
+        """全天封死跌停：最高价也触及跌停价。"""
+
+        return self.limit_down is not None and self.high <= self.limit_down + 1e-6
 
 
 @dataclass(slots=True)
@@ -74,6 +88,8 @@ class Order:
     filled_quantity: int = 0
     filled_price: float = 0.0
     reason: str = ""
+    # 止损/止盈委托遇到跌停无法卖出时，保留在待撮合队列中持续重试
+    retry_until_filled: bool = False
 
 
 @dataclass(slots=True)

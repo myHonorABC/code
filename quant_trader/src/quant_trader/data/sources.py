@@ -336,6 +336,7 @@ class XueQiuSource(DataSource):
             amount=number("amount", 0.0) or 0.0,
             limit_up=limit_up,
             limit_down=limit_down,
+            prev_close=last_close,
         )
 
     @staticmethod

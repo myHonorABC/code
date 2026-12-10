@@ -63,8 +63,12 @@ class Broker:
         bar: Bar,
         dt: datetime,
         cash: float | None = None,
+        execution_price: float | None = None,
     ) -> Trade | None:
         """尝试撮合订单。
+
+        ``execution_price`` 只对市价单生效：回测不传，按 K 线开盘价成交；
+        实时模拟传入当前报价，按最新价成交。
 
         返回 ``Trade`` 表示成交；返回 ``None`` 且订单仍为 ``PENDING`` 表示
         继续挂单（限价单未触及），订单被置为 ``REJECTED`` 表示本次放弃。
@@ -75,14 +79,18 @@ class Broker:
             order.reason = "数量非法"
             return None
 
-        # 涨跌停约束
-        if order.side == OrderSide.BUY and bar.is_limit_up:
-            order.status = OrderStatus.REJECTED
+        # 涨跌停约束：只有全天封死时才无法成交
+        if order.side == OrderSide.BUY and bar.is_sealed_limit_up:
             order.reason = "涨停无法买入"
-            return None
-        if order.side == OrderSide.SELL and bar.is_limit_down:
+            if order.retry_until_filled:
+                return None
             order.status = OrderStatus.REJECTED
+            return None
+        if order.side == OrderSide.SELL and bar.is_sealed_limit_down:
             order.reason = "跌停无法卖出"
+            if order.retry_until_filled:
+                return None
+            order.status = OrderStatus.REJECTED
             return None
 
         if order.order_type == OrderType.LIMIT and order.price is not None:
@@ -96,8 +104,15 @@ class Broker:
                     return None
                 price = max(order.price, bar.open)
         else:
-            # 市价单：信号在上一根 K 线收盘产生，以当前 K 线开盘价成交
-            price = self._apply_slippage(bar.open, order.side)
+            # 市价单：回测按当前 K 线开盘价成交；实时模拟按传入的最新价成交
+            base_price = bar.open if execution_price is None else execution_price
+            price = self._apply_slippage(base_price, order.side)
+
+        # 成交价不能越过涨跌停价
+        if bar.limit_down is not None:
+            price = max(price, bar.limit_down)
+        if bar.limit_up is not None:
+            price = min(price, bar.limit_up)
 
         quantity = order.quantity
         if order.side == OrderSide.BUY and cash is not None:

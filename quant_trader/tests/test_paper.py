@@ -8,14 +8,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from quant_trader.config import BacktestConfig
-from quant_trader.data.models import Bar
+from quant_trader.data.models import Bar, Order, OrderSide
+from quant_trader.data.trade_calendar import TradeCalendar
+from quant_trader.paper.core import PaperTradingCore
 from quant_trader.paper.session import PaperSessionManager
 from quant_trader.web.server import create_server
 from quant_trader.web.service import WebService
@@ -109,7 +111,8 @@ def test_delete_and_batch_sessions(tmp_path, sample_bars: pd.DataFrame) -> None:
     assert not (tmp_path / "paper_sessions" / f"{second}.json").exists()
 
 
-def test_live_session_with_fake_quotes(tmp_path) -> None:
+def test_live_session_with_fake_quotes(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(TradeCalendar, "is_trading_time", lambda self, now: True)
     cache_dir = tmp_path / "cache"
     dates = pd.bdate_range(end=date.today(), periods=80)
     closes = 10 * np.cumprod(1 + np.linspace(-0.002, 0.003, len(dates)))
@@ -140,6 +143,7 @@ def test_live_session_with_fake_quotes(tmp_path) -> None:
                 amount=price * 1_000_000.0,
                 limit_up=price * 1.1,
                 limit_down=price * 0.9,
+                prev_close=price / 1.01,
             )
         }
 
@@ -170,6 +174,12 @@ def test_live_session_with_fake_quotes(tmp_path) -> None:
         assert current["equity"], "实时会话应产生净值点"
         assert current["progress"]["current_date"]
         assert current["mode"] == "live"
+        quotes = current.get("quotes") or []
+        assert quotes and quotes[0]["symbol"] == "000001.SZ"
+        assert quotes[0]["source"] == "live"
+        assert quotes[0]["prev_close"] is not None
+        assert quotes[0]["change_pct"] is not None
+        assert current.get("quotes_updated_at")
 
         paused = manager.control(session["id"], "pause")
         assert paused["status"] == "paused"
@@ -182,6 +192,376 @@ def test_live_session_with_fake_quotes(tmp_path) -> None:
     manager.delete_session(session["id"])
     assert manager.list_sessions() == []
     assert not (tmp_path / "paper_sessions" / f"{session['id']}.json").exists()
+
+
+def test_trading_time_windows(tmp_path) -> None:
+    calendar = TradeCalendar(tmp_path, fetcher=lambda: {date(2026, 12, 10)})
+
+    def at(hour: int, minute: int) -> datetime:
+        return datetime(2026, 12, 10, hour, minute)  # 周四
+
+    assert not calendar.is_trading_time(at(9, 29))
+    assert calendar.is_trading_time(at(9, 30))
+    assert calendar.is_trading_time(at(11, 29))
+    assert not calendar.is_trading_time(at(11, 30))
+    assert not calendar.is_trading_time(at(12, 30))
+    assert calendar.is_trading_time(at(13, 0))
+    assert calendar.is_trading_time(at(14, 59))
+    assert not calendar.is_trading_time(at(15, 0))
+    assert not calendar.is_trading_time(datetime(2026, 12, 12, 10, 0))  # 周六
+
+
+def test_trading_calendar_holiday(tmp_path) -> None:
+    calendar = TradeCalendar(
+        tmp_path,
+        fetcher=lambda: {date(2026, 12, 9), date(2026, 12, 11)},
+    )
+    assert not calendar.is_trading_day(date(2026, 12, 10))
+    assert not calendar.is_trading_time(datetime(2026, 12, 10, 10, 0))
+    assert calendar.is_trading_day(date(2026, 12, 11))
+    assert calendar.next_trading_day(date(2026, 12, 9)) == date(2026, 12, 11)
+    assert calendar.next_trading_day(date(2026, 12, 11)) is None
+
+
+def test_trading_calendar_uses_cache(tmp_path) -> None:
+    today = date.today()
+    calls = []
+
+    def fetcher():
+        calls.append(1)
+        return {today}
+
+    first = TradeCalendar(tmp_path, fetcher=fetcher)
+    assert first.is_trading_day(today)
+    assert (tmp_path / "trade_calendar.json").exists()
+
+    def fail():
+        raise AssertionError("命中缓存后不应再联网")
+
+    second = TradeCalendar(tmp_path, fetcher=fail)
+    assert second.is_trading_day(today)
+    assert len(calls) == 1
+
+
+def test_trading_calendar_refresh(tmp_path) -> None:
+    calls = []
+
+    def fetcher():
+        calls.append(1)
+        return {date(2026, 12, 10), date(2026, 12, 11)}
+
+    calendar = TradeCalendar(tmp_path, fetcher=fetcher)
+    assert calendar.refresh() is True
+    info = calendar.info()
+    assert info["loaded"] is True
+    assert info["count"] == 2
+    assert info["updated_at"]
+    assert calendar.refresh() is True
+    assert len(calls) == 2
+
+
+def test_trading_calendar_refresh_failure(tmp_path) -> None:
+    calendar = TradeCalendar(tmp_path, fetcher=lambda: None)
+    assert calendar.refresh() is False
+
+
+def test_live_outside_hours_only_updates_quotes(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(TradeCalendar, "is_trading_time", lambda self, now: False)
+    cache_dir = tmp_path / "cache"
+    dates = pd.bdate_range(end=date.today(), periods=80)
+    closes = 10 * np.cumprod(1 + np.linspace(-0.002, 0.003, len(dates)))
+    frame = pd.DataFrame(
+        {
+            "datetime": dates,
+            "open": closes,
+            "high": closes * 1.01,
+            "low": closes * 0.99,
+            "close": closes,
+            "volume": 1_000_000.0,
+            "amount": closes * 1_000_000.0,
+        }
+    )
+    _write_csv(cache_dir, "000001.SZ", frame)
+    price = float(frame["close"].iloc[-1])
+
+    def provider(symbols, token):
+        return {
+            "000001.SZ": Bar(
+                symbol="000001.SZ",
+                datetime=pd.Timestamp.now().to_pydatetime(),
+                open=price,
+                high=price,
+                low=price,
+                close=price,
+                volume=1_000_000.0,
+                amount=price * 1_000_000.0,
+                prev_close=price / 1.01,
+            )
+        }
+
+    manager = PaperSessionManager(tmp_path / "paper_sessions", quote_provider=provider)
+    config = BacktestConfig(
+        start_date=date.today(),
+        end_date=date.today(),
+        initial_capital=1_000_000,
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        strategy_params={"short": 3, "long": 8, "weight": 0.5},
+        data={"source": "csv", "cache_dir": str(cache_dir), "adjust": "qfq"},
+        risk={"max_position_pct": 0.6, "max_drawdown_stop": 0.9},
+    )
+    session = manager.start(
+        config,
+        {"mode": "live", "poll_seconds": 1, "warmup_days": 60},
+    )
+    try:
+        deadline = time.time() + 8
+        current = None
+        while time.time() < deadline:
+            current = manager.get_session(session["id"])
+            if current["quotes"]:
+                break
+            time.sleep(0.1)
+        assert current is not None
+        assert current["quotes"], "非交易时段仍应刷新行情展示"
+        assert current["trades"] == [], "非交易时段不应产生成交"
+    finally:
+        manager.control(session["id"], "stop")
+    manager.delete_session(session["id"])
+
+
+def test_paper_core_stop_orders_deduplicated() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        initial_capital=100_000,
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        risk={"max_drawdown_stop": 0.9, "stop_loss_pct": 0.05, "take_profit_pct": 0.2},
+    )
+    core = PaperTradingCore(config)
+    position = core.account.get_position("000001.SZ")
+    position.quantity = 100
+    position.available = 100
+    position.avg_price = 10.0
+    position.last_price = 9.0
+
+    now = datetime(2026, 12, 10, 10, 0)
+    bars = {
+        "000001.SZ": Bar(
+            symbol="000001.SZ",
+            datetime=now,
+            open=9.0,
+            high=9.2,
+            low=8.8,
+            close=9.0,
+            volume=1_000_000,
+            amount=9_000_000,
+        )
+    }
+
+    core.check_stops(now, bars)
+    assert len(core.pending) == 1
+    assert core.pending[0].side == OrderSide.SELL
+    assert core.pending[0].reason == "止损"
+    assert core.pending[0].quantity == 100
+    assert core.pending[0].retry_until_filled is True
+
+    # 已有待卖委托时不重复下单
+    core.check_stops(now, bars)
+    assert len(core.pending) == 1
+
+    # 上一张卖单被撮合或撤销后，条件仍满足则重新生成
+    core.pending.clear()
+    core.check_stops(now, bars)
+    assert len(core.pending) == 1
+
+    # 止盈同样生效
+    position.last_price = 12.5
+    core.pending.clear()
+    core.check_stops(now, bars)
+    assert core.pending[0].reason == "止盈"
+
+
+def test_paper_core_matches_at_latest_price() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        initial_capital=100_000,
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+    )
+    core = PaperTradingCore(config)
+    position = core.account.get_position("000001.SZ")
+    position.quantity = 100
+    position.available = 100
+    position.avg_price = 10.0
+    position.last_price = 10.8
+    core.pending.append(
+        Order("sell-1", "000001.SZ", OrderSide.SELL, 100)
+    )
+    now = datetime(2026, 12, 10, 10, 0)
+    bars = {
+        "000001.SZ": Bar(
+            symbol="000001.SZ",
+            datetime=now,
+            open=10.0,
+            high=11.0,
+            low=9.5,
+            close=10.8,
+            volume=1_000_000,
+            amount=10_800_000,
+        )
+    }
+    core.match_pending(now, bars)
+    assert core.account.trades
+    # 实时撮合按最新价 10.8 成交，而不是开盘价 10.0
+    trade = core.account.trades[-1]
+    assert abs(trade.price - 10.8 * (1 - 2 / 10_000)) < 1e-6
+
+
+def test_live_checks_stops_every_poll(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(TradeCalendar, "is_trading_time", lambda self, now: True)
+    cache_dir = tmp_path / "cache"
+    dates = pd.bdate_range(end=date.today(), periods=80)
+    closes = 10 * np.cumprod(1 + np.linspace(-0.002, 0.003, len(dates)))
+    frame = pd.DataFrame(
+        {
+            "datetime": dates,
+            "open": closes,
+            "high": closes * 1.01,
+            "low": closes * 0.99,
+            "close": closes,
+            "volume": 1_000_000.0,
+            "amount": closes * 1_000_000.0,
+        }
+    )
+    _write_csv(cache_dir, "000001.SZ", frame)
+    price = float(frame["close"].iloc[-1])
+
+    def provider(symbols, token):
+        return {
+            "000001.SZ": Bar(
+                symbol="000001.SZ",
+                datetime=pd.Timestamp.now().to_pydatetime(),
+                open=price,
+                high=price,
+                low=price,
+                close=price,
+                volume=1_000_000.0,
+                amount=price * 1_000_000.0,
+                prev_close=price / 1.01,
+            )
+        }
+
+    calls = []
+    original = PaperTradingCore.check_stops
+
+    def counting(self, dt, bars):
+        calls.append(dt)
+        return original(self, dt, bars)
+
+    monkeypatch.setattr(PaperTradingCore, "check_stops", counting)
+    manager = PaperSessionManager(tmp_path / "paper_sessions", quote_provider=provider)
+    config = BacktestConfig(
+        start_date=date.today(),
+        end_date=date.today(),
+        initial_capital=1_000_000,
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        strategy_params={"short": 3, "long": 8, "weight": 0.5},
+        data={"source": "csv", "cache_dir": str(cache_dir), "adjust": "qfq"},
+        risk={"max_position_pct": 0.6, "max_drawdown_stop": 0.9},
+    )
+    session = manager.start(
+        config,
+        {"mode": "live", "poll_seconds": 1, "warmup_days": 60},
+    )
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and len(calls) < 3:
+            time.sleep(0.1)
+        assert len(calls) >= 3, f"止损检查应每个轮询周期执行，实际 {len(calls)} 次"
+    finally:
+        manager.control(session["id"], "stop")
+    manager.delete_session(session["id"])
+
+
+def test_live_session_uses_qmt_quote_source(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(TradeCalendar, "is_trading_time", lambda self, now: True)
+    cache_dir = tmp_path / "cache"
+    dates = pd.bdate_range(end=date.today(), periods=80)
+    closes = 10 * np.cumprod(1 + np.linspace(-0.002, 0.003, len(dates)))
+    frame = pd.DataFrame(
+        {
+            "datetime": dates,
+            "open": closes,
+            "high": closes * 1.01,
+            "low": closes * 0.99,
+            "close": closes,
+            "volume": 1_000_000.0,
+            "amount": closes * 1_000_000.0,
+        }
+    )
+    _write_csv(cache_dir, "000001.SZ", frame)
+    price = float(frame["close"].iloc[-1])
+    created: list = []
+
+    class FakeQmtProvider:
+        def __init__(self, log=None) -> None:
+            self.closed = False
+            created.append(self)
+
+        def __call__(self, symbols, token=None):
+            return {
+                "000001.SZ": Bar(
+                    symbol="000001.SZ",
+                    datetime=pd.Timestamp.now().to_pydatetime(),
+                    open=price,
+                    high=price,
+                    low=price,
+                    close=price,
+                    volume=1_000_000.0,
+                    amount=price * 1_000_000.0,
+                    prev_close=price / 1.01,
+                )
+            }
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr("quant_trader.paper.live.QmtQuoteProvider", FakeQmtProvider)
+    manager = PaperSessionManager(tmp_path / "paper_sessions")
+    config = BacktestConfig(
+        start_date=date.today(),
+        end_date=date.today(),
+        initial_capital=1_000_000,
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        strategy_params={"short": 3, "long": 8, "weight": 0.5},
+        data={"source": "csv", "cache_dir": str(cache_dir), "adjust": "qfq"},
+        risk={"max_position_pct": 0.6, "max_drawdown_stop": 0.9},
+    )
+    session = manager.start(
+        config,
+        {"mode": "live", "quote_source": "qmt", "poll_seconds": 1, "warmup_days": 60},
+    )
+    try:
+        assert session["paper"]["quote_source"] == "qmt"
+        deadline = time.time() + 8
+        current = None
+        while time.time() < deadline:
+            current = manager.get_session(session["id"])
+            if current["quotes"]:
+                break
+            time.sleep(0.1)
+        assert current is not None
+        assert current["quotes"], "QMT 报价源应产生实时报价"
+        assert current["quotes"][0]["source"] == "live"
+        assert created, "应通过 QmtQuoteProvider 获取报价"
+    finally:
+        manager.control(session["id"], "stop")
+    manager.delete_session(session["id"])
 
 
 def test_http_paper_routes(tmp_path, sample_bars: pd.DataFrame, monkeypatch) -> None:

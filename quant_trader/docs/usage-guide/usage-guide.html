@@ -701,7 +701,8 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
         <tr><td>市价单</td><td>下一根 K 线开盘价，买入上浮 <code>slippage_bps</code>，卖出下调</td></tr>
         <tr><td>限价单</td><td>买入需 <code>low ≤ 限价</code>、卖出需 <code>high ≥ 限价</code>；成交价为限价与开盘价的较优者，不额外加滑点</td></tr>
         <tr><td>未成交限价单</td><td>保持挂单，直到触及或被回测结束</td></tr>
-        <tr><td>涨停 / 跌停</td><td>收盘价触及涨停时拒绝买入、触及跌停时拒绝卖出</td></tr>
+        <tr><td>涨停 / 跌停</td><td>只有全天封死才无法成交：最低价 ≥ 涨停价时拒绝买入，最高价 ≤ 跌停价时拒绝卖出；开盘触板但盘中有打开则可以成交，成交价夹紧在涨跌停区间</td></tr>
+        <tr><td>止损 / 止盈</td><td>收盘触发，下一交易日开盘撮合；若遇全天封死跌停，委托保留并每日重试，直到成交</td></tr>
         <tr><td>最小单位</td><td>100 股整数倍；资金不足时自动缩量，仍不足 100 股则拒单</td></tr>
         <tr><td>T+1</td><td>当日买入次日才可卖；撮合前再次复核可卖数量，防止多张卖单叠加超卖</td></tr>
       </tbody>
@@ -858,8 +859,9 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
       <thead><tr><th>页签</th><th>功能</th></tr></thead>
       <tbody>
         <tr><td>数据下载</td><td>行情下载（数据源、复权、日期、标的）与基本面数据下载（指数代码、成分股列表文件）；展示进度、日志、本地行情缓存与已下载的基本面快照</td></tr>
+        <tr><td>交易日历</td><td>独立的交易日历月视图（交易日/非交易日/今天，可切换月份）；支持“下载 / 更新日历”强制从 akshare 刷新并写入 <code class="inline">data_cache/trade_calendar.json</code>，显示下载状态、耗时、覆盖范围、交易日数量与缓存更新时间</td></tr>
         <tr><td>回测配置</td><td>区间、资金、标的、策略参数、成本、风控；支持载入/保存 YAML</td></tr>
-        <tr><td>回测报告</td><td>指标卡、净值/收益率/回撤曲线（含额外基准虚线）、成交明细搜索、历史报告入口</td></tr>
+        <tr><td>回测报告</td><td>指标卡、净值/收益率/回撤曲线（含额外基准虚线）、次日交易建议、成交明细搜索、历史报告单条/批量删除、历史报告入口</td></tr>
         <tr><td>模拟交易</td><td>用日线回放或实时行情驱动策略，实时监控持仓、成交、盈亏与净值；支持暂停、继续、停止与会话恢复</td></tr>
       </tbody>
     </table>
@@ -908,10 +910,11 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
         <tr><td>初始资金</td><td>模拟账户初始现金，默认 1,000,000 元。</td></tr>
         <tr><td>回放速度</td><td>单位“交易日/秒”。<code class="inline">2</code> 表示每秒推进 2 个交易日；<code class="inline">0</code> 表示不等待、全速跑完。仅回放模式生效。</td></tr>
         <tr><td>实时轮询间隔</td><td>秒，最小 1，默认 30。每隔该时间拉取一次报价并撮合。仅实时模式生效。</td></tr>
+        <tr><td>实时报价源</td><td><strong>雪球</strong>（默认，免 Token）或 <strong>QMT 推送</strong>。QMT 需先启动并登录 miniQMT 客户端，且运行环境可导入 <code class="inline">xtquant</code>；不可用时自动回退日线收盘价。仅实时模式生效。</td></tr>
         <tr><td>指标预热天数</td><td>60~1500，默认 400。只加载更早的历史用于均线、动量等指标，<strong>不参与交易与收益统计</strong>。</td></tr>
         <tr><td>标的列表</td><td>每行一个或用逗号分隔，例如 <code class="inline">600000.SH</code>。指数代码可用于策略的指数趋势过滤，不会直接买卖。</td></tr>
         <tr><td>策略与参数</td><td>与「回测配置」页相同的策略下拉与参数输入；双均线、动量、均值回归、白马攻防均可选。</td></tr>
-        <tr><td>数据源 / 复权 / 缓存目录 / Token</td><td>与回测共用。实时报价目前只支持雪球；其他数据源或报价失败时自动回退日线收盘价。</td></tr>
+        <tr><td>数据源 / 复权 / 缓存目录 / Token</td><td>与回测共用，决定历史日线来源。实时报价由上方「实时报价源」单独选择；报价失败时自动回退日线收盘价。</td></tr>
         <tr><td>交易成本</td><td>佣金费率、最低佣金、印花税率、过户费率、滑点（bp），默认 A 股口径。</td></tr>
         <tr><td>风控</td><td>单票最大仓位、总仓位上限、最大回撤熔断、个股止损/止盈；与回测风控完全一致。</td></tr>
       </tbody>
@@ -937,6 +940,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
   <ol>
     <li>运行模式选择<strong>实时行情</strong>，开始/结束日期会自动变为当天。</li>
     <li>设置实时轮询间隔（建议 30 秒；标的较少时可设 5~10 秒）。</li>
+    <li>选择实时报价源：<strong>雪球</strong>，或已启动 miniQMT 时选 <strong>QMT 推送</strong>。</li>
     <li>数据源选择<strong>雪球</strong>（可留空 Token）；确认标的列表与策略参数。</li>
     <li>点击「启动模拟交易」。首次会先加载预热历史，随后日志出现“开始轮询实时报价”。</li>
     <li>盘中观察价格、持仓、成交、净值变化；收盘或非交易日同样可运行，会按最新收盘价推进。</li>
@@ -944,9 +948,10 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
   </ol>
 
   <ul>
-    <li><strong>信号按日触发</strong>：策略每天只在第一次轮询时运行一次，盘中轮询主要负责刷新价格、撮合上一轮订单和执行止损止盈，避免动量等策略在一天内重复调仓。</li>
+    <li><strong>交易时段</strong>：交易日 09:30–11:30、13:00–15:00；交易日历来自 akshare 并缓存到 <code class="inline">data_cache/trade_calendar.json</code>，自动跳过周末与节假日。非交易时段仍刷新行情展示，但不撮合、不运行策略、不触发止损止盈；未成交委托保留到下一交易时段。</li>
+    <li><strong>信号按日触发</strong>：策略在每个交易日首次处于交易时段的轮询时运行一次，盘中轮询主要负责刷新价格、撮合上一轮订单和执行止损止盈，避免动量等策略在一天内重复调仓。止损止盈每个轮询周期都会检查，同一持仓已有待卖委托时不会重复下单。</li>
     <li><strong>T+1</strong>：日期切换时执行日终结算，当日买入的股票次日才可卖出。</li>
-    <li><strong>撮合价格</strong>：订单按最新报价撮合，并叠加配置的滑点、佣金、印花税与过户费；涨停不能买入、跌停不能卖出。</li>
+    <li><strong>撮合价格</strong>：订单按最新报价撮合，并叠加配置的滑点、佣金、印花税与过户费；只有全天封死涨停/跌停才无法成交，成交价夹紧在涨跌停区间。止损/止盈卖单遇封死跌停会保留并持续重试，直到成交。</li>
     <li><strong>报价失败</strong>：日志提示“实时报价失败，已回退日线收盘价”，会话继续运行；恢复网络后下一轮自动重试。</li>
   </ul>
 
@@ -958,6 +963,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
         <tr><td>状态与进度</td><td>当前模式、状态（排队中/运行中/已暂停/已停止/已完成/失败）、当前日期；回放还会显示已完成/总交易日与进度条。</td></tr>
         <tr><td>指标卡</td><td>总资产、现金、持仓市值、总收益率、最大回撤、成交笔数。收益率按初始资金计算。</td></tr>
         <tr><td>账户信息</td><td>初始资金、当前持仓只数、当前日期与最后更新时间。</td></tr>
+        <tr><td>实时报价</td><td>实时模式下显示全部标的的最新价、涨跌幅、涨跌额、今开、最高、最低、成交量、成交额、报价时间与来源（实时/日线回退），支持按代码搜索。日线回放模式不拉取实时行情。</td></tr>
         <tr><td>持仓表</td><td>代码、数量、可卖数量（T+1）、成本价、现价、市值、浮动盈亏、盈亏率。</td></tr>
         <tr><td>成交表</td><td>最近 200 笔成交：时间、标的、方向、数量、价格、金额、费用。</td></tr>
         <tr><td>净值曲线</td><td>初始净值为 1.0，随会话推进实时刷新；鼠标悬停可查看具体数值。</td></tr>
@@ -965,6 +971,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
       </tbody>
     </table>
   </div>
+  <p class="note">页面每 1 秒读取一次会话状态，但只有在新的报价轮询完成后，「实时报价」表才会更新。配置的轮询间隔是两轮之间的等待时间，实际周期还需加上逐只拉取全部标的的耗时；报价缺失的标的会标记为「日线」并回退到缓存收盘价。</p>
 
   <h4>9.5.6 状态与控制</h4>
   <div class="table-wrap">
@@ -1029,12 +1036,14 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
 
   <ul>
     <li>默认路径：<code class="inline">reports/report_&lt;策略名&gt;.html</code>，可在配置中改 <code class="inline">report_dir</code>，或用 <code class="inline">-o</code> 指定文件。</li>
-    <li>报告包含：绩效指标卡、净值曲线、收益率曲线、回撤曲线、成交明细表。</li>
+    <li>报告包含：绩效指标卡、净值曲线、收益率曲线、回撤曲线、次日交易建议、成交明细表。</li>
     <li>单文件 HTML，图片内嵌 base64，可直接分享或归档，无需服务器。</li>
     <li>Web 端「回测报告」页右上角「打开完整 HTML 报告」可直接跳转。</li>
+    <li>「历史报告」支持单条删除与勾选批量删除；删除会同时移除磁盘文件，且不可恢复。</li>
   </ul>
 
   <div class="note">
+    <p><strong>次日交易建议</strong>来自回测最后一日收盘后仍未撮合的委托（策略信号与风控止损），即策略给出的下一交易日动作；预计按下一交易日开盘价撮合，交易日由 akshare 交易日历确定（自动跳过周末与法定节假日），仅作参考。最后一日没有新信号时显示“次日无交易建议”。回测与日线回放同样只会在交易日处理行情。</p>
     <p>报告只反映回测结果，不包含手续费明细汇总与逐日持仓；需要更细的归因，请在 Python 中读取 <code class="inline">BacktestResult.snapshots</code> 与 <code class="inline">trades</code> 自行分析。</p>
   </div>
 </section>

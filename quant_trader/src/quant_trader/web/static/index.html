@@ -18,6 +18,10 @@
     </div>
 
     <nav class="nav">
+      <button class="nav-item" data-tab="calendar" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4m8-4v4M3 10h18"/></svg>
+        <span>交易日历</span>
+      </button>
       <button class="nav-item active" data-tab="download" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         <span>数据下载</span>
@@ -189,6 +193,36 @@
         </div>
         <div class="progress"><div class="progress-bar" id="downloadProgress"></div></div>
         <pre class="console" id="downloadConsole"></pre>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-calendar">
+      <div class="card trade-calendar-card">
+        <div class="card-head">
+          <div>
+            <h2>交易日历</h2>
+            <p class="sub" id="calendarSummary">正在加载…</p>
+          </div>
+          <div class="paper-controls">
+            <button class="btn small primary" type="button" id="calendarDownloadBtn">下载 / 更新日历</button>
+            <button class="btn small ghost" type="button" id="calendarToday">本月</button>
+          </div>
+        </div>
+        <div class="calendar-top">
+          <div class="calendar-month" id="calendarMonth">—</div>
+          <div class="paper-controls">
+            <button class="btn small ghost" type="button" id="calendarPrev">上一月</button>
+            <button class="btn small ghost" type="button" id="calendarNext">下一月</button>
+          </div>
+        </div>
+        <div class="calendar-legend">
+          <span><i class="dot trading"></i>交易日</span>
+          <span><i class="dot closed"></i>非交易日</span>
+          <span><i class="dot today"></i>今天</span>
+        </div>
+        <div class="calendar-grid" id="calendarGrid"></div>
+        <p class="note" id="calendarInfo">—</p>
+        <p class="note" id="calendarStatus" hidden></p>
       </div>
     </section>
 
@@ -426,6 +460,13 @@
 
         <div class="card">
           <div class="card-head">
+            <div><h2>次日交易建议</h2><p class="sub" id="nextTradeSummary">—</p></div>
+          </div>
+          <div class="table-wrap" id="nextTradesWrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <div><h2>成交明细</h2><p class="sub" id="tradeSummary">—</p></div>
             <input class="search" type="search" id="tradeSearch" placeholder="搜索代码 / 方向">
           </div>
@@ -439,7 +480,10 @@
             <h2>历史报告</h2>
             <p class="sub">reports/ 目录下已生成的 HTML 报告</p>
           </div>
-          <button class="btn small ghost" type="button" id="refreshReports">刷新</button>
+          <div class="paper-controls">
+            <button class="btn small ghost" type="button" id="reportBatchDeleteBtn" disabled>批量删除</button>
+            <button class="btn small ghost" type="button" id="refreshReports">刷新</button>
+          </div>
         </div>
         <div class="table-wrap" id="reportsTableWrap"></div>
       </div>
@@ -482,6 +526,13 @@
               <label class="field">
                 <span>实时轮询间隔（秒）</span>
                 <input type="number" id="paperPoll" min="1" step="1" value="30">
+              </label>
+              <label class="field">
+                <span>实时报价源 <em>QMT 需已启动客户端</em></span>
+                <select id="paperQuoteSource">
+                  <option value="snowball">雪球</option>
+                  <option value="qmt">QMT 推送</option>
+                </select>
               </label>
               <label class="field">
                 <span>指标预热天数</span>
@@ -614,6 +665,16 @@
         <div class="progress"><div class="progress-bar" id="paperProgress"></div></div>
         <div class="metric-grid paper-metric-grid" id="paperMetricGrid"></div>
         <p class="sub" id="paperAccountMeta">—</p>
+        <div class="card" id="paperQuotesCard">
+          <div class="card-head">
+            <div>
+              <h2>实时报价</h2>
+              <p class="sub" id="paperQuoteSummary">实时模式启动后显示标的股票最新报价</p>
+            </div>
+            <input class="quote-filter" id="paperQuoteFilter" type="search" placeholder="搜索代码">
+          </div>
+          <div class="table-wrap tall" id="paperQuotesWrap"></div>
+        </div>
         <div class="card chart-card">
           <div class="card-head">
             <div><h2>净值曲线</h2><p class="sub">初始净值 = 1.0，实时刷新</p></div>

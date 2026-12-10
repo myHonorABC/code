@@ -122,7 +122,13 @@ class PaperTradingCore:
                         f"成交失败：{side_text} {order.symbol} | 可卖数量不足（T+1）"
                     )
                     continue
-            trade = self.broker.match(order, bar, dt, cash=self.account.cash)
+            trade = self.broker.match(
+                order,
+                bar,
+                dt,
+                cash=self.account.cash,
+                execution_price=bar.close,
+            )
             if trade is not None:
                 self.account.apply_trade(trade)
                 self._log_msg(
@@ -139,18 +145,31 @@ class PaperTradingCore:
             self.strategy.on_order(order)
 
     # ---------- 止损止盈 ----------
+    def _has_pending_sell(self, symbol: str) -> bool:
+        """同一持仓是否已有待卖委托，避免重复触发止损/止盈。"""
+
+        return any(
+            order.symbol == symbol and order.side == OrderSide.SELL
+            for order in self.pending
+        )
+
     def check_stops(self, dt: datetime, bars: dict[str, Bar]) -> None:
         for symbol, position in list(self.account.positions.items()):
             if position.quantity <= 0 or symbol not in bars:
                 continue
             reason = self.risk.check_stop(position.pnl_pct)
-            if reason and position.available > 0:
+            if (
+                reason
+                and position.available > 0
+                and not self._has_pending_sell(symbol)
+            ):
                 order = Order(
                     order_id=f"stop-{symbol}-{dt.timestamp()}",
                     symbol=symbol,
                     side=OrderSide.SELL,
                     quantity=position.available,
                     created_at=dt,
+                    retry_until_filled=True,
                 )
                 order.reason = reason
                 self.pending.append(order)

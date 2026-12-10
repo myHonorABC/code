@@ -10,6 +10,10 @@ const TABS = {
     title: '数据下载',
     desc: '从雪球 / Tushare / AkShare / CSV 下载行情并缓存到本地。',
   },
+  calendar: {
+    title: '交易日历',
+    desc: '查看 A 股交易日与节假日，下载或更新本地交易日历缓存。',
+  },
   config: {
     title: '回测配置',
     desc: '配置标的、策略、交易成本与风控参数，保存为 YAML 或直接运行回测。',
@@ -51,7 +55,9 @@ const state = {
   trades: [],
   universeFiles: [],
   activeTab: 'download',
-  paper: { session: null, timer: null, selected: new Set(), history: [] },
+  paper: { session: null, timer: null, selected: new Set(), history: [], quoteSignature: '' },
+  report: { selected: new Set(), items: [] },
+  calendar: { month: '' },
 };
 
 /* ------------------------------------------------------------------ 基础工具 */
@@ -208,6 +214,7 @@ async function init() {
     );
     if (activePaper) loadPaperSession(activePaper.id, true);
     setPaperModeState();
+    await loadTradeCalendar();
   } catch (error) {
     setServerState(false);
     toast(`初始化失败：${error.message}`, 'error');
@@ -235,6 +242,13 @@ function bindEvents() {
 
   $('refreshData').addEventListener('click', refreshData);
   $('refreshReports').addEventListener('click', refreshReports);
+  $('calendarPrev').addEventListener('click', () => shiftCalendarMonth(-1));
+  $('calendarNext').addEventListener('click', () => shiftCalendarMonth(1));
+  $('calendarToday').addEventListener('click', () => loadTradeCalendar());
+  $('calendarDownloadBtn').addEventListener('click', refreshTradeCalendar);
+  $('reportBatchDeleteBtn').addEventListener('click', batchDeleteReports);
+  $('reportsTableWrap').addEventListener('click', handleReportHistoryClick);
+  $('reportsTableWrap').addEventListener('change', handleReportHistoryCheck);
   $('loadConfigBtn').addEventListener('click', loadSelectedConfig);
   $('saveConfigBtn').addEventListener('click', saveConfig);
   $('saveConfigBtn2').addEventListener('click', saveConfig);
@@ -256,6 +270,10 @@ function bindEvents() {
   $('paperPauseBtn').addEventListener('click', () => paperControl('pause'));
   $('paperResumeBtn').addEventListener('click', () => paperControl('resume'));
   $('paperStopBtn').addEventListener('click', () => paperControl('stop'));
+  $('paperQuoteFilter').addEventListener('input', () => {
+    state.paper.quoteSignature = '';
+    if (state.paper.session) renderPaperQuotes(state.paper.session);
+  });
   $('refreshPaperHistory').addEventListener('click', refreshPaperHistory);
   $('paperBatchStopBtn').addEventListener('click', () => paperBatch('stop'));
   $('paperBatchDeleteBtn').addEventListener('click', () => paperBatch('delete'));
@@ -660,16 +678,141 @@ function renderFundamentalFiles(items) {
   </table>`;
 }
 
+async function fetchReports() {
+  const items = await api(
+    `/api/reports?report_dir=${encodeURIComponent(currentReportDir())}`
+  );
+  renderReportsTable(items);
+  return items;
+}
+
 async function refreshReports() {
   try {
-    const items = await api(
-      `/api/reports?report_dir=${encodeURIComponent(currentReportDir())}`
-    );
-    renderReportsTable(items);
+    await fetchReports();
     toast('报告列表已刷新', 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
+}
+
+/* ------------------------------------------------------------------ 交易日历 */
+function currentMonthString() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function shiftCalendarMonth(delta) {
+  const base = state.calendar.month || currentMonthString();
+  const [year, month] = base.split('-').map(Number);
+  const shifted = new Date(year, month - 1 + delta, 1);
+  loadTradeCalendar(
+    `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, '0')}`
+  );
+}
+
+async function loadTradeCalendar(month = '') {
+  const query = month ? `?month=${encodeURIComponent(month)}` : '';
+  try {
+    const data = await api(`/api/trade-calendar${query}`);
+    state.calendar.month = data.month || '';
+    renderTradeCalendar(data);
+  } catch (error) {
+    const grid = $('calendarGrid');
+    if (grid) {
+      grid.innerHTML = `<div class="empty-mini">交易日历加载失败：${escapeHtml(error.message)}</div>`;
+    }
+  }
+}
+
+function setCalendarBusy(busy) {
+  ['calendarPrev', 'calendarNext', 'calendarToday', 'calendarDownloadBtn'].forEach((id) => {
+    const element = $(id);
+    if (element) element.disabled = busy;
+  });
+  const button = $('calendarDownloadBtn');
+  if (button) button.textContent = busy ? '下载中…' : '下载 / 更新日历';
+}
+
+async function refreshTradeCalendar() {
+  const status = $('calendarStatus');
+  setCalendarBusy(true);
+  if (status) {
+    status.hidden = false;
+    status.className = '';
+    status.textContent = '正在从 akshare 下载交易日历…';
+  }
+  try {
+    const data = await api('/api/trade-calendar/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ month: state.calendar.month || currentMonthString() }),
+    });
+    state.calendar.month = data.month || state.calendar.month;
+    renderTradeCalendar(data);
+    const elapsed =
+      data.refresh && data.refresh.elapsed_ms != null
+        ? `，用时 ${data.refresh.elapsed_ms} ms`
+        : '';
+    if (status) {
+      status.className = 'success';
+      status.textContent = `下载成功：${data.count} 个交易日，覆盖 ${data.start_date} ~ ${data.end_date}，已写入 data_cache/trade_calendar.json${elapsed}`;
+    }
+    toast('交易日历已更新', 'success');
+  } catch (error) {
+    if (status) {
+      status.className = 'error';
+      status.textContent = `下载失败：${error.message}`;
+    }
+    toast(error.message, 'error');
+  } finally {
+    setCalendarBusy(false);
+  }
+}
+
+function renderTradeCalendar(data) {
+  const summary = $('calendarSummary');
+  const monthLabel = $('calendarMonth');
+  const grid = $('calendarGrid');
+  const info = $('calendarInfo');
+  if (!summary || !monthLabel || !grid) return;
+
+  const parts = [
+    `今天 ${data.today}`,
+    data.is_trading_day ? '交易日' : '非交易日',
+    data.is_trading_time ? '当前交易时段' : '当前非交易时段',
+  ];
+  if (data.next_trading_day) parts.push(`下一交易日 ${data.next_trading_day}`);
+  summary.textContent = parts.join(' · ');
+  if (info) {
+    info.textContent =
+      data.start_date && data.end_date
+        ? `日历覆盖 ${data.start_date} ~ ${data.end_date} · ${data.count} 个交易日 · 缓存更新于 ${data.updated_at || '—'}`
+        : data.status || '未加载交易日历，按周一至周五判断';
+  }
+
+  const [year, month] = String(data.month || '').split('-');
+  monthLabel.textContent = year && month ? `${year} 年 ${Number(month)} 月` : '交易日历';
+
+  const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+  const cells = weekdays.map((label) => `<div class="calendar-weekday">${label}</div>`);
+  const days = data.days || [];
+  if (days.length) {
+    const first = new Date(`${days[0].date}T00:00:00`);
+    const leading = (first.getDay() + 6) % 7;
+    for (let i = 0; i < leading; i += 1) {
+      cells.push('<div class="calendar-cell empty"></div>');
+    }
+    days.forEach((item) => {
+      const classes = ['calendar-cell'];
+      if (item.trading) classes.push('trading');
+      if (item.today) classes.push('today');
+      cells.push(
+        `<div class="${classes.join(' ')}" title="${escapeHtml(item.date)}">${Number(
+          item.date.slice(8)
+        )}</div>`
+      );
+    });
+  }
+  grid.innerHTML = cells.join('');
 }
 
 /* ------------------------------------------------------------------ 任务执行 */
@@ -833,24 +976,122 @@ function renderDataTable(items) {
 function renderReportsTable(items) {
   const wrap = $('reportsTableWrap');
   const rows = items || [];
+  state.report.items = rows;
+  const validNames = new Set(rows.map((item) => item.name));
+  state.report.selected = new Set(
+    Array.from(state.report.selected).filter((name) => validNames.has(name))
+  );
   if (!rows.length) {
     wrap.innerHTML = '<div class="empty-mini">暂无历史报告，运行一次回测后会自动生成。</div>';
+    updateReportBatchButtons();
     return;
   }
+  const allSelected = rows.every((item) => state.report.selected.has(item.name));
   const body = rows
-    .map(
-      (item) => `<tr>
-        <td><a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">${escapeHtml(item.name)}</a></td>
+    .map((item) => {
+      const name = escapeHtml(item.name);
+      const checked = state.report.selected.has(item.name) ? 'checked' : '';
+      return `<tr>
+        <td class="check"><input type="checkbox" data-check-report="${name}" ${checked} aria-label="选择报告 ${name}"></td>
+        <td><a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">${name}</a></td>
         <td class="num">${fmtNumber(item.size_kb, 1)} KB</td>
         <td>${escapeHtml(item.created_at || '—')}</td>
-        <td><a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">打开报告</a></td>
-      </tr>`
-    )
+        <td>
+          <a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">打开报告</a>
+          <button class="btn small ghost" type="button" data-report-name="${name}">删除</button>
+        </td>
+      </tr>`;
+    })
     .join('');
   wrap.innerHTML = `<table>
-    <thead><tr><th>文件名</th><th>大小</th><th>生成时间</th><th>操作</th></tr></thead>
+    <thead><tr><th class="check"><input type="checkbox" id="reportSelectAll" ${allSelected ? 'checked' : ''} aria-label="全选报告"></th><th>文件名</th><th>大小</th><th>生成时间</th><th>操作</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
+  updateReportBatchButtons();
+}
+
+function updateReportBatchButtons() {
+  const deleteButton = $('reportBatchDeleteBtn');
+  if (!deleteButton) return;
+  deleteButton.disabled = state.report.selected.size === 0;
+}
+
+function handleReportHistoryCheck(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  if (target.id === 'reportSelectAll') {
+    state.report.selected = target.checked
+      ? new Set(state.report.items.map((item) => item.name))
+      : new Set();
+    $$('[data-check-report]', $('reportsTableWrap')).forEach((input) => {
+      input.checked = target.checked;
+    });
+    updateReportBatchButtons();
+    return;
+  }
+  const name = target.dataset.checkReport;
+  if (!name) return;
+  if (target.checked) {
+    state.report.selected.add(name);
+  } else {
+    state.report.selected.delete(name);
+  }
+  const allSelected =
+    state.report.items.length > 0 &&
+    state.report.items.every((item) => state.report.selected.has(item.name));
+  const selectAll = $('reportSelectAll');
+  if (selectAll) selectAll.checked = allSelected;
+  updateReportBatchButtons();
+}
+
+function handleReportHistoryClick(event) {
+  const button = event.target.closest('[data-report-name]');
+  if (!button) return;
+  deleteReport(button.dataset.reportName);
+}
+
+async function deleteReport(name) {
+  if (!window.confirm(`确定删除报告 ${name}？删除后无法恢复。`)) return;
+  try {
+    await api(`/api/reports/${encodeURIComponent(name)}/delete`, {
+      method: 'POST',
+      body: '{}',
+    });
+    state.report.selected.delete(name);
+    await fetchReports();
+    toast('报告已删除', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function batchDeleteReports() {
+  const names = Array.from(state.report.selected);
+  if (!names.length) {
+    toast('请先勾选要删除的报告', 'warn');
+    return;
+  }
+  if (!window.confirm(`确定删除选中的 ${names.length} 个报告？删除后无法恢复。`)) return;
+  try {
+    const result = await api('/api/reports/batch', {
+      method: 'POST',
+      body: JSON.stringify({ names }),
+    });
+    const succeeded = result.succeeded || [];
+    const errors = result.errors || [];
+    state.report.selected.clear();
+    await fetchReports();
+    if (succeeded.length) {
+      toast(
+        `已删除 ${succeeded.length} 个报告${errors.length ? `，${errors.length} 个失败` : ''}`,
+        errors.length ? 'warn' : 'success'
+      );
+    } else {
+      toast(errors.length ? errors[0].error : '没有可删除的报告', 'warn');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
 }
 
 /* ------------------------------------------------------------------ 报告渲染 */
@@ -889,6 +1130,7 @@ function renderReport(result) {
     link.classList.add('hidden');
   }
   renderMetrics(result.metrics || {});
+  renderNextTrades(result.next_trade || {});
   renderTrades(result.trades || []);
   window.requestAnimationFrame(() => drawReportCharts(result));
 }
@@ -904,6 +1146,47 @@ function renderMetrics(metrics) {
       <div class="value ${cls}">${def.format(value)}</div>
     </div>`;
   }).join('');
+}
+
+function renderNextTrades(plan) {
+  const wrap = $('nextTradesWrap');
+  const summary = $('nextTradeSummary');
+  const trades = plan.trades || [];
+  if (!trades.length) {
+    summary.textContent = plan.signal_date
+      ? `信号日 ${plan.signal_date} · 次日无交易建议`
+      : '—';
+    wrap.innerHTML =
+      '<div class="empty-mini">策略在回测最后一日没有产生待执行委托，次日无交易建议。</div>';
+    return;
+  }
+  const parts = [];
+  if (plan.trade_date) parts.push(`预计交易日 ${plan.trade_date}`);
+  if (plan.signal_date) parts.push(`信号日 ${plan.signal_date}`);
+  parts.push(`共 ${trades.length} 笔`);
+  if (plan.execution) parts.push(plan.execution);
+  summary.textContent = parts.join(' · ');
+  const body = trades
+    .map((trade) => {
+      const isBuy = trade.side === 'buy';
+      const typeText = trade.order_type === 'limit' ? '限价' : '市价';
+      const reference = trade.reference_price == null ? '—' : fmtNumber(trade.reference_price, 3);
+      const amount = trade.amount == null ? '—' : fmtNumber(trade.amount, 2);
+      return `<tr>
+        <td>${escapeHtml(trade.symbol)}</td>
+        <td><span class="side ${isBuy ? 'buy' : 'sell'}">${isBuy ? '买入' : '卖出'}</span></td>
+        <td>${typeText}</td>
+        <td class="num">${fmtNumber(trade.quantity, 0)}</td>
+        <td class="num">${reference}</td>
+        <td class="num">${amount}</td>
+        <td>${escapeHtml(trade.reason || '策略信号')}</td>
+      </tr>`;
+    })
+    .join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>标的</th><th>方向</th><th>类型</th><th>数量</th><th>参考价</th><th>预计金额</th><th>原因</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
 }
 
 function renderTrades(trades) {
@@ -998,6 +1281,8 @@ function setPaperModeState() {
   if (speed) speed.disabled = live;
   const poll = $('paperPoll');
   if (poll) poll.disabled = !live;
+  const quoteSource = $('paperQuoteSource');
+  if (quoteSource) quoteSource.disabled = !live;
   if (live) {
     const today = todayString();
     setValue('paperStart', today);
@@ -1119,6 +1404,7 @@ function collectPaperConfig() {
     },
     paper: {
       mode,
+      quote_source: valueOf('paperQuoteSource') || 'snowball',
       speed: Number(valueOf('paperSpeed') || 0),
       poll_seconds: Number(valueOf('paperPoll') || 30),
       warmup_days: Number(valueOf('paperWarmup') || 400),
@@ -1456,6 +1742,12 @@ function renderPaperSession(session) {
   renderPaperMetrics(session);
   renderPaperPositions(session);
   renderPaperTrades(session);
+  const filter = ($('paperQuoteFilter')?.value || '').trim();
+  const quoteSignature = `${session.id}|${session.quotes_updated_at || ''}|${filter}`;
+  if (quoteSignature !== state.paper.quoteSignature) {
+    renderPaperQuotes(session);
+    state.paper.quoteSignature = quoteSignature;
+  }
 
   const logs = session.logs || [];
   const consoleEl = $('paperConsole');
@@ -1523,6 +1815,72 @@ function renderPaperPositions(session) {
     .join('');
   wrap.innerHTML = `<table>
     <thead><tr><th>代码</th><th>数量</th><th>可卖</th><th>成本价</th><th>现价</th><th>市值</th><th>浮动盈亏</th><th>盈亏率</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+function renderPaperQuotes(session) {
+  const wrap = $('paperQuotesWrap');
+  const summary = $('paperQuoteSummary');
+  if (!wrap || !summary) return;
+  const quotes = session.quotes || [];
+  if (session.mode !== 'live') {
+    summary.textContent = '仅实时行情模式拉取实时报价';
+    wrap.innerHTML = '<div class="empty-mini">日线回放模式不拉取实时行情。</div>';
+    return;
+  }
+  if (!quotes.length) {
+    const active = ['running', 'pending'].includes(session.status);
+    summary.textContent = active ? '等待首轮实时报价…' : '会话未运行，暂无实时报价';
+    wrap.innerHTML = active
+      ? '<div class="empty-mini">正在拉取标的报价，请稍候。</div>'
+      : '<div class="empty-mini">继续或启动会话后将拉取实时报价。</div>';
+    return;
+  }
+
+  const filter = ($('paperQuoteFilter')?.value || '').trim().toLowerCase();
+  const rows = filter
+    ? quotes.filter((item) => String(item.symbol || '').toLowerCase().includes(filter))
+    : quotes;
+  const liveCount = quotes.filter((item) => item.source === 'live').length;
+  const fallbackCount = quotes.length - liveCount;
+  summary.textContent = `共 ${quotes.length} 个标的 · 实时 ${liveCount} · 日线回退 ${fallbackCount} · 更新 ${
+    session.quotes_updated_at || '—'
+  }`;
+
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="empty-mini">没有匹配的代码。</div>';
+    return;
+  }
+
+  const body = rows
+    .map((item) => {
+      const pct = Number(item.change_pct);
+      const hasPct = item.change_pct !== null && item.change_pct !== undefined && Number.isFinite(pct);
+      const changeCls = hasPct ? (pct > 0 ? 'quote-up' : pct < 0 ? 'quote-down' : '') : '';
+      const isLive = item.source === 'live';
+      return `<tr>
+        <td><strong>${escapeHtml(item.symbol)}</strong></td>
+        <td class="num">${fmtNumber(item.price, 3)}</td>
+        <td class="num ${changeCls}">${hasPct ? fmtPct(pct) : '—'}</td>
+        <td class="num ${changeCls}">${
+          item.change !== null && item.change !== undefined ? fmtNumber(item.change, 3) : '—'
+        }</td>
+        <td class="num">${fmtNumber(item.open, 3)}</td>
+        <td class="num">${fmtNumber(item.high, 3)}</td>
+        <td class="num">${fmtNumber(item.low, 3)}</td>
+        <td class="num">${fmtNumber(item.volume, 0)}</td>
+        <td class="num">${fmtNumber(item.amount, 0)}</td>
+        <td>${escapeHtml(item.time || '—')}</td>
+        <td><span class="task-badge ${isLive ? 'running' : 'paused'}">${
+          isLive ? '实时' : '日线'
+        }</span></td>
+      </tr>`;
+    })
+    .join('');
+
+  wrap.innerHTML = `<table>
+    <thead><tr><th>代码</th><th>最新价</th><th>涨跌幅</th><th>涨跌额</th><th>今开</th><th>最高</th><th>最低</th><th>成交量</th><th>成交额</th><th>时间</th><th>来源</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
 }

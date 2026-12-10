@@ -15,6 +15,15 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
+@pytest.fixture(autouse=True)
+def _offline_trade_calendar(monkeypatch) -> None:
+    """测试环境不联网获取交易日历，未注入 fetcher 时回退工作日判断。"""
+
+    monkeypatch.setattr(
+        "quant_trader.data.trade_calendar._fetch_akshare", lambda: None
+    )
+
+
 @pytest.fixture
 def sample_bars() -> pd.DataFrame:
     """生成 60 个交易日的示例行情。"""

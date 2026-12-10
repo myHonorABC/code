@@ -160,6 +160,10 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 report_dir = (query.get("report_dir") or [None])[0]
                 self._send_json(self.server.service.list_reports(report_dir))
                 return
+            if path == "/api/trade-calendar":
+                month = (query.get("month") or [None])[0]
+                self._send_json(self.server.service.trade_calendar_view(month))
+                return
             if path == "/api/paper/sessions":
                 self._send_json(self.server.service.list_paper_sessions())
                 return
@@ -236,6 +240,22 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(result)
                 return
+            if path == "/api/reports/batch":
+                payload = self._read_json()
+                result = service.batch_delete_reports(list(payload.get("names") or []))
+                self._send_json(result)
+                return
+            if path == "/api/trade-calendar/refresh":
+                payload = self._read_json()
+                month = payload.get("month")
+                self._send_json(service.refresh_trade_calendar(month))
+                return
+            if path.startswith("/api/reports/"):
+                parts = path[len("/api/reports/") :].split("/")
+                if len(parts) == 2 and parts[1] == "delete":
+                    self._discard_body()
+                    self._send_json(service.delete_report(parts[0]))
+                    return
             if path.startswith("/api/paper/"):
                 parts = path[len("/api/paper/") :].split("/")
                 if len(parts) == 2 and parts[1] == "delete":

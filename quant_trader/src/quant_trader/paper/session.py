@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import threading
 import time
 import uuid
@@ -72,6 +73,8 @@ class PaperSession:
         self.positions: list[dict[str, Any]] = []
         self.trades: list[dict[str, Any]] = []
         self.equity: list[dict[str, Any]] = []
+        self.quotes: list[dict[str, Any]] = []
+        self.quotes_updated_at: str | None = None
         self.logs: list[str] = []
         self.error: str | None = None
         self.restored = False
@@ -122,6 +125,8 @@ class PaperSession:
                 "positions": [dict(item) for item in self.positions],
                 "trades": [dict(item) for item in self.trades],
                 "equity": [dict(item) for item in self.equity],
+                "quotes": [dict(item) for item in self.quotes],
+                "quotes_updated_at": self.quotes_updated_at,
                 "logs": list(self.logs),
                 "error": self.error,
                 "restored": self.restored,
@@ -280,6 +285,50 @@ class PaperSession:
                 }
             self.updated_at = _now_text()
 
+    def update_quotes(
+        self,
+        dt: datetime,
+        bars: dict[str, Any],
+        live_symbols: set[str] | None = None,
+    ) -> None:
+        """更新实时报价快照，供页面展示标的股票最新价格。"""
+
+        live = live_symbols or set()
+        quotes: list[dict[str, Any]] = []
+        for symbol in sorted(bars):
+            bar = bars[symbol]
+            close = float(bar.close)
+            prev_close = getattr(bar, "prev_close", None)
+            if prev_close is not None:
+                prev_close = float(prev_close)
+                if not math.isfinite(prev_close) or prev_close <= 0:
+                    prev_close = None
+            change = close - prev_close if prev_close is not None else None
+            change_pct = change / prev_close if change is not None else None
+            quote_time = getattr(bar, "datetime", None) or dt
+            quotes.append(
+                {
+                    "symbol": symbol,
+                    "price": round(close, 3),
+                    "prev_close": round(prev_close, 3) if prev_close is not None else None,
+                    "change": round(change, 3) if change is not None else None,
+                    "change_pct": round(change_pct, 6) if change_pct is not None else None,
+                    "open": round(float(bar.open), 3),
+                    "high": round(float(bar.high), 3),
+                    "low": round(float(bar.low), 3),
+                    "volume": round(float(bar.volume), 2),
+                    "amount": round(float(bar.amount), 2),
+                    "time": quote_time.strftime("%H:%M:%S")
+                    if hasattr(quote_time, "strftime")
+                    else str(quote_time),
+                    "source": "live" if symbol in live else "fallback",
+                }
+            )
+        with self._lock:
+            self.quotes = quotes
+            self.quotes_updated_at = dt.strftime("%Y-%m-%d %H:%M:%S")
+            self.updated_at = _now_text()
+
     @staticmethod
     def _trade_dict(trade: Any) -> dict[str, Any]:
         return {
@@ -361,6 +410,8 @@ class PaperSession:
             session.positions = list(data.get("positions") or [])
             session.trades = list(data.get("trades") or [])
             session.equity = list(data.get("equity") or [])
+            session.quotes = list(data.get("quotes") or [])
+            session.quotes_updated_at = data.get("quotes_updated_at")
             session.logs = list(data.get("logs") or [])
             session.error = data.get("error")
             session.restored = bool(data.get("restored"))
@@ -538,6 +589,9 @@ class PaperSessionManager:
         mode = str(options.get("mode") or "replay").lower()
         if mode not in {"replay", "live"}:
             raise ValueError("模拟交易模式仅支持 replay 或 live")
+        quote_source = str(options.get("quote_source") or "snowball").lower()
+        if quote_source not in {"snowball", "qmt"}:
+            raise ValueError("实时报价源仅支持 snowball 或 qmt")
         try:
             speed = float(options.get("speed", 2.0))
             poll_seconds = float(options.get("poll_seconds", 30))
@@ -552,6 +606,7 @@ class PaperSessionManager:
             raise ValueError("预热天数需在 60 ~ 1500 之间")
         return {
             "mode": mode,
+            "quote_source": quote_source,
             "speed": speed,
             "poll_seconds": poll_seconds,
             "warmup_days": warmup_days,

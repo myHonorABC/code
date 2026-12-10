@@ -16,10 +16,11 @@ from pathlib import Path
 import typer
 
 from quant_trader.analysis.metrics import compute_metrics
-from quant_trader.analysis.report import generate_report
+from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import load_config
 from quant_trader.data.cache import DataCache
 from quant_trader.data.sources import get_data_source
+from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
 from quant_trader.strategy.base import _REGISTRY
 
@@ -53,7 +54,8 @@ def backtest(
 
     cfg = load_config(config)
     typer.echo(f"开始回测: {cfg.strategy} | {cfg.start_date} ~ {cfg.end_date}")
-    engine = BacktestEngine(cfg)
+    calendar = TradeCalendar(cfg.data.cache_dir)
+    engine = BacktestEngine(cfg, calendar=calendar)
     result = engine.run()
 
     equity = result.equity_curve
@@ -81,6 +83,7 @@ def backtest(
         out,
         title=f"回测报告 - {cfg.strategy}",
         benchmarks=result.benchmarks,
+        next_plan=build_next_trade_plan(result, calendar=calendar),
     )
     typer.echo(f"报告已生成: {path}")
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import threading
 import urllib.request
+from datetime import date
 from pathlib import Path
+
+import pytest
 
 from quant_trader.web.server import create_server
 from quant_trader.web.service import WebService
@@ -99,11 +102,119 @@ def test_download_and_backtest_with_csv(
     assert result["drawdown"]
     report_path = report_dir / result["report"]["name"]
     assert report_path.exists()
+    assert "次日交易建议" in report_path.read_text(encoding="utf-8")
+    assert result["next_trade"]["signal_date"]
+    assert result["next_trade"]["trade_date"] > result["next_trade"]["signal_date"]
+    assert isinstance(result["next_trade"]["trades"], list)
     assert result["report"]["url"].startswith("/reports/")
     assert service.resolve_report(result["report"]["name"]) == report_path.resolve()
     reports = service.list_reports(str(report_dir))
     assert reports and reports[0]["name"] == result["report"]["name"]
     assert service.bootstrap()["last_result"] is not None
+
+
+def test_delete_and_batch_reports(tmp_path: Path) -> None:
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    first = report_dir / "report_a.html"
+    second = report_dir / "report_b.html"
+    first.write_text("<html>a</html>", encoding="utf-8")
+    second.write_text("<html>b</html>", encoding="utf-8")
+
+    service = WebService(root=tmp_path)
+    assert {item["name"] for item in service.list_reports()} == {
+        "report_a.html",
+        "report_b.html",
+    }
+
+    assert service.delete_report("report_a.html") == {
+        "name": "report_a.html",
+        "deleted": True,
+    }
+    assert not first.exists()
+    with pytest.raises(FileNotFoundError):
+        service.delete_report("../report_a.html")
+
+    result = service.batch_delete_reports(["report_b.html", "missing.html"])
+    assert result["succeeded"] == ["report_b.html"]
+    assert result["errors"] and result["errors"][0]["name"] == "missing.html"
+    assert not second.exists()
+    assert service.list_reports() == []
+
+
+def test_http_report_delete_routes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    for name in ("report_x.html", "report_y.html"):
+        (report_dir / name).write_text("<html></html>", encoding="utf-8")
+
+    server = create_server("127.0.0.1", 0, WebService())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    base = f"http://{host}:{port}"
+    try:
+        request = urllib.request.Request(
+            f"{base}/api/reports/report_x.html/delete",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            deleted = json.loads(response.read().decode("utf-8"))
+        assert deleted["deleted"] is True
+        assert not (report_dir / "report_x.html").exists()
+
+        body = json.dumps({"names": ["report_y.html"]}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{base}/api/reports/batch",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        assert result["succeeded"] == ["report_y.html"]
+        assert not (report_dir / "report_y.html").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_trade_calendar_view(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    view = service.trade_calendar_view("2026-12")
+    assert view["month"] == "2026-12"
+    assert view["days"][0]["date"] == "2026-12-01"
+    assert len(view["days"]) == 31
+    assert view["status"]
+    assert isinstance(view["is_trading_day"], bool)
+    with pytest.raises(ValueError):
+        service.trade_calendar_view("2026-13")
+
+
+def test_refresh_trade_calendar_failure(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    with pytest.raises(RuntimeError):
+        service.refresh_trade_calendar("2026-12")
+
+
+def test_refresh_trade_calendar_success(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "quant_trader.data.trade_calendar._fetch_akshare",
+        lambda: {date(2026, 12, 10), date(2026, 12, 11)},
+    )
+    service = WebService(root=tmp_path)
+    view = service.refresh_trade_calendar("2026-12")
+    assert view["count"] == 2
+    assert view["start_date"] == "2026-12-10"
+    assert view["end_date"] == "2026-12-11"
+    assert view["updated_at"]
+    assert view["refresh"]["count"] == 2
+    assert view["refresh"]["elapsed_ms"] >= 0
+    assert (tmp_path / "data_cache" / "trade_calendar.json").exists()
 
 
 def test_http_bootstrap_and_save_config(tmp_path: Path, monkeypatch) -> None:
@@ -129,6 +240,13 @@ def test_http_bootstrap_and_save_config(tmp_path: Path, monkeypatch) -> None:
             assert "function init" in response.read().decode("utf-8")
         with urllib.request.urlopen(f"{base}/static/style.css", timeout=5) as response:
             assert response.status == 200
+
+        with urllib.request.urlopen(
+            f"{base}/api/trade-calendar?month=2026-12", timeout=5
+        ) as response:
+            calendar_view = json.loads(response.read().decode("utf-8"))
+        assert calendar_view["month"] == "2026-12"
+        assert len(calendar_view["days"]) == 31
 
         body = json.dumps(
             {"name": "smoke", "config": bootstrap["default_config"]},

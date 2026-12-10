@@ -22,6 +22,7 @@ from quant_trader.config import BacktestConfig
 from quant_trader.data.feed import DataFeed
 from quant_trader.data.models import AccountSnapshot, Bar, Order, OrderSide, OrderStatus, Trade
 from quant_trader.data.sources import get_data_source
+from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.account import Account
 from quant_trader.engine.broker import Broker
 from quant_trader.risk.manager import RiskManager
@@ -42,6 +43,10 @@ class BacktestResult:
     benchmark: pd.Series | None = None
     # 图表对比基准：symbol -> 归一化净值曲线
     benchmarks: dict[str, pd.Series] = field(default_factory=dict)
+    # 最后一日收盘后仍未撮合的委托，即下一交易日待执行交易
+    pending_orders: list[Order] = field(default_factory=list)
+    # 最后一日各标的行情，供次日交易计划展示参考价
+    last_bars: dict[str, Bar] = field(default_factory=dict)
 
     @property
     def equity_curve(self) -> pd.Series:
@@ -66,12 +71,14 @@ class BacktestEngine:
         log: Callable[[str], None] | None = None,
         warm_start: date | None = None,
         log_label: str = "回测",
+        calendar: TradeCalendar | None = None,
     ) -> None:
         self.config = config
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
         self.account = Account(config.initial_capital)
         self.broker = Broker(config.cost)
         self.risk = RiskManager(config.risk)
+        self.calendar = calendar
         self.orders: list[Order] = []
         self._pending: list[Order] = []
         self._feed: DataFeed | None = None
@@ -189,18 +196,27 @@ class BacktestEngine:
             self.strategy.on_order(order)
 
     # ---------- 风控止损止盈 ----------
+    def _has_pending_sell(self, symbol: str) -> bool:
+        """同一持仓是否已有待卖委托，避免重复触发止损/止盈。"""
+
+        return any(
+            order.symbol == symbol and order.side == OrderSide.SELL
+            for order in self._pending
+        )
+
     def _check_stops(self, dt: datetime, bars: dict[str, Bar]) -> None:
         for symbol, pos in list(self.account.positions.items()):
             if pos.quantity <= 0 or symbol not in bars:
                 continue
             reason = self.risk.check_stop(pos.pnl_pct)
-            if reason and pos.available > 0:
+            if reason and pos.available > 0 and not self._has_pending_sell(symbol):
                 order = Order(
                     order_id=f"stop-{symbol}-{dt.timestamp()}",
                     symbol=symbol,
                     side=OrderSide.SELL,
                     quantity=pos.available,
                     created_at=dt,
+                    retry_until_filled=True,
                 )
                 order.reason = reason
                 self._pending.append(order)
@@ -252,6 +268,9 @@ class BacktestEngine:
                 self._log_msg(
                     f"预热区间：{data_start} ~ {self.config.start_date}（仅加载行情，不交易）"
                 )
+            if self.calendar is not None:
+                self.calendar.is_trading_day(self.config.start_date)
+                self._log_msg(f"交易日历：{self.calendar.status_text()}")
         self._feed = DataFeed(
             source=source,
             symbols=self.config.universe,
@@ -288,6 +307,9 @@ class BacktestEngine:
         for dt, bars in self._feed.iter_bars():
             # 预热区间只提供历史数据，不交易
             if dt.date() < self.config.start_date:
+                continue
+            # 非交易日不交易（防御数据源混入异常日期）
+            if self.calendar is not None and not self.calendar.is_trading_day(dt.date()):
                 continue
             # 恢复回放时，越过保存日期后才重新输出日志
             self._quiet = (
@@ -371,6 +393,8 @@ class BacktestEngine:
             orders=self.orders,
             benchmark=self._load_benchmark(source),
             benchmarks=benchmarks,
+            pending_orders=list(self._pending),
+            last_bars=dict(self._ctx.current_bars) if self._ctx else {},
         )
 
     def _load_benchmark(self, source) -> pd.Series | None:

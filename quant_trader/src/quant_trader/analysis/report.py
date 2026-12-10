@@ -10,6 +10,7 @@ import base64
 import io
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import matplotlib
 
@@ -19,6 +20,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape  # noqa: E40
 
 from quant_trader.analysis.metrics import PerformanceMetrics  # noqa: E402
 from quant_trader.data.models import Trade  # noqa: E402
+from quant_trader.data.trade_calendar import TradeCalendar  # noqa: E402
+from quant_trader.engine.engine import BacktestResult  # noqa: E402
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
 
@@ -34,6 +37,51 @@ _BENCH_COLORS = ["#f59e0b", "#10b981", "#8b5cf6", "#ef4444"]
 
 def _bench_label(symbol: str) -> str:
     return _BENCH_LABELS.get(symbol.upper(), symbol)
+
+
+def build_next_trade_plan(
+    result: BacktestResult, calendar: TradeCalendar | None = None
+) -> dict[str, Any]:
+    """汇总回测最后一日收盘后仍未撮合的委托，作为下一交易日交易计划。
+
+    引擎在每根 K 线收盘时下单、下一根 K 线开盘撮合；回测结束时仍留在
+    待撮合队列里的委托，正是策略给出的“次日交易”。交易日由交易日历
+    决定，会自动跳过周末与节假日。
+    """
+
+    if not result.snapshots:
+        return {}
+    signal_day = result.snapshots[-1].datetime.date()
+    if calendar is None:
+        calendar = TradeCalendar(result.config.data.cache_dir)
+    trade_date = calendar.next_trading_day(signal_day)
+    trades: list[dict[str, Any]] = []
+    for order in result.pending_orders:
+        bar = result.last_bars.get(order.symbol)
+        reference = float(bar.close) if bar is not None else None
+        quantity = int(order.quantity)
+        trades.append(
+            {
+                "symbol": order.symbol,
+                "side": order.side.value,
+                "quantity": quantity,
+                "order_type": order.order_type.value,
+                "reference_price": round(reference, 3) if reference is not None else None,
+                "limit_price": (
+                    round(order.price, 3) if order.price is not None else None
+                ),
+                "amount": (
+                    round(reference * quantity, 2) if reference is not None else None
+                ),
+                "reason": order.reason or "策略信号",
+            }
+        )
+    return {
+        "signal_date": signal_day.isoformat(),
+        "trade_date": trade_date.isoformat() if trade_date else None,
+        "execution": "按最后一日收盘信号生成，预计下一交易日开盘价撮合",
+        "trades": trades,
+    }
 
 
 def _plot_equity(equity_curve, benchmarks: dict | None = None) -> str:
@@ -140,6 +188,7 @@ def generate_report(
     output_path: str | Path,
     title: str = "Backtest Report",
     benchmarks: dict | None = None,
+    next_plan: dict[str, Any] | None = None,
 ) -> Path:
     """生成 HTML 回测报告并返回文件路径。"""
 
@@ -173,6 +222,7 @@ def generate_report(
         return_img=_plot_return(equity_curve, benchmarks) if not equity_curve.empty else "",
         drawdown_img=_plot_drawdown(equity_curve, benchmarks) if not equity_curve.empty else "",
         trades=trade_rows,
+        next_plan=next_plan or {},
     )
     output_path.write_text(html, encoding="utf-8")
     return output_path

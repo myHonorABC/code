@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from quant_trader.analysis.metrics import compute_metrics
+from quant_trader.analysis.report import build_next_trade_plan
 from quant_trader.config import BacktestConfig
+from quant_trader.data.models import Bar, OrderSide
+from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
+from quant_trader.strategy.base import Strategy
 
 
 def _write_csv(cache_dir: Path, symbol: str, df: pd.DataFrame) -> None:
@@ -17,11 +22,8 @@ def _write_csv(cache_dir: Path, symbol: str, df: pd.DataFrame) -> None:
     df.to_csv(cache_dir / f"{symbol}.csv", index=False)
 
 
-def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
-    symbol = "000001.SZ"
-    _write_csv(tmp_path, symbol, sample_bars)
-
-    cfg = BacktestConfig(
+def _config(tmp_path: Path, symbol: str) -> BacktestConfig:
+    return BacktestConfig(
         start_date=date(2023, 1, 1),
         end_date=date(2023, 12, 31),
         initial_capital=1_000_000,
@@ -31,6 +33,24 @@ def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> 
         data={"source": "csv", "cache_dir": str(tmp_path)},
         risk={"max_position_pct": 0.6, "max_drawdown_stop": 0.9},
     )
+
+
+class _BuyOnLastDay(Strategy):
+    """测试策略：只在指定日期买入 100 股，用于验证次日待执行委托。"""
+
+    name = "test_buy_on_last"
+
+    def on_bar(self, dt: datetime, bars: dict) -> None:
+        if dt.date() != self.params["last_day"]:
+            return
+        self.ctx.buy(next(iter(bars)), 100)
+
+
+def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
+    symbol = "000001.SZ"
+    _write_csv(tmp_path, symbol, sample_bars)
+
+    cfg = _config(tmp_path, symbol)
     engine = BacktestEngine(cfg)
     result = engine.run()
 
@@ -42,9 +62,83 @@ def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> 
     assert -1.0 < metrics.total_return < 10.0
 
 
-def test_metrics_on_flat_equity() -> None:
-    import pandas as pd
+def test_next_trade_plan_from_pending_orders(
+    tmp_path: Path, sample_bars: pd.DataFrame
+) -> None:
+    symbol = "000001.SZ"
+    _write_csv(tmp_path, symbol, sample_bars)
+    last_day = sample_bars["datetime"].iloc[-1].date()
+    last_close = float(sample_bars["close"].iloc[-1])
 
+    cfg = _config(tmp_path, symbol)
+    engine = BacktestEngine(
+        cfg, strategy=_BuyOnLastDay({"last_day": last_day})
+    )
+    result = engine.run()
+
+    # 最后一日下的市价单没有下一根 K 线撮合，应保留为次日待执行委托
+    assert len(result.pending_orders) == 1
+    order = result.pending_orders[0]
+    assert order.symbol == symbol
+    assert order.quantity == 100
+    assert order.side.value == "buy"
+    assert result.last_bars[symbol].close == pytest.approx(last_close)
+
+    calendar = TradeCalendar(
+        tmp_path / "calendar",
+        fetcher=lambda: {last_day, date(2023, 3, 28)},
+    )
+    plan = build_next_trade_plan(result, calendar=calendar)
+    assert plan["signal_date"] == last_day.isoformat()
+    # 2023-03-27 模拟为节假日，应顺延到 2023-03-28
+    assert plan["trade_date"] == date(2023, 3, 28).isoformat()
+    assert datetime.fromisoformat(plan["trade_date"]).weekday() < 5
+    assert len(plan["trades"]) == 1
+    trade = plan["trades"][0]
+    assert trade["symbol"] == symbol
+    assert trade["side"] == "buy"
+    assert trade["quantity"] == 100
+    assert trade["order_type"] == "market"
+    assert trade["reference_price"] == round(last_close, 3)
+    assert trade["amount"] == round(last_close * 100, 2)
+    assert trade["reason"] == "策略信号"
+
+
+def test_engine_stop_orders_deduplicated() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        risk={"max_drawdown_stop": 0.9, "stop_loss_pct": 0.05},
+    )
+    engine = BacktestEngine(config)
+    position = engine.account.get_position("000001.SZ")
+    position.quantity = 100
+    position.available = 100
+    position.avg_price = 10.0
+    position.last_price = 9.0
+    now = datetime(2023, 1, 3, 15, 0)
+    bars = {
+        "000001.SZ": Bar(
+            symbol="000001.SZ",
+            datetime=now,
+            open=9.0,
+            high=9.2,
+            low=8.8,
+            close=9.0,
+            volume=1_000_000,
+            amount=9_000_000,
+        )
+    }
+    engine._check_stops(now, bars)
+    engine._check_stops(now, bars)
+    assert len(engine._pending) == 1
+    assert engine._pending[0].side == OrderSide.SELL
+    assert engine._pending[0].retry_until_filled is True
+
+
+def test_metrics_on_flat_equity() -> None:
     equity = pd.Series([1.0, 1.0, 1.0], index=pd.date_range("2023-01-01", periods=3))
     metrics = compute_metrics(equity, [], 100_000)
     assert metrics.total_return == 0.0

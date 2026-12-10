@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import re
 import threading
+import time
 import traceback
 import uuid
 from dataclasses import dataclass, field
@@ -24,11 +25,12 @@ import yaml
 from pydantic import ValidationError
 
 from quant_trader.analysis.metrics import compute_metrics
-from quant_trader.analysis.report import generate_report
+from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
 from quant_trader.data.fundamentals_fetch import fetch_all
 from quant_trader.data.sources import get_data_source
+from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
 from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
@@ -401,6 +403,9 @@ class WebService:
         self._report_lock = threading.Lock()
         self._report_files: dict[str, Path] = {}
         self._last_result: dict[str, Any] | None = None
+        self._calendar_lock = threading.Lock()
+        self._calendar_refresh_lock = threading.Lock()
+        self._calendars: dict[str, TradeCalendar] = {}
         self.paper = PaperSessionManager(self.root / "paper_sessions")
 
     # ------------------------------------------------------------------ 通用
@@ -409,6 +414,81 @@ class WebService:
 
         p = Path(path)
         return p if p.is_absolute() else (self.root / p)
+
+    def _trade_calendar(self, cache_dir: str) -> TradeCalendar:
+        """按缓存目录复用交易日历实例，避免重复联网。"""
+
+        key = str(self.resolve_path(cache_dir).resolve())
+        with self._calendar_lock:
+            calendar = self._calendars.get(key)
+            if calendar is None:
+                calendar = TradeCalendar(self.resolve_path(cache_dir))
+                self._calendars[key] = calendar
+            return calendar
+
+    def trade_calendar_view(self, month: str | None = None) -> dict[str, Any]:
+        """返回交易日历月视图与当前交易状态。"""
+
+        calendar = self._trade_calendar("data_cache")
+        today = date.today()
+        raw = (month or "").strip()
+        if raw:
+            match = re.fullmatch(r"(\d{4})-(\d{1,2})", raw)
+            if not match:
+                raise ValueError("月份格式应为 YYYY-MM")
+            year, month_no = int(match.group(1)), int(match.group(2))
+            if not 1 <= month_no <= 12:
+                raise ValueError("月份需在 01 ~ 12 之间")
+        else:
+            year, month_no = today.year, today.month
+
+        first = date(year, month_no, 1)
+        next_year = year + 1 if month_no == 12 else year
+        next_month_no = 1 if month_no == 12 else month_no + 1
+        next_first = date(next_year, next_month_no, 1)
+        days = []
+        for offset in range((next_first - first).days):
+            day = first + timedelta(days=offset)
+            days.append(
+                {
+                    "date": day.isoformat(),
+                    "trading": calendar.is_trading_day(day),
+                    "today": day == today,
+                }
+            )
+        next_day = calendar.next_trading_day(today)
+        info = calendar.info()
+        return {
+            "today": today.isoformat(),
+            "month": f"{year:04d}-{month_no:02d}",
+            "is_trading_day": calendar.is_trading_day(today),
+            "is_trading_time": calendar.is_trading_time(datetime.now()),
+            "status": calendar.status_text(),
+            "count": info.get("count", 0),
+            "start_date": info.get("start"),
+            "end_date": info.get("end"),
+            "updated_at": info.get("updated_at"),
+            "next_trading_day": next_day.isoformat() if next_day else None,
+            "days": days,
+        }
+
+    def refresh_trade_calendar(self, month: str | None = None) -> dict[str, Any]:
+        """强制更新交易日历并返回更新后的月视图。"""
+
+        calendar = self._trade_calendar("data_cache")
+        started = time.perf_counter()
+        # 串行化下载，避免连续点击触发多次联网请求
+        with self._calendar_refresh_lock:
+            if not calendar.refresh():
+                raise RuntimeError("获取交易日历失败，请检查网络或 akshare")
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        view = self.trade_calendar_view(month)
+        view["refresh"] = {
+            "elapsed_ms": elapsed_ms,
+            "count": view.get("count", 0),
+            "updated_at": view.get("updated_at"),
+        }
+        return view
 
     def default_config(self) -> dict[str, Any]:
         """生成一份当前日期默认配置。"""
@@ -726,6 +806,33 @@ class WebService:
             raise FileNotFoundError(f"报告不存在: {safe_name}")
         return candidate
 
+    def delete_report(self, name: str) -> dict[str, Any]:
+        """删除单个 HTML 报告。"""
+
+        path = self.resolve_report(name)
+        path.unlink(missing_ok=True)
+        with self._report_lock:
+            self._report_files.pop(path.name, None)
+        return {"name": path.name, "deleted": True}
+
+    def batch_delete_reports(self, names: list[str]) -> dict[str, Any]:
+        """批量删除报告，逐条返回成功与失败结果。"""
+
+        cleaned = [str(name) for name in names if str(name).strip()]
+        if not cleaned:
+            raise ValueError("请至少选择一个报告")
+        result: dict[str, Any] = {"action": "delete", "succeeded": [], "errors": []}
+        for name in dict.fromkeys(cleaned):
+            try:
+                self.delete_report(name)
+            except Exception as exc:  # noqa: BLE001 - 单条失败不影响其他报告
+                result["errors"].append(
+                    {"name": Path(name).name or name, "error": str(exc)}
+                )
+            else:
+                result["succeeded"].append(Path(name).name)
+        return result
+
     def _last_result_value(self) -> dict[str, Any] | None:
         with self._result_lock:
             return self._last_result
@@ -923,7 +1030,10 @@ class WebService:
             params = ", ".join(f"{key}={value}" for key, value in cfg.strategy_params.items())
             task.log(f"策略参数: {params}")
 
-        engine = BacktestEngine(cfg, progress=task.set_progress, log=task.log)
+        calendar = self._trade_calendar(cfg.data.cache_dir)
+        engine = BacktestEngine(
+            cfg, progress=task.set_progress, log=task.log, calendar=calendar
+        )
         result = engine.run()
         if not result.snapshots:
             raise RuntimeError("回测区间内没有可用行情，请先下载数据或调整回测日期")
@@ -939,6 +1049,15 @@ class WebService:
         )
 
         task.set_progress(0.8, "生成 HTML 报告…")
+        next_plan = build_next_trade_plan(result, calendar=calendar)
+        if next_plan.get("trades"):
+            trade_date = next_plan.get("trade_date") or "待定（交易日历未覆盖）"
+            task.log(
+                f"次日交易建议：{len(next_plan['trades'])} 笔 | "
+                f"信号日 {next_plan['signal_date']} | 预计 {trade_date}"
+            )
+        else:
+            task.log("次日交易建议：最后一日无待执行委托")
         report_dir = self.resolve_path(cfg.report_dir)
         report_dir.mkdir(parents=True, exist_ok=True)
         filename = f"report_{cfg.strategy}_{datetime.now():%Y%m%d_%H%M%S_%f}.html"
@@ -951,6 +1070,7 @@ class WebService:
                 report_path,
                 title=f"回测报告 - {cfg.strategy}",
                 benchmarks=result.benchmarks,
+                next_plan=next_plan,
             )
         self.register_report(report_path)
         task.log(f"报告已生成: {report_path}")
@@ -994,6 +1114,7 @@ class WebService:
             "drawdown": self._to_points(drawdown),
             "benchmarks": self._benchmark_points(result.benchmarks, equity),
             "trades": trades,
+            "next_trade": next_plan,
             "report": {
                 "name": filename,
                 "url": f"/reports/{quote(filename)}",

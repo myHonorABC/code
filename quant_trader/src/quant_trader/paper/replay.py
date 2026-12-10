@@ -10,6 +10,7 @@ import time
 from datetime import timedelta
 
 from quant_trader.config import BacktestConfig
+from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
 from quant_trader.paper.session import PaperSession
 
@@ -37,6 +38,7 @@ def run_replay(session: PaperSession, resume: bool = False) -> None:
         warm_start=config.start_date - timedelta(days=warmup_days),
         log=session.log,
         log_label="回放",
+        calendar=TradeCalendar(config.data.cache_dir),
     )
 
     def pace() -> None:
