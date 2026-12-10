@@ -515,9 +515,10 @@ python run.py web --no-browser        <span class="c"># 不自动开浏览器</s
 <pre>python scripts/fetch_fundamentals.py --quarters 13 --end 2024-12-31
 python scripts/fetch_fundamentals.py --index-code 000905   <span class="c"># 中证500</span></pre>
   <ul>
-    <li>抓取<strong>指定指数</strong>（<code class="inline">--index-code</code>，默认 000300 沪深300）当前成分股，写入 <code class="inline">--universe-file</code>（默认 <code class="inline">configs/hs300_universe.txt</code>）。</li>
-    <li>逐只抓取历史 PB（百度股市通），再按报告期抓取业绩报表（东财），生成 <code class="inline">data_fundamentals/fundamentals_&lt;报告期+45天&gt;.csv</code>。</li>
-    <li>基本面快照是通用数据，白马策略及后续基本面策略都可复用；不限于沪深300，换 <code class="inline">--index-code</code> 即可。</li>
+    <li>抓取<strong>指定指数</strong>（<code class="inline">--index-code</code>，默认 000300 沪深300）当前成分股，写入 <code class="inline">--universe-file</code>（默认 <code class="inline">configs/hs300_universe.txt</code>；非 000300 指数会自动改用 <code class="inline">universe_指数代码.txt</code>，避免覆盖）。</li>
+    <li>逐只抓取历史 PB（百度股市通），再按报告期抓取业绩报表（东财），生成 <code class="inline">data_fundamentals/fundamentals_&lt;指数代码&gt;_&lt;报告期+45天&gt;.csv</code>。</li>
+    <li>不同指数代码写入不同文件；目标快照已存在时直接跳过，不会重复下载或覆盖旧文件。</li>
+    <li>基本面快照是通用数据，白马策略及后续基本面策略都可复用；策略会按 <code class="inline">index_symbol</code> 选择对应指数的快照。</li>
     <li>常用参数：<code class="inline">--quarters</code>（报告期数）、<code class="inline">--end</code>（报告期截止，回测历史区间时必填）、<code class="inline">--out-dir</code>。</li>
     <li>需要网络与 <code class="inline">pip install akshare</code>；Web 的「数据下载」页提供同功能按钮。</li>
   </ul>
@@ -663,14 +664,16 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
 
   <h3>5.4 基本面数据快照</h3>
 <pre>data_fundamentals/
-├── fundamentals_2025-02-14.csv
-├── fundamentals_2025-05-15.csv
-└── ...                          <span class="c"># 文件名日期 = 报告期 + 45 天</span></pre>
+├── fundamentals_000300_2025-02-14.csv
+├── fundamentals_000300_2025-05-15.csv
+├── fundamentals_000905_2025-05-15.csv
+└── ...                          <span class="c"># 文件名：指数代码 + 报告期 + 45 天</span></pre>
   <ul>
     <li>由 <code class="inline">scripts/fetch_fundamentals.py</code> 或 Web「数据下载」页的「基本面数据」卡片生成，默认输出到 <code class="inline">data_fundamentals/</code>。</li>
     <li>每期快照包含成分股的 PB、ROA、营收/净利同比、经营现金流等字段，供各类基本面策略选股使用，不绑定某个策略。</li>
-    <li>成分股列表写入 <code class="inline">configs/hs300_universe.txt</code>（可在表单或 <code class="inline">--universe-file</code> 指定新文件），首行为指数本身，其后为成分股。</li>
-    <li>指数代码可配置（默认 000300），例如 000905 中证500、000016 上证50；后续策略可直接复用同一批快照。</li>
+    <li>不同指数代码写入不同文件；同一指数同一可用日期的文件已存在时会跳过，不会重复下载或覆盖。</li>
+    <li>成分股列表写入 <code class="inline">configs/hs300_universe.txt</code>（可在表单或 <code class="inline">--universe-file</code> 指定新文件）；非 000300 指数会自动改用 <code class="inline">universe_指数代码.txt</code>。</li>
+    <li>指数代码可配置（默认 000300），例如 000905 中证500、000016 上证50；白马策略按 <code class="inline">index_symbol</code> 使用对应指数的快照。</li>
     <li>策略通过 <code class="inline">fundamental_dir</code> 参数定位快照目录，白马策略默认即 <code class="inline">data_fundamentals</code>。</li>
   </ul>
 </section>
@@ -865,7 +868,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
   <h3>9.2 数据下载页要点</h3>
   <ul>
     <li><strong>行情卡片</strong>：选择数据源、复权、日期区间，填写标的代码（每行一个或逗号分隔），下载后可在「本地数据缓存」表查看覆盖区间。</li>
-    <li><strong>基本面卡片</strong>：填写指数代码（默认 000300）、报告期数、报告期截止、输出目录与成分股列表文件。列表文件输入框可直接输入新文件名，也可从已有文件中下拉选择；下载完成后会写入该文件，并在「已下载的基本面快照」表列出所有 CSV。</li>
+    <li><strong>基本面卡片</strong>：填写指数代码（默认 000300）、报告期数、报告期截止、输出目录与成分股列表文件。快照按 <code class="inline">fundamentals_指数代码_可用日期.csv</code> 保存，不同指数写入不同文件；已存在的快照会跳过，不重复下载、不覆盖。非 000300 指数的成分股列表会自动改用 <code class="inline">universe_指数代码.txt</code>。下载完成后在「已下载的基本面快照」表按指数代码列出所有 CSV。</li>
     <li><strong>进度与日志</strong>：两类任务都有独立进度卡片，实时输出每一步日志，失败原因会直接显示。</li>
   </ul>
 

@@ -5,8 +5,10 @@
 - 获取指定指数（默认沪深300）的当前成分股，写出成分股列表文件；
 - 逐只获取历史 PB（百度股市通）；
 - 按报告期抓取业绩报表（东财），生成
-  ``data_fundamentals/fundamentals_YYYY-MM-DD.csv``（报告期 + 45 天为可用日期）。
+  ``data_fundamentals/fundamentals_{指数代码}_{可用日期}.csv``
+  （报告期 + 45 天为可用日期）。
 
+不同指数代码写入不同文件；目标文件已存在时直接跳过，不重复下载、不覆盖。
 数据口径说明见 ``scripts/fetch_fundamentals.py``。
 """
 
@@ -48,6 +50,38 @@ def _index_symbol(code: str) -> str:
     if code.startswith("399"):
         return f"{code}.SZ"
     return f"{code}.SH"
+
+
+def snapshot_filename(index_code: str, effective: date) -> str:
+    """基本面快照文件名：不同指数代码写入不同文件。"""
+
+    return f"fundamentals_{index_code}_{effective.isoformat()}.csv"
+
+
+def _existing_snapshot(
+    out_path: Path, index_code: str, effective: date
+) -> Path | None:
+    """返回已存在的快照文件；000300 兼容旧版无指数代码的文件名。"""
+
+    path = out_path / snapshot_filename(index_code, effective)
+    if path.exists():
+        return path
+    if index_code == DEFAULT_INDEX_CODE:
+        legacy = out_path / f"fundamentals_{effective.isoformat()}.csv"
+        if legacy.exists():
+            return legacy
+    return None
+
+
+def _resolve_universe_path(universe_file: str | Path, index_code: str) -> Path:
+    """避免不同指数的成分股列表互相覆盖。"""
+
+    path = Path(universe_file)
+    if index_code == DEFAULT_INDEX_CODE or index_code in path.stem:
+        return path
+    if path.name == "hs300_universe.txt":
+        return path.with_name(f"universe_{index_code}.txt")
+    return path.with_name(f"{path.stem}_{index_code}{path.suffix}")
 
 
 def get_constituents(ak, index_code: str = DEFAULT_INDEX_CODE) -> list[str]:
@@ -170,18 +204,61 @@ def fetch_all(
     log: LogFunc | None = None,
     progress: ProgressFunc | None = None,
 ) -> dict:
-    """抓取指定指数成分股与季度基本面快照，返回统计信息。"""
+    """抓取指定指数成分股与季度基本面快照，返回统计信息。
+
+    目标快照文件已存在时跳过，因此重复执行不会覆盖旧文件，也不会重复
+    请求已下载报告期的财报接口。
+    """
 
     log = log or (lambda _: None)
     progress = progress or (lambda _f, _m: None)
 
     index_code = str(index_code).strip().zfill(6)
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    universe_path = _resolve_universe_path(universe_file, index_code)
+    ends = recent_quarter_ends(quarters, end or date.today())
+    targets: list[tuple[date, date, Path]] = []
+    for report_end in ends:
+        effective = report_end + timedelta(days=45)
+        targets.append(
+            (report_end, effective, out_path / snapshot_filename(index_code, effective))
+        )
+
+    missing: list[tuple[date, date, Path]] = []
+    existing: list[str] = []
+    for report_end, effective, path in targets:
+        found = _existing_snapshot(out_path, index_code, effective)
+        if found is None:
+            missing.append((report_end, effective, path))
+        else:
+            existing.append(found.name)
+    skipped = len(existing)
+    if skipped:
+        preview = "、".join(existing[:10])
+        suffix = f" 等 {skipped} 期" if skipped > 10 else ""
+        log(f"指数 {index_code} 已有 {skipped} 期快照，跳过：{preview}{suffix}")
+
+    if not missing:
+        log(f"指数 {index_code} 的全部 {len(targets)} 期快照均已存在，未重复下载")
+        progress(1.0, "基本面数据已存在，无需下载")
+        return {
+            "codes": 0,
+            "pb_covered": 0,
+            "universe_file": str(universe_path),
+            "out_dir": str(out_path),
+            "snapshots": [],
+            "skipped": skipped,
+            "existing": existing,
+        }
+
     ak = _import_akshare()
     progress(0.02, f"获取指数 {index_code} 成分股…")
     codes = get_constituents(ak, index_code)
     log(f"指数 {index_code} 成分股: {len(codes)} 只")
 
-    universe_path = Path(universe_file)
+    if universe_path != Path(universe_file):
+        log(f"为避免覆盖，成分股列表改写到: {universe_path}")
     universe_path.parent.mkdir(parents=True, exist_ok=True)
     symbols = [_index_symbol(index_code)] + [
         f"{code}.{_exchange_suffix(code)}" for code in codes
@@ -193,13 +270,16 @@ def fetch_all(
     pb_map = get_pb_history(ak, codes, log=log)
     log(f"PB 覆盖 {len(pb_map)}/{len(codes)} 只")
 
-    out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    ends = recent_quarter_ends(quarters, end or date.today())
     snapshots: list[dict] = []
-    for index, report_end in enumerate(ends, 1):
-        effective = report_end + timedelta(days=45)
-        progress(0.1 + 0.85 * index / max(len(ends), 1), f"抓取 {report_end} 财报…")
+    total_missing = max(len(missing), 1)
+    for index, (report_end, effective, path) in enumerate(missing, 1):
+        progress(0.1 + 0.85 * index / total_missing, f"抓取 {report_end} 财报…")
+        found = _existing_snapshot(out_path, index_code, effective)
+        if found is not None:
+            skipped += 1
+            existing.append(found.name)
+            log(f"{found.name} 已存在，跳过")
+            continue
         try:
             raw = ak.stock_yjbb_em(date=report_end.strftime("%Y%m%d"))
             df = normalize_report(raw, pb_map, effective)
@@ -207,12 +287,13 @@ def fetch_all(
             log(f"[warn] {report_end} 跳过: {exc}")
             continue
         df = df[df["code"].isin(codes)]
-        path = out_path / f"fundamentals_{effective.isoformat()}.csv"
-        df.to_csv(path, index=False, encoding="utf-8-sig")
+        temp = path.with_suffix(".csv.tmp")
+        df.to_csv(temp, index=False, encoding="utf-8-sig")
+        temp.replace(path)
         log(f"{report_end} -> {path.name}（{len(df)} 只）")
         snapshots.append({"report_end": report_end.isoformat(), "file": path.name, "rows": len(df)})
 
-    if not snapshots:
+    if not snapshots and skipped == 0:
         raise RuntimeError("未生成任何基本面快照，请检查网络、报告期或 akshare 接口状态")
 
     progress(1.0, "基本面下载完成")
@@ -222,6 +303,8 @@ def fetch_all(
         "universe_file": str(universe_path),
         "out_dir": str(out_path),
         "snapshots": snapshots,
+        "skipped": skipped,
+        "existing": existing,
     }
 
 

@@ -311,6 +311,7 @@ universe_file: null
 frequency: 1d
 strategy: white_horse
 strategy_params:
+  # 需与下载基本面时使用的指数代码一致（000300.SH -> 000300）
   index_symbol: 000300.SH
   num_stock_bull: 12
   num_stock_bear: 3
@@ -327,6 +328,7 @@ strategy_params:
   cold_threshold: 0.2
   hot_threshold_bull: 0.5
   hot_threshold_bear: 0.9
+  # 基本面快照目录；策略按 index_symbol 选择 fundamentals_{指数代码}_*.csv
   fundamental_dir: data_fundamentals
 data:
   source: xueqiu

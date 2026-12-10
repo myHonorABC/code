@@ -5,8 +5,10 @@
 
 文件约定::
 
-    data_fundamentals/fundamentals_YYYY-MM-DD.csv
+    data_fundamentals/fundamentals_{指数代码}_YYYY-MM-DD.csv
     code,pb_ratio,roa,inc_return,profit_yoy,cash_flow_ratio,net_profit
+
+旧版文件 ``fundamentals_YYYY-MM-DD.csv`` 仍兼容，并视为 000300（沪深300）。
 
 - ``code``：6 位股票代码（也兼容 ``000001.SZ`` 形式，内部统一为 6 位）
 - ``roa``：净资产收益率（akshare 无 ROA 时的替代口径，见抓取脚本说明）
@@ -38,7 +40,9 @@ REQUIRED_COLUMNS = [
     "net_profit",
 ]
 
-_NAME_RE = re.compile(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv$")
+_DEFAULT_INDEX_CODE = "000300"
+_NEW_NAME_RE = re.compile(r"fundamentals_(\d{6})_(\d{4}-\d{2}-\d{2})\.csv$")
+_OLD_NAME_RE = re.compile(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv$")
 
 
 def bare_code(code: str) -> str:
@@ -49,10 +53,16 @@ def bare_code(code: str) -> str:
 
 
 class FundamentalStore:
-    """按日期读取最近一期基本面快照。"""
+    """按日期读取最近一期基本面快照，可按指数代码过滤。"""
 
-    def __init__(self, directory: str | Path = "data_fundamentals") -> None:
+    def __init__(
+        self,
+        directory: str | Path = "data_fundamentals",
+        index_code: str | None = None,
+    ) -> None:
         self.directory = Path(directory)
+        code = str(index_code).strip() if index_code is not None else ""
+        self.index_code = bare_code(code) if code else None
         # [(快照日期, DataFrame(index=6 位代码))]
         self._snapshots: list[tuple[date, pd.DataFrame]] = []
         self._load_all()
@@ -61,12 +71,30 @@ class FundamentalStore:
         if not self.directory.exists():
             logger.warning("基本面目录不存在: %s（策略将无法选股）", self.directory)
             return
+        # 同一日期同时存在新旧文件时，新文件优先
+        chosen: dict[date, tuple[bool, pd.DataFrame]] = {}
         for path in sorted(self.directory.glob("fundamentals_*.csv")):
-            match = _NAME_RE.search(path.name)
-            if match is None:
-                continue
+            new_match = _NEW_NAME_RE.search(path.name)
+            if new_match is not None:
+                file_index, date_text = new_match.group(1), new_match.group(2)
+                is_legacy = False
+            else:
+                old_match = _OLD_NAME_RE.search(path.name)
+                if old_match is None:
+                    continue
+                file_index, date_text = None, old_match.group(1)
+                is_legacy = True
+
+            if self.index_code is not None:
+                if file_index is None:
+                    # 旧文件默认来自沪深300，避免被其他指数误用
+                    if self.index_code != _DEFAULT_INDEX_CODE:
+                        continue
+                elif file_index != self.index_code:
+                    continue
+
             try:
-                snapshot_date = date.fromisoformat(match.group(1))
+                snapshot_date = date.fromisoformat(date_text)
                 df = pd.read_csv(path)
             except (ValueError, OSError, pd.errors.ParserError) as exc:
                 logger.warning("跳过无效基本面文件 %s: %s", path.name, exc)
@@ -80,8 +108,16 @@ class FundamentalStore:
                 if col not in df.columns:
                     df[col] = float("nan")
             df = df[REQUIRED_COLUMNS].apply(pd.to_numeric, errors="coerce")
-            self._snapshots.append((snapshot_date, df))
-        self._snapshots.sort(key=lambda item: item[0])
+
+            previous = chosen.get(snapshot_date)
+            if previous is not None and previous[0] is False and is_legacy:
+                continue
+            chosen[snapshot_date] = (is_legacy, df)
+
+        self._snapshots = [
+            (snapshot_date, item[1])
+            for snapshot_date, item in sorted(chosen.items())
+        ]
 
     def latest(self, dt: date) -> pd.DataFrame:
         """返回 ``dt`` 之前（含）最近一期快照，没有则返回空表。"""

@@ -431,6 +431,16 @@ td .link { font-weight: 600; }
   height: 15px;
   cursor: pointer;
 }
+.inline-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.inline-actions select {
+  flex: 1;
+  min-width: 180px;
+}
 @media (max-width: 1280px) {
   .paper-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

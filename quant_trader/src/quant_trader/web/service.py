@@ -34,6 +34,9 @@ from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
 
+_FUND_NEW_RE = re.compile(r"^fundamentals_(\d{6})_(\d{4}-\d{2}-\d{2})$")
+_FUND_OLD_RE = re.compile(r"^fundamentals_(\d{4}-\d{2}-\d{2})$")
+
 #: 前端展示用的策略元数据（参数默认值与取值范围）。
 STRATEGY_META: list[dict[str, Any]] = [
     {
@@ -170,6 +173,12 @@ STRATEGY_META: list[dict[str, Any]] = [
         "label": "白马攻防·动量增强",
         "description": "月度调仓：市场温度定仓位，基本面筛选白马股，加权动量过滤后等权持有。",
         "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
             {
                 "name": "num_stock_bull",
                 "label": "多头持仓数",
@@ -580,6 +589,7 @@ class WebService:
                         "name": path.name,
                         "path": display,
                         "symbols": len(symbols),
+                        "content": content,
                         "size_kb": round(stat.st_size / 1024, 1),
                         "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
                             "%Y-%m-%d %H:%M"
@@ -609,11 +619,29 @@ class WebService:
                     display = str(path.relative_to(Path.cwd())).replace("\\", "/")
                 except ValueError:
                     display = str(path).replace("\\", "/")
+                new_match = _FUND_NEW_RE.match(path.stem)
+                legacy = False
+                if new_match is not None:
+                    index_code, snapshot_date = new_match.group(1), new_match.group(2)
+                else:
+                    old_match = _FUND_OLD_RE.match(path.stem)
+                    if old_match is not None:
+                        # 旧文件默认来自沪深300
+                        index_code, snapshot_date, legacy = (
+                            "000300",
+                            old_match.group(1),
+                            True,
+                        )
+                    else:
+                        index_code = None
+                        snapshot_date = path.stem.replace("fundamentals_", "")
                 items.append(
                     {
                         "name": path.name,
                         "path": display,
-                        "snapshot_date": path.stem.replace("fundamentals_", ""),
+                        "index_code": index_code,
+                        "legacy": legacy,
+                        "snapshot_date": snapshot_date,
                         "rows": rows,
                         "size_kb": round(stat.st_size / 1024, 1),
                         "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
@@ -720,12 +748,19 @@ class WebService:
     def submit_fundamentals(self, payload: dict[str, Any]) -> dict[str, Any]:
         """创建基本面快照下载任务（akshare）。"""
 
+        index_code = str(payload.get("index_code") or "000300").strip().zfill(6)
+        universe_file = str(payload.get("universe_file") or "").strip()
+        if not universe_file:
+            universe_file = f"configs/universe_{index_code}.txt"
+        elif index_code != "000300" and Path(universe_file).name == "hs300_universe.txt":
+            # 避免下载其他指数时覆盖沪深300成分股列表
+            universe_file = str(Path(universe_file).with_name(f"universe_{index_code}.txt"))
         options = {
             "quarters": int(payload.get("quarters") or 8),
             "end": payload.get("end") or None,
             "out_dir": str(payload.get("out_dir") or "data_fundamentals"),
-            "universe_file": str(payload.get("universe_file") or "configs/hs300_universe.txt"),
-            "index_code": str(payload.get("index_code") or "000300").strip(),
+            "universe_file": universe_file,
+            "index_code": index_code,
         }
         return self.tasks.submit("fundamentals", options, self._run_fundamentals)
 
@@ -762,19 +797,30 @@ class WebService:
     def _run_fundamentals(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         end = payload.get("end")
         end_date = date.fromisoformat(str(end)) if end else None
-        task.log("开始抓取基本面数据（akshare，逐只获取历史 PB）")
+        index_code = str(payload.get("index_code") or "000300").strip().zfill(6)
+        task.log("开始检查基本面快照（已存在的报告期会跳过，不会重复下载）")
         result = fetch_all(
             out_dir=payload.get("out_dir", "data_fundamentals"),
-            universe_file=payload.get("universe_file", "configs/hs300_universe.txt"),
+            universe_file=payload.get("universe_file")
+            or f"configs/universe_{index_code}.txt",
             quarters=int(payload.get("quarters", 8)),
             end=end_date,
-            index_code=payload.get("index_code", "000300"),
+            index_code=index_code,
             log=task.log,
             progress=task.set_progress,
         )
-        task.log(
-            f"完成：{result['codes']} 只成分股，{len(result['snapshots'])} 期快照 -> {result['out_dir']}"
-        )
+        saved = len(result.get("snapshots") or [])
+        skipped = int(result.get("skipped") or 0)
+        if not result.get("codes") and not saved:
+            task.log(f"完成：目标快照均已存在，未重复下载 -> {result['out_dir']}")
+        else:
+            parts = []
+            if result.get("codes"):
+                parts.append(f"{result['codes']} 只成分股")
+            parts.append(f"新增 {saved} 期快照")
+            if skipped:
+                parts.append(f"跳过已存在 {skipped} 期")
+            task.log(f"完成：{'，'.join(parts)} -> {result['out_dir']}")
         return result
 
     def run_download(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:

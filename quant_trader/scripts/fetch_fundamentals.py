@@ -2,9 +2,11 @@
 
 生成：
 
-- ``data_fundamentals/fundamentals_YYYY-MM-DD.csv``：季度财报快照，
-  文件日期为“报告期 + 45 天”，作为可用日期；
-- ``configs/hs300_universe.txt``：指定指数（默认沪深300）的当前成分股 + 指数本身。
+- ``data_fundamentals/fundamentals_{指数代码}_YYYY-MM-DD.csv``：季度财报快照，
+  文件日期为“报告期 + 45 天”，作为可用日期；不同指数写入不同文件，
+  已存在的快照会跳过，不会重复下载或覆盖；
+- ``configs/hs300_universe.txt``：指定指数（默认沪深300）的当前成分股 + 指数本身；
+  非 000300 指数自动改用 ``configs/universe_{指数代码}.txt``。
 
 用法::
 

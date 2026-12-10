@@ -158,7 +158,7 @@
               <datalist id="universeFileList"></datalist>
             </label>
           </div>
-          <p class="note">依赖 akshare，会逐只获取历史 PB，约需数分钟；回测历史区间时请填写“报告期截止”。成分股列表会写入上面指定的文件，输入框可从已有文件中快速选择。</p>
+          <p class="note">依赖 akshare，会逐只获取历史 PB，约需数分钟；回测历史区间时请填写“报告期截止”。快照按 <code class="inline">fundamentals_指数代码_可用日期.csv</code> 保存，不同指数写入不同文件；已存在的快照会跳过，不重复下载、不覆盖。非 000300 指数的成分股列表会自动改用 <code class="inline">universe_指数代码.txt</code>，避免覆盖沪深300列表。</p>
           <div class="form-actions">
             <button class="btn primary" type="submit" id="fdSubmit">下载基本面</button>
           </div>
@@ -249,6 +249,14 @@
                 <span>标的列表 <em>每行或用逗号分隔</em></span>
                 <textarea id="cfgUniverse" rows="4" required></textarea>
               </label>
+              <div class="field span-2">
+                <span>从成分股文件载入 <em>如 configs/universe_000905.txt</em></span>
+                <div class="inline-actions">
+                  <select id="cfgUniverseFile"><option value="">— 选择成分股文件 —</option></select>
+                  <button class="btn ghost" type="button" id="cfgLoadUniverseBtn">载入</button>
+                  <button class="btn ghost" type="button" id="cfgSyncDownloadBtn">同步到数据下载</button>
+                </div>
+              </div>
               <label class="field span-2">
                 <span>策略</span>
                 <select id="cfgStrategy"></select>

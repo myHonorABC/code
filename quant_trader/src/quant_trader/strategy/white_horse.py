@@ -84,6 +84,7 @@ class WhiteHorseStrategy(Strategy):
         super().__init__(params)
         p = self.params
         self.index_symbol = str(p.get("index_symbol", "000300.SH"))
+        self.index_code = bare_code(self.index_symbol)
         self.num_stock_bull = int(p.get("num_stock_bull", 8))
         self.num_stock_bear = int(p.get("num_stock_bear", 4))
         self.pool_depth = int(p.get("pool_depth", 50))
@@ -100,7 +101,10 @@ class WhiteHorseStrategy(Strategy):
         self.hot_threshold_bull = float(p.get("hot_threshold_bull", 0.50))
         self.hot_threshold_bear = float(p.get("hot_threshold_bear", 0.90))
 
-        self._store = FundamentalStore(str(p.get("fundamental_dir", "data_fundamentals")))
+        self._store = FundamentalStore(
+            str(p.get("fundamental_dir", "data_fundamentals")),
+            index_code=self.index_code,
+        )
         self._last_month: tuple[int, int] | None = None
         self.temperature = "warm"
         self.num_stock = self.num_stock_bull
@@ -109,7 +113,9 @@ class WhiteHorseStrategy(Strategy):
     def on_init(self) -> None:
         if not self._store.dates:
             logger.warning(
-                "未找到基本面快照，回测将无法选股；请先运行 scripts/fetch_fundamentals.py"
+                "未找到指数 %s 的基本面快照，回测将无法选股；"
+                "请先运行 scripts/fetch_fundamentals.py",
+                self.index_code,
             )
 
     def on_bar(self, dt, bars: dict[str, Bar]) -> None:

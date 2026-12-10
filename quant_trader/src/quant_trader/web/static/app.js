@@ -49,6 +49,7 @@ const state = {
   currentConfig: null,
   lastResult: null,
   trades: [],
+  universeFiles: [],
   activeTab: 'download',
   paper: { session: null, timer: null, selected: new Set(), history: [] },
 };
@@ -238,6 +239,8 @@ function bindEvents() {
   $('saveConfigBtn').addEventListener('click', saveConfig);
   $('saveConfigBtn2').addEventListener('click', saveConfig);
   $('resetConfigBtn').addEventListener('click', resetConfig);
+  $('cfgLoadUniverseBtn').addEventListener('click', loadUniverseIntoConfig);
+  $('cfgSyncDownloadBtn').addEventListener('click', syncConfigUniverseToDownload);
   $('cfgStrategy').addEventListener('change', () => {
     renderStrategyParams($('cfgStrategy').value, {});
   });
@@ -307,12 +310,16 @@ function renderStrategyParams(strategyName, values = {}, containerId = 'strategy
       const value = Object.prototype.hasOwnProperty.call(values, param.name)
         ? values[param.name]
         : param.default;
+      const isText = param.type === 'text';
       const min = param.min !== undefined ? `min="${param.min}"` : '';
       const max = param.max !== undefined ? `max="${param.max}"` : '';
+      const constraints = isText
+        ? ''
+        : `${min} ${max} step="${escapeHtml(param.step ?? 'any')}"`;
       return `<label class="field">
         <span>${escapeHtml(param.label)}</span>
-        <input type="number" data-param="${escapeHtml(param.name)}" value="${escapeHtml(value)}"
-          ${min} ${max} step="${escapeHtml(param.step ?? 'any')}" required>
+        <input type="${isText ? 'text' : 'number'}" data-param="${escapeHtml(param.name)}" value="${escapeHtml(value)}"
+          ${constraints} required>
       </label>`;
     })
     .join('');
@@ -383,6 +390,10 @@ function collectConfig() {
     const label = paramMeta?.label || input.dataset.param;
     const raw = String(input.value || '').trim();
     if (!raw) throw new Error(`请填写策略参数「${label}」`);
+    if (paramMeta?.type === 'text') {
+      params[input.dataset.param] = raw;
+      return;
+    }
     const value = Number(raw);
     if (!Number.isFinite(value)) throw new Error(`策略参数「${label}」必须是数字`);
     if (paramMeta?.min !== undefined && value < paramMeta.min) {
@@ -531,7 +542,8 @@ async function refreshData() {
 async function loadUniverseFiles() {
   try {
     const payload = await api('/api/universe-files?dir=configs');
-    renderUniverseFiles(payload.items || []);
+    state.universeFiles = payload.items || [];
+    renderUniverseFiles(state.universeFiles);
   } catch (error) {
     console.warn('成分股列表加载失败', error);
   }
@@ -542,6 +554,67 @@ function renderUniverseFiles(items) {
   list.innerHTML = items
     .map((item) => `<option value="${escapeHtml(item.path)}"></option>`)
     .join('');
+  const select = $('cfgUniverseFile');
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML =
+    '<option value="">— 选择成分股文件 —</option>' +
+    items
+      .map(
+        (item) =>
+          `<option value="${escapeHtml(item.path)}">${escapeHtml(
+            item.path
+          )}（${item.symbols} 个）</option>`
+      )
+      .join('');
+  if (items.some((item) => item.path === current)) {
+    select.value = current;
+  }
+}
+
+function loadUniverseIntoConfig() {
+  const path = valueOf('cfgUniverseFile');
+  const item = state.universeFiles.find((entry) => entry.path === path);
+  if (!item) {
+    toast('请先选择成分股文件', 'warn');
+    return;
+  }
+  const content = String(item.content || '').trim();
+  if (!content) {
+    toast('成分股文件为空', 'warn');
+    return;
+  }
+  const lines = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  $('cfgUniverse').value = lines.join('\n');
+  const indexInput = $('strategyParams').querySelector('[data-param="index_symbol"]');
+  if (indexInput && lines.length) {
+    indexInput.value = lines[0];
+  }
+  toast(
+    `已载入 ${item.symbols} 个标的${
+      indexInput && lines.length ? `，指数 ${lines[0]}` : ''
+    }`,
+    'success'
+  );
+}
+
+function syncConfigUniverseToDownload() {
+  const symbols = valueOf('cfgUniverse').trim();
+  if (!symbols) {
+    toast('请先填写或载入标的列表', 'warn');
+    return;
+  }
+  $('dlSymbols').value = symbols;
+  setValue('dlStart', valueOf('cfgStart'));
+  setValue('dlEnd', valueOf('cfgEnd'));
+  setValue('dlSource', valueOf('cfgSource'));
+  setValue('dlAdjust', valueOf('cfgAdjust'));
+  setValue('dlCacheDir', valueOf('cfgCacheDir'));
+  setValue('dlToken', valueOf('cfgToken'));
+  toast('已同步到数据下载', 'success');
 }
 
 async function loadFundamentalFiles() {
@@ -566,17 +639,23 @@ function renderFundamentalFiles(items) {
   }
   const body = rows
     .map(
-      (item) => `<tr>
+      (item) => {
+        const indexLabel = item.index_code
+          ? `${item.index_code}${item.legacy ? '（旧版）' : ''}`
+          : '—';
+        return `<tr>
+        <td>${escapeHtml(indexLabel)}</td>
         <td><strong>${escapeHtml(item.name)}</strong></td>
         <td>${escapeHtml(item.snapshot_date || '—')}</td>
         <td class="num">${fmtNumber(item.rows, 0)}</td>
         <td class="num">${fmtNumber(item.size_kb, 1)} KB</td>
         <td>${escapeHtml(item.updated_at || '—')}</td>
-      </tr>`
+      </tr>`;
+      }
     )
     .join('');
   wrap.innerHTML = `<table>
-    <thead><tr><th>文件名</th><th>可用日期</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
+    <thead><tr><th>指数代码</th><th>文件名</th><th>可用日期</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
 }
@@ -710,8 +789,12 @@ async function handleFundamentalDownload(event) {
     });
     const result = task.result || {};
     const count = (result.snapshots || []).length;
+    const skipped = Number(result.skipped || 0);
     loadFundamentalFiles();
-    toast(`基本面下载完成：${count} 期快照`, 'success');
+    loadUniverseFiles();
+    const parts = [`新增 ${count} 期快照`];
+    if (skipped) parts.push(`跳过已存在 ${skipped} 期`);
+    toast(`基本面下载完成：${parts.join('，')}`, 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -987,6 +1070,10 @@ function collectPaperConfig() {
     const label = paramMeta?.label || input.dataset.param;
     const raw = String(input.value || '').trim();
     if (!raw) throw new Error(`请填写策略参数「${label}」`);
+    if (paramMeta?.type === 'text') {
+      params[input.dataset.param] = raw;
+      return;
+    }
     const value = Number(raw);
     if (!Number.isFinite(value)) throw new Error(`策略参数「${label}」必须是数字`);
     if (paramMeta?.min !== undefined && value < paramMeta.min) {

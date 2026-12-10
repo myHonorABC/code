@@ -342,9 +342,19 @@ pip install akshare</pre>
   <h3>5.2 抓取基本面数据</h3>
 <pre>python scripts/fetch_fundamentals.py --quarters 13 --end 2026-12-08</pre>
   <ul>
-    <li>生成 <code class="inline">data_fundamentals/fundamentals_YYYY-MM-DD.csv</code>（报告期 + 45 天作为可用日期）；</li>
-    <li>同时生成 <code class="inline">configs/hs300_universe.txt</code>（沪深300 当前成分股 + 基准指数）。</li>
+    <li>生成 <code class="inline">data_fundamentals/fundamentals_000300_YYYY-MM-DD.csv</code>（指数代码 + 报告期 + 45 天作为可用日期）；</li>
+    <li>不同指数代码写入不同文件；已存在的快照会跳过，不会重复下载或覆盖。</li>
+    <li>同时生成 <code class="inline">configs/hs300_universe.txt</code>（沪深300 当前成分股 + 基准指数）；非 000300 指数自动改用 <code class="inline">universe_指数代码.txt</code>。</li>
   </ul>
+
+  <h3>5.2.1 在 Web 页面切换中证500</h3>
+  <ol>
+    <li>进入「数据下载 → 基本面数据」，指数代码填 <code class="inline">000905</code>，按需填写报告期数与截止日期，点击「下载基本面」。完成后会生成 <code class="inline">fundamentals_000905_*.csv</code> 和 <code class="inline">configs/universe_000905.txt</code>。</li>
+    <li>进入「回测配置 → 标的与策略」，在「从成分股文件载入」中选择 <code class="inline">configs/universe_000905.txt</code>，点击「载入」。标的列表会被填满，同时白马策略的「指数代码」会自动设为 <code class="inline">000905.SH</code>。</li>
+    <li>点击「同步到数据下载」，再到「数据下载 → 行情数据」下载这 500 只标的的日线。</li>
+    <li>确认策略为「白马攻防·动量增强」、指数代码为 <code class="inline">000905.SH</code>，设置回测区间后点击「开始回测」。建议另存为 <code class="inline">white_horse_000905</code>，方便下次直接载入。</li>
+  </ol>
+  <p class="note">策略会根据「指数代码」读取对应指数的基本面快照；如果只换了标的却没有改指数代码，仍会使用 000300 的快照，导致选股结果不符合预期。</p>
 
   <h3>5.3 运行回测</h3>
 <pre>python run.py backtest -c configs/white_horse.yaml</pre>
@@ -394,7 +404,7 @@ pip install akshare</pre>
         <tr><td><code>scripts/fetch_fundamentals.py</code></td><td>akshare 数据抓取</td></tr>
         <tr><td><code>configs/white_horse.yaml</code></td><td>回测配置</td></tr>
         <tr><td><code>configs/hs300_universe.txt</code></td><td>成分股列表</td></tr>
-        <tr><td><code>data_fundamentals/</code></td><td>20 期基本面快照</td></tr>
+        <tr><td><code>data_fundamentals/fundamentals_000300_*.csv</code></td><td>沪深300 基本面快照（白马车策略按 <code>index_symbol</code> 读取对应指数）</td></tr>
         <tr><td><code>tests/test_white_horse.py</code></td><td>因子与数据加载单元测试</td></tr>
         <tr><td><code>reports/report_white_horse.html</code></td><td>完整回测报告</td></tr>
       </tbody>
