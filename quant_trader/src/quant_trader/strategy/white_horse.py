@@ -108,6 +108,8 @@ class WhiteHorseStrategy(Strategy):
         self._last_month: tuple[int, int] | None = None
         self.temperature = "warm"
         self.num_stock = self.num_stock_bull
+        # 指数历史缓存：回测初期行情不足 ma_long 时用于补齐温度计算
+        self._index_cache: pd.DataFrame | None = None
 
     # ------------------------------------------------------------------ 生命周期
     def on_init(self) -> None:
@@ -141,6 +143,8 @@ class WhiteHorseStrategy(Strategy):
             return
         hist = self.ctx.history(self.index_symbol, self.temperature_window)
         if len(hist) < self.ma_long:
+            hist = self._cached_index_history()
+        if len(hist) < self.ma_long:
             logger.warning(
                 "指数 %s 历史不足（%d/%d），沿用默认温度参数",
                 self.index_symbol,
@@ -168,6 +172,30 @@ class WhiteHorseStrategy(Strategy):
             self.temperature = "hot"
         else:
             self.temperature = "warm"
+
+    def _cached_index_history(self) -> pd.DataFrame:
+        """从本地行情缓存补齐指数历史，避免回测初期温度参数退化。"""
+
+        if self.ctx is None:
+            return pd.DataFrame()
+        if self._index_cache is None:
+            feed = self.ctx.feed
+            try:
+                self._index_cache = feed.cache.load_cached(
+                    self.index_symbol,
+                    adjust=feed.adjust,
+                    source=feed.source.name,
+                )
+            except Exception as exc:  # noqa: BLE001 - 缓存缺失时退回默认温度
+                logger.warning("读取指数 %s 缓存失败: %s", self.index_symbol, exc)
+                self._index_cache = pd.DataFrame()
+        frame = self._index_cache
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        current = self.ctx.current_dt
+        if current is not None:
+            frame = frame[frame["datetime"] <= current]
+        return frame.tail(self.temperature_window)
 
     # ------------------------------------------------------------------ 选股
     def _select(self, dt, bars: dict[str, Bar]) -> list[str]:

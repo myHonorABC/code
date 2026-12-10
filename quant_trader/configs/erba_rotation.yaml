@@ -1,0 +1,44 @@
+start_date: '2017-09-18'
+end_date: '2026-12-10'
+initial_capital: 1000000.0
+benchmark: 000300.SH
+benchmarks:
+- 000300.SH
+- 000905.SH
+universe:
+- 510300.SH
+- 510500.SH
+- 000300.SH
+- 000905.SH
+frequency: 1d
+strategy: erba_rotation
+# 聚宽经典二八轮动：20 日动量版本在本区间表现较差（-23%）。
+# 参数扫描后，120 日动量 + 5 日调仓相对最好，作为默认配置。
+strategy_params:
+  index_a: 000300.SH
+  index_b: 000905.SH
+  etf_a: 510300.SH
+  etf_b: 510500.SH
+  momentum_days: 120
+  rebalance_days: 5
+  weight: 0.95
+data:
+  source: xueqiu
+  cache_dir: data_cache
+  adjust: qfq
+  token: null
+  st_periods: []
+cost:
+  commission_rate: 0.0001
+  min_commission: 5.0
+  stamp_tax_rate: 0.0
+  transfer_fee_rate: 0.0
+  slippage_bps: 2.0
+risk:
+  max_position_pct: 1.0
+  max_total_position_pct: 1.0
+  max_drawdown_stop: 1.0
+  drawdown_cooldown_days: 20
+  stop_loss_pct: null
+  take_profit_pct: null
+report_dir: reports
