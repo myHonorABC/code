@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -69,6 +70,74 @@ class DataCache:
             return df
         self._merge_save(path, df)
         return df
+
+    def update(
+        self,
+        source: DataSource,
+        symbol: str,
+        start: date,
+        end: date,
+        adjust: str = "qfq",
+    ) -> dict[str, Any]:
+        """增量更新行情缓存，只回源下载本地缺失的首尾区间。
+
+        已有数据不会重复请求；缓存文件不存在或损坏时退化为整段下载。
+        返回 ``{"df", "fetched", "total", "updated", "start", "end"}``。
+        """
+
+        path = self._path(symbol, adjust, source.name)
+        existing: pd.DataFrame | None = None
+        if path.exists():
+            try:
+                existing = pd.read_parquet(path)
+                existing["datetime"] = pd.to_datetime(existing["datetime"])
+            except Exception as exc:  # noqa: BLE001 - 缓存损坏时整段重下
+                logger.warning("缓存文件 %s 读取失败，将重新下载: %s", path, exc)
+                existing = None
+
+        if existing is None or existing.empty:
+            fetched = self._fetch_with_fallback(source, symbol, start, end, adjust)
+            new_rows = len(fetched)
+            if not fetched.empty:
+                self._merge_save(path, fetched)
+        else:
+            dates = existing["datetime"]
+            cached_start = dates.min().date()
+            cached_end = dates.max().date()
+            ranges: list[tuple[date, date]] = []
+            if start < cached_start:
+                ranges.append((start, min(end, cached_start - timedelta(days=1))))
+            if end > cached_end:
+                ranges.append((max(start, cached_end + timedelta(days=1)), end))
+
+            frames: list[pd.DataFrame] = []
+            for part_start, part_end in ranges:
+                if part_start > part_end:
+                    continue
+                frame = self._fetch_with_fallback(source, symbol, part_start, part_end, adjust)
+                if not frame.empty:
+                    frames.append(frame)
+            new_rows = sum(len(frame) for frame in frames)
+            if frames:
+                self._merge_save(path, pd.concat(frames, ignore_index=True))
+
+        merged = pd.DataFrame()
+        if path.exists():
+            merged = pd.read_parquet(path)
+            merged["datetime"] = pd.to_datetime(merged["datetime"])
+        if merged.empty:
+            sub = merged
+        else:
+            mask = (merged["datetime"].dt.date >= start) & (merged["datetime"].dt.date <= end)
+            sub = merged.loc[mask].sort_values("datetime").reset_index(drop=True)
+        return {
+            "df": sub,
+            "fetched": int(new_rows),
+            "total": int(len(sub)),
+            "updated": bool(new_rows),
+            "start": sub["datetime"].min().date() if not sub.empty else None,
+            "end": sub["datetime"].max().date() if not sub.empty else None,
+        }
 
     def _fetch_with_fallback(
         self, source: DataSource, symbol: str, start: date, end: date, adjust: str

@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TABS = {
   download: {
     title: '数据下载',
-    desc: '从雪球 / Tushare / AkShare / CSV 下载行情并缓存到本地。',
+    desc: '从雪球 / Tushare / AkShare / CSV 增量更新行情缓存，只下载缺失数据。',
   },
   calendar: {
     title: '交易日历',

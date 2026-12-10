@@ -63,3 +63,64 @@ def test_cache_clear(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
 
     cache.clear("600000.SH", adjust="qfq", source="fake")
     assert not path.exists()
+
+
+class _RangeFakeSource(DataSource):
+    """按请求区间返回行情的假数据源，并记录每次请求的区间。"""
+
+    name = "fake"
+
+    def __init__(self, df: pd.DataFrame) -> None:
+        self.df = df
+        self.calls: list[tuple[date, date]] = []
+
+    def get_daily(self, symbol: str, start: date, end: date, adjust: str = "qfq") -> pd.DataFrame:
+        self.calls.append((start, end))
+        dates = self.df["datetime"].dt.date
+        return self.df[(dates >= start) & (dates <= end)].copy()
+
+
+def test_update_skips_when_cache_covers(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
+    source = _RangeFakeSource(sample_bars)
+    cache = DataCache(str(tmp_path))
+    start, end = date(2023, 1, 2), date(2023, 3, 24)
+
+    first = cache.update(source, "000001.SZ", start, end)
+    assert source.calls == [(start, end)]
+    assert first["fetched"] == len(sample_bars)
+    assert first["total"] == len(sample_bars)
+
+    second = cache.update(source, "000001.SZ", start, end)
+    assert len(source.calls) == 1  # 已覆盖，不再回源
+    assert second["fetched"] == 0
+    assert second["updated"] is False
+    assert second["total"] == len(sample_bars)
+
+
+def test_update_only_fetches_missing_tail(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
+    source = _RangeFakeSource(sample_bars)
+    cache = DataCache(str(tmp_path))
+    start = date(2023, 1, 2)
+
+    cache.update(source, "000001.SZ", start, date(2023, 2, 10))
+    cached_rows = len(sample_bars[sample_bars["datetime"].dt.date <= date(2023, 2, 10)])
+    result = cache.update(source, "000001.SZ", start, date(2023, 3, 24))
+
+    assert len(source.calls) == 2
+    assert source.calls[1] == (date(2023, 2, 11), date(2023, 3, 24))
+    assert result["fetched"] == len(sample_bars) - cached_rows
+    assert result["total"] == len(sample_bars)
+    saved = pd.read_parquet(tmp_path / "000001_SZ_qfq_fake.parquet")
+    assert len(saved) == len(sample_bars)  # 合并去重，不产生重复
+
+
+def test_update_only_fetches_missing_head(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
+    source = _RangeFakeSource(sample_bars)
+    cache = DataCache(str(tmp_path))
+
+    cache.update(source, "600000.SH", date(2023, 2, 1), date(2023, 3, 24))
+    result = cache.update(source, "600000.SH", date(2023, 1, 2), date(2023, 3, 24))
+
+    assert len(source.calls) == 2
+    assert source.calls[1] == (date(2023, 1, 2), date(2023, 1, 31))
+    assert result["total"] == len(sample_bars)

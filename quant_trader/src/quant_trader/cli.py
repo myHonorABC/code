@@ -31,18 +31,23 @@ app = typer.Typer(help="A股/期货量化回测框架 CLI", add_completion=False
 def download(
     config: Path = typer.Option(..., "--config", "-c", help="YAML 配置文件路径"),
 ) -> None:
-    """按配置从数据源下载并缓存行情数据（覆盖旧缓存，确保数据一致）。"""
+    """增量更新本地行情缓存（只下载缺失区间）。"""
 
     cfg = load_config(config)
     source = get_data_source(cfg.data.source, token=cfg.data.token, cache_dir=cfg.data.cache_dir)
     cache = DataCache(cfg.data.cache_dir)
     typer.echo(f"数据源: {cfg.data.source} | 复权: {cfg.data.adjust}")
     for symbol in cfg.universe:
-        cache.clear(symbol, cfg.data.adjust, source.name)
-        df = cache.load(
-            source, symbol, cfg.start_date, cfg.end_date, cfg.data.adjust, use_cache=False
-        )
-        typer.echo(f"[{symbol}] 下载 {len(df)} 条记录 -> {cfg.data.cache_dir}")
+        result = cache.update(source, symbol, cfg.start_date, cfg.end_date, cfg.data.adjust)
+        if result["df"].empty:
+            typer.echo(f"[{symbol}] 未获取到行情数据")
+        elif result["fetched"]:
+            typer.echo(
+                f"[{symbol}] 新增 {result['fetched']} 条，共 {result['total']} 条 "
+                f"-> {cfg.data.cache_dir}"
+            )
+        else:
+            typer.echo(f"[{symbol}] 已是最新，跳过（共 {result['total']} 条）")
 
 
 @app.command()

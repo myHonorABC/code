@@ -955,17 +955,12 @@ class WebService:
         errors: list[dict[str, str]] = []
         total = len(cfg.universe)
         for index, symbol in enumerate(cfg.universe, start=1):
-            task.set_progress((index - 1) / total, f"正在下载 {symbol}（{index}/{total}）")
+            task.set_progress((index - 1) / total, f"正在更新 {symbol}（{index}/{total}）")
             try:
-                cache.clear(symbol, cfg.data.adjust, source.name)
-                df = cache.load(
-                    source,
-                    symbol,
-                    cfg.start_date,
-                    cfg.end_date,
-                    cfg.data.adjust,
-                    use_cache=False,
+                result = cache.update(
+                    source, symbol, cfg.start_date, cfg.end_date, cfg.data.adjust
                 )
+                df = result["df"]
                 if df.empty:
                     message = "未获取到行情数据"
                     task.log(f"[{symbol}] {message}")
@@ -974,21 +969,25 @@ class WebService:
                 item = {
                     "symbol": symbol,
                     "rows": int(len(df)),
-                    "start": df["datetime"].min().strftime("%Y-%m-%d"),
-                    "end": df["datetime"].max().strftime("%Y-%m-%d"),
+                    "fetched": int(result["fetched"]),
+                    "start": result["start"].strftime("%Y-%m-%d"),
+                    "end": result["end"].strftime("%Y-%m-%d"),
                 }
                 downloaded.append(item)
-                task.log(
-                    f"[{symbol}] 下载 {item['rows']} 条记录 "
-                    f"({item['start']} ~ {item['end']})"
-                )
+                if item["fetched"]:
+                    task.log(
+                        f"[{symbol}] 新增 {item['fetched']} 条，共 {item['rows']} 条 "
+                        f"({item['start']} ~ {item['end']})"
+                    )
+                else:
+                    task.log(f"[{symbol}] 已是最新，跳过（共 {item['rows']} 条）")
             except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断其他标的
-                task.log(f"[{symbol}] 下载失败: {exc}")
+                task.log(f"[{symbol}] 更新失败: {exc}")
                 errors.append({"symbol": symbol, "error": str(exc)})
-        task.log(f"下载完成：成功 {len(downloaded)} 个，失败 {len(errors)} 个")
+        task.log(f"更新完成：成功 {len(downloaded)} 个，失败 {len(errors)} 个")
         if errors and not downloaded:
-            raise RuntimeError("所有标的下载失败，请检查代码、数据源或网络连接")
-        task.set_progress(1.0, "下载完成")
+            raise RuntimeError("所有标的更新失败，请检查代码、数据源或网络连接")
+        task.set_progress(1.0, "更新完成")
         return {
             "downloaded": downloaded,
             "errors": errors,
@@ -1036,7 +1035,7 @@ class WebService:
         )
         result = engine.run()
         if not result.snapshots:
-            raise RuntimeError("回测区间内没有可用行情，请先下载数据或调整回测日期")
+            raise RuntimeError("回测区间内没有可用行情，请先在「数据下载」页更新数据或调整回测日期")
 
         task.set_progress(0.65, "计算绩效指标…")
         equity = result.equity_curve

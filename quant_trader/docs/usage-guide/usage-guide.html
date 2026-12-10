@@ -652,11 +652,11 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
     <li>雪球会话会自动访问 <code class="inline">/hq</code> 获取鉴权 Cookie（<code class="inline">xq_a_token</code>），失败时重建会话重试；仍失败则自动切换到备用源（akshare），数据仍以主源文件名落盘，后续回测直接命中缓存。</li>
   </ul>
 
-  <h3>5.3 刷新数据的三种方式</h3>
+  <h3>5.3 更新数据的三种方式</h3>
   <ol>
-    <li>运行 <code class="inline">python run.py download -c &lt;配置&gt;</code>：删除对应缓存后强制重新下载。</li>
-    <li>直接删除 <code class="inline">data_cache/*.parquet</code> 中对应文件。</li>
-    <li>在 Web 的「数据下载」页执行下载任务。</li>
+    <li>运行 <code class="inline">python run.py download -c &lt;配置&gt;</code>：增量更新，只补齐缓存缺失的首尾区间。</li>
+    <li>直接删除 <code class="inline">data_cache/*.parquet</code> 中对应文件：下次使用或更新时整段重新下载。</li>
+    <li>在 Web 的「数据下载」页点击「更新行情」：已覆盖的标的直接跳过，只回源缺失区间。</li>
   </ol>
 
   <div class="warn">

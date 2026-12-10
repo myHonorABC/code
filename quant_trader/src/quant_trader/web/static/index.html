@@ -53,7 +53,7 @@
     <header class="topbar">
       <div>
         <h1 id="pageTitle">数据下载</h1>
-        <p id="pageDesc">从雪球 / Tushare / AkShare / CSV 下载行情并缓存到本地。</p>
+        <p id="pageDesc">从雪球 / Tushare / AkShare / CSV 增量更新行情缓存，只下载缺失数据。</p>
       </div>
       <div class="topbar-meta">
         <span class="pill" id="rootPill">本地工作目录</span>
@@ -67,8 +67,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>下载参数</h2>
-              <p class="sub">从数据源拉取行情并写入本地 Parquet 缓存</p>
+              <h2>更新参数</h2>
+              <p class="sub">增量更新本地行情缓存，只补齐缺失日期，已有数据不会重复下载</p>
             </div>
           </div>
           <form id="downloadForm" class="form">
@@ -111,9 +111,9 @@
                 <input type="password" id="dlToken" placeholder="可选">
               </label>
             </div>
-            <p class="note">CSV 数据源需把「股票代码.csv」预先放入缓存目录；雪球默认免 token。</p>
+            <p class="note">CSV 数据源需把「股票代码.csv」预先放入缓存目录；雪球默认免 token。再次更新只补齐缺失区间。</p>
             <div class="form-actions">
-              <button class="btn primary" type="submit" id="dlSubmit">开始下载</button>
+              <button class="btn primary" type="submit" id="dlSubmit">更新行情</button>
               <button class="btn ghost" type="button" id="dlFromConfig">从当前配置填入</button>
             </div>
           </form>
@@ -186,7 +186,7 @@
       <div class="card task-card hidden" id="downloadTaskCard">
         <div class="card-head">
           <div>
-            <h2>下载进度</h2>
+            <h2>更新进度</h2>
             <p class="sub" id="downloadTaskMessage">等待执行</p>
           </div>
           <span class="task-badge" id="downloadTaskBadge">排队中</span>
