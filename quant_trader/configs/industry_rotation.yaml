@@ -1,27 +1,41 @@
+# 行业动量轮动（ETF）：每月按 60 日动量选前 3 个行业/主题 ETF 等权持有，
+# 沪深300 跌破 MA200 时清仓。20 日动量版本（聚宽常见参数）年化仅 5.2%。
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
 benchmark: 000300.SH
 benchmarks:
-- 000300.SH
 - 000905.SH
 universe:
-- 510300.SH
-- 510500.SH
+- 159928.SZ
+- 512010.SH
+- 159939.SZ
+- 512660.SH
+- 512880.SH
+- 512580.SH
+- 512800.SH
+- 512400.SH
+- 512200.SH
+- 512980.SH
+- 512170.SH
+- 512480.SH
+- 512690.SH
+- 512760.SH
+- 515000.SH
+- 515030.SH
+- 515220.SH
 - 000300.SH
-- 000905.SH
 frequency: 1d
-strategy: erba_rotation
-# 聚宽经典二八轮动：20 日动量版本在本区间表现较差（-23%）。
-# 参数扫描后，120 日动量 + 5 日调仓相对最好，作为默认配置。
+strategy: industry_rotation
 strategy_params:
-  index_a: 000300.SH
-  index_b: 000905.SH
-  etf_a: 510300.SH
-  etf_b: 510500.SH
-  momentum_days: 120
-  rebalance_days: 5
+  index_symbol: 000300.SH
+  momentum_days: 60
+  rebalance_days: 20
+  top_n: 3
   weight: 0.95
+  ma_days: 200
+  min_momentum: 0.0
+  use_market_filter: 'true'
 data:
   source: xueqiu
   cache_dir: data_cache

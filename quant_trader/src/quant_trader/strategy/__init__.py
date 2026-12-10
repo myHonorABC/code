@@ -3,7 +3,7 @@
 from quant_trader.strategy.base import Strategy, StrategyContext, register_strategy, get_strategy
 from quant_trader.strategy import (  # noqa: F401  触发内置策略注册
     builtin,
-    erba_rotation,
+    industry_rotation,
     stock_trend,
     value_rsrs,
     white_horse,

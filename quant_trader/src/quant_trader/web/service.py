@@ -436,14 +436,14 @@ STRATEGY_META: list[dict[str, Any]] = [
         ],
     },
     {
-        "name": "erba_rotation",
-        "label": "二八轮动（300/500）",
-        "description": "每周比较沪深300与中证500近 20 日动量，持有更强者；两者均为负时空仓。",
+        "name": "industry_rotation",
+        "label": "行业动量轮动（ETF）",
+        "description": "每月按近 60 日动量选出最强的 3 个行业/主题 ETF 等权持有；沪深300 跌破 MA200 时清仓。",
         "params": [
             {
                 "name": "momentum_days",
                 "label": "动量周期",
-                "default": 20,
+                "default": 60,
                 "min": 5,
                 "max": 120,
                 "step": 1,
@@ -451,10 +451,26 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "rebalance_days",
                 "label": "调仓间隔（交易日）",
-                "default": 5,
+                "default": 20,
                 "min": 1,
-                "max": 20,
+                "max": 60,
                 "step": 1,
+            },
+            {
+                "name": "top_n",
+                "label": "持仓行业数",
+                "default": 3,
+                "min": 1,
+                "max": 8,
+                "step": 1,
+            },
+            {
+                "name": "ma_days",
+                "label": "市场过滤均线",
+                "default": 200,
+                "min": 20,
+                "max": 250,
+                "step": 10,
             },
             {
                 "name": "weight",
