@@ -1,0 +1,283 @@
+"""价值选股 + RSRS 择时策略（试点版，移植自聚宽“价值选股与RSRS择时”）。
+
+流程（每个交易日收盘检查，订单次日开盘撮合）：
+
+1. RSRS 择时：指数最近 N 日 ``high ~ low`` 回归斜率 beta 与 R²，
+   对最近 M 个 beta 做 z-score，右偏修正为 ``zscore * beta * R²``；
+2. 买卖阈值支持两种模式：
+   - ``adaptive``（默认）：按该指数自身最近一段信号的分位数动态确定，
+     使同一套逻辑可以适配不同指数；
+   - ``fixed``：使用固定的 ``buy_threshold`` / ``sell_threshold``；
+3. 分数高于买入阈值时，按 PB 升序 + 1/ROE 升序的综合排名选股并等权持有；
+4. 分数低于卖出阈值时清仓，中间区间维持现状。
+
+与聚宽原版的差异：
+
+- 原版在开盘时用截至前一交易日的数据计算信号，本版在收盘计算、次日开盘成交；
+- 原版从全市场选股，试点版使用回测标的列表（如沪深300成分股）作为股票池；
+- 仓位默认 90%，给调仓卖出后的买入留出风控余量。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from datetime import datetime
+from typing import Iterable
+
+import numpy as np
+import pandas as pd
+
+from quant_trader.data.fundamentals import FundamentalStore, bare_code
+from quant_trader.data.models import Bar
+from quant_trader.strategy.base import Strategy, register_strategy
+
+logger = logging.getLogger(__name__)
+
+
+def rsrs_beta_r2(highs: np.ndarray, lows: np.ndarray) -> tuple[float, float] | None:
+    """最小二乘回归 ``high = alpha + beta * low``，返回 ``(beta, R²)``。"""
+
+    x = np.asarray(lows, dtype=float)
+    y = np.asarray(highs, dtype=float)
+    if x.size < 5 or x.size != y.size:
+        return None
+    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+        return None
+    x_mean = float(x.mean())
+    y_mean = float(y.mean())
+    var = float(((x - x_mean) ** 2).sum())
+    if var < 1e-12:
+        return None
+    beta = float(((x - x_mean) * (y - y_mean)).sum() / var)
+    alpha = y_mean - beta * x_mean
+    sse = float(((y - (alpha + beta * x)) ** 2).sum())
+    sst = float(((y - y_mean) ** 2).sum())
+    r2 = 1.0 - sse / sst if sst > 1e-12 else 0.0
+    return beta, min(1.0, max(0.0, r2))
+
+
+def adaptive_thresholds(
+    history: Iterable[float],
+    buy_quantile: float,
+    sell_quantile: float,
+    min_abs: float,
+    max_abs: float,
+) -> tuple[float, float]:
+    """按历史信号分位数生成买卖阈值，并约束绝对幅度。"""
+
+    values = np.asarray(list(history), dtype=float)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return min_abs, -min_abs
+    buy = float(np.quantile(values, buy_quantile))
+    sell = float(np.quantile(values, sell_quantile))
+    buy = min(max(buy, min_abs), max_abs)
+    sell = -min(max(-sell, min_abs), max_abs)
+    return buy, sell
+
+
+@register_strategy
+class ValueRsrsStrategy(Strategy):
+    """价值选股 + RSRS 择时。"""
+
+    name = "value_rsrs"
+
+    def __init__(self, params: dict | None = None) -> None:
+        super().__init__(params)
+        p = self.params
+        self.index_symbol = str(p.get("index_symbol", "000300.SH"))
+        self.n_days = int(p.get("n_days", 18))
+        self.m_days = int(p.get("m_days", 1100))
+        self.buy_threshold = float(p.get("buy_threshold", 0.7))
+        self.sell_threshold = float(p.get("sell_threshold", -0.7))
+        self.threshold_mode = str(p.get("threshold_mode", "adaptive")).strip().lower()
+        self.buy_quantile = float(p.get("buy_quantile", 0.75))
+        self.sell_quantile = float(p.get("sell_quantile", 0.15))
+        self.threshold_window = max(50, int(p.get("threshold_window", 1100)))
+        self.min_samples = max(20, int(p.get("min_samples", 250)))
+        self.min_abs_threshold = float(p.get("min_abs_threshold", 0.2))
+        self.max_abs_threshold = float(p.get("max_abs_threshold", 1.5))
+        self.buy_quantile = min(max(self.buy_quantile, 0.5), 0.99)
+        self.sell_quantile = min(max(self.sell_quantile, 0.01), self.buy_quantile - 0.01)
+        self.stock_num = int(p.get("stock_num", 10))
+        self.weight = float(p.get("weight", 0.9))
+        self.fundamental_dir = str(p.get("fundamental_dir", "data_fundamentals"))
+        self._store = FundamentalStore(
+            self.fundamental_dir, index_code=bare_code(self.index_symbol)
+        )
+        self._betas: deque[float] = deque(maxlen=self.m_days)
+        self._r2s: deque[float] = deque(maxlen=self.m_days)
+        self._signals: deque[float] = deque(maxlen=self.threshold_window)
+        self._last_dt: datetime | None = None
+
+    # ------------------------------------------------------------------ 生命周期
+    def on_init(self) -> None:
+        if not self._store.dates:
+            logger.warning(
+                "未找到指数 %s 的基本面快照，策略将无法选股",
+                bare_code(self.index_symbol),
+            )
+
+    def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        result = self._rsrs_signal(dt)
+        if result is None:
+            return
+        signal, buy, sell = result
+        if signal > buy:
+            self._rebalance(dt, bars)
+        elif signal < sell:
+            self._liquidate(bars)
+
+    # ------------------------------------------------------------------ RSRS
+    def _rsrs_signal(self, dt: datetime) -> tuple[float, float, float] | None:
+        if self.ctx is None:
+            return None
+        if not self._betas:
+            hist = self._index_history(dt)
+            if hist is None or len(hist) < self.n_days + 2:
+                return None
+            self._precompute(hist)
+            self._last_dt = dt
+        elif self._last_dt != dt:
+            hist = self.ctx.history(self.index_symbol, self.n_days)
+            if len(hist) >= self.n_days:
+                result = rsrs_beta_r2(
+                    hist["high"].to_numpy(), hist["low"].to_numpy()
+                )
+                if result is not None:
+                    self._betas.append(result[0])
+                    self._r2s.append(result[1])
+            self._last_dt = dt
+
+        if not self._betas:
+            return None
+        section = np.asarray(self._betas, dtype=float)
+        sigma = float(section.std())
+        zscore = float((section[-1] - section.mean()) / sigma) if sigma > 1e-12 else 0.0
+        signal = zscore * self._betas[-1] * self._r2s[-1]
+        if self.threshold_mode == "adaptive" and len(self._signals) >= self.min_samples:
+            buy, sell = adaptive_thresholds(
+                self._signals,
+                self.buy_quantile,
+                self.sell_quantile,
+                self.min_abs_threshold,
+                self.max_abs_threshold,
+            )
+        else:
+            buy, sell = self.buy_threshold, self.sell_threshold
+        # 阈值只使用历史信号；当天信号在计算完阈值后再入队
+        self._signals.append(signal)
+        return signal, buy, sell
+
+    def _index_history(self, dt: datetime) -> pd.DataFrame | None:
+        """优先读本地缓存（可回看预热区间），失败时退回引擎已加载的行情。"""
+
+        if self.ctx is None:
+            return None
+        feed = self.ctx.feed
+        try:
+            raw = feed.cache.load_cached(
+                self.index_symbol, feed.adjust, feed.source.name
+            )
+        except Exception:  # noqa: BLE001 - 缓存不可用时退回回测行情
+            raw = pd.DataFrame()
+        if not raw.empty:
+            raw = raw[pd.to_datetime(raw["datetime"]) <= pd.Timestamp(dt)]
+            return raw.set_index("datetime").sort_index()
+        hist = self.ctx.history(self.index_symbol, self.m_days + self.n_days)
+        return hist if not hist.empty else None
+
+    def _precompute(self, hist: pd.DataFrame) -> None:
+        highs = hist["high"].astype(float)
+        lows = hist["low"].astype(float)
+        low_mean = lows.rolling(self.n_days).mean()
+        high_mean = highs.rolling(self.n_days).mean()
+        cov = (lows * highs).rolling(self.n_days).mean() - low_mean * high_mean
+        var = (lows * lows).rolling(self.n_days).mean() - low_mean**2
+        beta = cov / var
+        std_low = lows.rolling(self.n_days).std(ddof=0)
+        std_high = highs.rolling(self.n_days).std(ddof=0)
+        r2 = (cov / (std_low * std_high)) ** 2
+        frame = pd.DataFrame({"beta": beta, "r2": r2}).dropna().tail(self.m_days)
+        self._betas.clear()
+        self._r2s.clear()
+        self._betas.extend(frame["beta"].tolist())
+        self._r2s.extend(frame["r2"].tolist())
+
+        # 预计算历史信号，供自适应阈值在回测首日即可使用（只用当日及以前的数据）
+        zscore = (
+            beta - beta.rolling(self.m_days).mean()
+        ) / beta.rolling(self.m_days).std(ddof=0)
+        signal = (zscore * beta * r2).dropna().tail(self.threshold_window)
+        self._signals.clear()
+        self._signals.extend(signal.tolist())
+
+    # ------------------------------------------------------------------ 选股与调仓
+    def _rebalance(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        if self.ctx is None:
+            return
+        fund = self._store.latest(dt.date())
+        if fund.empty:
+            return
+        candidates = {
+            bare_code(symbol): symbol
+            for symbol in self.ctx.feed.symbols
+            if symbol != self.index_symbol
+        }
+        df = fund[fund.index.isin(candidates)].copy()
+        df = df[(df["pb_ratio"] > 0) & (df["roa"] > 0)]
+        df = df.dropna(subset=["pb_ratio", "roa"])
+        if df.empty:
+            return
+
+        tradable: list[str] = []
+        for code in df.index:
+            bar = bars.get(candidates.get(code, ""))
+            if bar is None or bar.is_limit_up or bar.is_limit_down:
+                continue
+            tradable.append(code)
+        df = df.loc[tradable]
+        if df.empty:
+            return
+
+        df["point"] = df["pb_ratio"].rank() + (1.0 / df["roa"]).rank()
+        picked = df.sort_values("point").head(self.stock_num)
+        targets = [candidates[code] for code in picked.index]
+        if not targets:
+            return
+        keep = set(targets)
+
+        # 先卖出不在目标池的持仓
+        for symbol, pos in list(self.ctx.account.positions.items()):
+            if pos.quantity <= 0 or symbol == self.index_symbol or symbol in keep:
+                continue
+            bar = bars.get(symbol)
+            if bar is None or bar.is_limit_up:
+                continue
+            if pos.available > 0:
+                self.ctx.sell(symbol, pos.available)
+
+        # 再按等权目标买入
+        target_value = self.ctx.total_value * self.weight / len(targets)
+        for symbol in targets:
+            bar = bars.get(symbol)
+            if bar is None or bar.close <= 0:
+                continue
+            target_qty = int(target_value / bar.close // 100 * 100)
+            pos = self.ctx.position(symbol)
+            delta = target_qty - pos.quantity
+            if delta >= 100:
+                self.ctx.buy(symbol, delta)
+
+    def _liquidate(self, bars: dict[str, Bar]) -> None:
+        if self.ctx is None:
+            return
+        for symbol, pos in list(self.ctx.account.positions.items()):
+            if pos.quantity <= 0 or symbol == self.index_symbol:
+                continue
+            bar = bars.get(symbol)
+            if bar is None or bar.is_limit_down:
+                continue
+            if pos.available > 0:
+                self.ctx.sell(symbol, pos.available)

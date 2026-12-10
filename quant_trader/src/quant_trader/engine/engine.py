@@ -72,6 +72,7 @@ class BacktestEngine:
         warm_start: date | None = None,
         log_label: str = "回测",
         calendar: TradeCalendar | None = None,
+        cache_read_only: bool = False,
     ) -> None:
         self.config = config
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
@@ -79,6 +80,8 @@ class BacktestEngine:
         self.broker = Broker(config.cost)
         self.risk = RiskManager(config.risk)
         self.calendar = calendar
+        # 只读缓存：不回源、不落盘，供参数优化等并行场景使用
+        self.cache_read_only = cache_read_only
         self.orders: list[Order] = []
         self._pending: list[Order] = []
         self._feed: DataFeed | None = None
@@ -282,6 +285,7 @@ class BacktestEngine:
             progress=self._progress,
             # 快速重建时不重复输出历史行情加载明细
             log=None if fast_forward_until is not None else self._log,
+            read_only_cache=self.cache_read_only,
         )
         self._ctx = StrategyContext(self._feed, self.account, self._submit_order)
         self.strategy.bind(self._ctx)
@@ -416,6 +420,7 @@ class BacktestEngine:
                     self.config.start_date,
                     self.config.end_date,
                     self.config.data.adjust,
+                    read_only=self.cache_read_only,
                 )
                 break
             except Exception as exc:  # 基准属可选数据，取数失败只告警

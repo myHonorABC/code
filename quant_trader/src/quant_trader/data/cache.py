@@ -40,6 +40,18 @@ class DataCache:
 
         self._path(symbol, adjust, source).unlink(missing_ok=True)
 
+    def load_cached(
+        self, symbol: str, adjust: str = "qfq", source: str = "xueqiu"
+    ) -> pd.DataFrame:
+        """只读取本地缓存，不联网；文件不存在时返回空表。"""
+
+        path = self._path(symbol, adjust, source)
+        if not path.exists():
+            return pd.DataFrame()
+        df = pd.read_parquet(path)
+        df["datetime"] = pd.to_datetime(df["datetime"])
+        return df.sort_values("datetime").reset_index(drop=True)
+
     def load(
         self,
         source: DataSource,
@@ -48,22 +60,29 @@ class DataCache:
         end: date,
         adjust: str = "qfq",
         use_cache: bool = True,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """加载行情，优先读缓存。
 
         ``use_cache=True`` 且缓存覆盖所需区间时直接返回缓存；否则回源下载，
         下载结果总会与已有缓存合并后落盘（``use_cache=False`` 即强制回源）。
+
+        ``read_only=True`` 时只读本地缓存，不联网也不落盘；缓存不足时返回
+        可用区间（可能为空），供参数优化等并行只读场景使用。
         """
 
         path = self._path(symbol, adjust, source.name)
-        if use_cache and path.exists():
+        if path.exists():
             df = pd.read_parquet(path)
             df["datetime"] = pd.to_datetime(df["datetime"])
-            if self._covers(df, start, end):
-                mask = (df["datetime"].dt.date >= start) & (df["datetime"].dt.date <= end)
-                sub = df.loc[mask]
-                if not sub.empty:
-                    return sub.reset_index(drop=True)
+            mask = (df["datetime"].dt.date >= start) & (df["datetime"].dt.date <= end)
+            sub = df.loc[mask]
+            if use_cache and self._covers(df, start, end) and not sub.empty:
+                return sub.reset_index(drop=True)
+            if read_only:
+                return sub.reset_index(drop=True) if not sub.empty else pd.DataFrame()
+        elif read_only:
+            return pd.DataFrame()
 
         df = self._fetch_with_fallback(source, symbol, start, end, adjust)
         if df.empty:

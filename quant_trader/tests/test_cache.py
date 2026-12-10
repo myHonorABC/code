@@ -124,3 +124,28 @@ def test_update_only_fetches_missing_head(tmp_path: Path, sample_bars: pd.DataFr
     assert len(source.calls) == 2
     assert source.calls[1] == (date(2023, 1, 2), date(2023, 1, 31))
     assert result["total"] == len(sample_bars)
+
+
+def test_cache_read_only_does_not_fetch(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
+    source = _RangeFakeSource(sample_bars)
+    cache = DataCache(str(tmp_path))
+    cache.load(source, "000001.SZ", date(2023, 1, 2), date(2023, 2, 10))
+    calls = len(source.calls)
+
+    # 请求区间超出缓存时，只读模式返回可用子集，不联网、不落盘
+    df = cache.load(
+        source, "000001.SZ", date(2022, 1, 1), date(2023, 3, 24), read_only=True
+    )
+    assert len(source.calls) == calls
+    assert not df.empty
+    assert df["datetime"].dt.date.max() <= date(2023, 2, 10)
+
+
+def test_cache_read_only_missing_file(
+    tmp_path: Path, sample_bars: pd.DataFrame
+) -> None:
+    source = _RangeFakeSource(sample_bars)
+    cache = DataCache(str(tmp_path))
+    df = cache.load(source, "000001.SZ", date(2023, 1, 2), date(2023, 3, 24), read_only=True)
+    assert df.empty
+    assert not source.calls

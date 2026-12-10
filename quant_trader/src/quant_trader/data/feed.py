@@ -48,6 +48,7 @@ class DataFeed:
         st_periods: dict[str, list[tuple[date, date]]] | None = None,
         progress: Callable[[float, str], None] | None = None,
         log: Callable[[str], None] | None = None,
+        read_only_cache: bool = False,
     ) -> None:
         self.source = source
         self.symbols = symbols
@@ -56,6 +57,7 @@ class DataFeed:
         self.adjust = adjust
         self.cache = DataCache(cache_dir)
         self.use_cache = use_cache
+        self.read_only_cache = read_only_cache
         self.st_periods = {s.upper(): v for s, v in (st_periods or {}).items()}
         self._progress = progress
         self._log = log
@@ -79,7 +81,13 @@ class DataFeed:
                 self._progress(0.05 + 0.55 * (index - 1) / total, f"加载行情 {sym}（{index}/{total}）")
             try:
                 df = self.cache.load(
-                    self.source, sym, self.start, self.end, self.adjust, self.use_cache
+                    self.source,
+                    sym,
+                    self.start,
+                    self.end,
+                    self.adjust,
+                    self.use_cache,
+                    read_only=self.read_only_cache,
                 )
             except Exception as exc:  # noqa: BLE001 - 单标的失败不应中断整体回测
                 logger.warning("标的 %s 行情加载失败，已跳过: %s", sym, exc)
