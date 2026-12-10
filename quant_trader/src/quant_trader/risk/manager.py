@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import date
 
 from quant_trader.config import RiskConfig
 from quant_trader.data.models import Order, OrderSide
@@ -34,20 +35,51 @@ class RiskManager:
         self.config = config
         self._peak_value: float = 0.0
         self._halted: bool = False
+        self._halted_days: int = 0
+        self._last_day: date | None = None
 
-    def update_equity(self, total_value: float) -> None:
-        """更新净值峰值并判断是否触发回撤熔断。"""
+    def update_equity(self, total_value: float, day: date | None = None) -> None:
+        """更新净值峰值，判断回撤熔断与冷却恢复。
+
+        ``day`` 用于按交易日推进冷却期；同一天多次调用只计一天。
+        不传 ``day`` 时冷却期不会前进。
+        """
 
         self._peak_value = max(self._peak_value, total_value)
-        if self._peak_value > 0:
-            drawdown = 1 - total_value / self._peak_value
-            if drawdown >= self.config.max_drawdown_stop and not self._halted:
-                self._halted = True
+        drawdown = 1 - total_value / self._peak_value if self._peak_value > 0 else 0.0
+        cooldown = int(self.config.drawdown_cooldown_days)
+        advanced = day is not None and (self._last_day is None or day > self._last_day)
+
+        if drawdown >= self.config.max_drawdown_stop and not self._halted:
+            self._halted = True
+            self._halted_days = 0
+            if cooldown > 0:
+                logger.warning(
+                    "净值回撤 %.2f%% 达到熔断阈值 %.2f%%，暂停开仓 %d 个交易日",
+                    drawdown * 100,
+                    self.config.max_drawdown_stop * 100,
+                    cooldown,
+                )
+            else:
                 logger.warning(
                     "净值回撤 %.2f%% 达到熔断阈值 %.2f%%，后续禁止开仓",
                     drawdown * 100,
                     self.config.max_drawdown_stop * 100,
                 )
+        elif self._halted and cooldown > 0 and advanced:
+            self._halted_days += 1
+            if self._halted_days >= cooldown:
+                self._halted = False
+                self._halted_days = 0
+                # 重置峰值，避免刚恢复就因为同一段回撤再次熔断
+                self._peak_value = total_value
+                logger.warning(
+                    "回撤熔断冷却 %d 个交易日结束，恢复开仓并重置净值峰值",
+                    cooldown,
+                )
+
+        if advanced:
+            self._last_day = day
 
     @property
     def halted(self) -> bool:

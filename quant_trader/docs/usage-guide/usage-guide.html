@@ -588,7 +588,8 @@ python scripts/fetch_fundamentals.py --index-code 000905   <span class="c"># 中
       <tbody>
         <tr><td><code>max_position_pct</code></td><td>0.2</td><td>单票市值占总资产上限；超限自动缩量到 100 股整数倍</td></tr>
         <tr><td><code>max_total_position_pct</code></td><td>0.95</td><td>全部持仓市值占总资产上限；与单票上限取更严格者</td></tr>
-        <tr><td><code>max_drawdown_stop</code></td><td>0.2</td><td>净值从峰值回撤达到该比例后<strong>禁止开新仓</strong>（不清仓）；该状态在本次回测内不会自动解除，若此时已空仓，后续净值会走成直线</td></tr>
+        <tr><td><code>max_drawdown_stop</code></td><td>0.2</td><td>净值从峰值回撤达到该比例后<strong>暂停开新仓</strong>（不清仓）；已有持仓的卖出与止损止盈不受影响</td></tr>
+        <tr><td><code>drawdown_cooldown_days</code></td><td>20</td><td>熔断后暂停开仓的交易日数；到期自动恢复开仓，并把净值峰值重置为当日净值。<code>0</code> 表示永久熔断、不自动恢复</td></tr>
         <tr><td><code>stop_loss_pct</code></td><td>null</td><td>个股止损比例；收盘触发，次日开盘卖出</td></tr>
         <tr><td><code>take_profit_pct</code></td><td>null</td><td>个股止盈比例；同上</td></tr>
       </tbody>

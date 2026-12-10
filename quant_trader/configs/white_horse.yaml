@@ -1,4 +1,4 @@
-start_date: '2022-01-01'
+start_date: '2017-09-18'
 end_date: '2026-12-08'
 initial_capital: 1000000.0
 benchmark: 000300.SH
@@ -311,7 +311,6 @@ universe_file: null
 frequency: 1d
 strategy: white_horse
 strategy_params:
-  # 需与下载基本面时使用的指数代码一致（000300.SH -> 000300）
   index_symbol: 000300.SH
   num_stock_bull: 12
   num_stock_bear: 3
@@ -328,7 +327,6 @@ strategy_params:
   cold_threshold: 0.2
   hot_threshold_bull: 0.5
   hot_threshold_bear: 0.9
-  # 基本面快照目录；策略按 index_symbol 选择 fundamentals_{指数代码}_*.csv
   fundamental_dir: data_fundamentals
 data:
   source: xueqiu
@@ -346,6 +344,7 @@ risk:
   max_position_pct: 0.3
   max_total_position_pct: 1.0
   max_drawdown_stop: 0.3
+  drawdown_cooldown_days: 20
   stop_loss_pct: null
   take_profit_pct: null
 report_dir: reports

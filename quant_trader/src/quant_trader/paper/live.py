@@ -275,7 +275,10 @@ def run_live(
                     if new_signal_day:
                         session.log(f"当日信号完成：待成交 {len(core.pending)} 笔")
 
-            core.risk.update_equity(core.account.total_value)
+            core.risk.update_equity(
+                core.account.total_value,
+                now.date() if trading else None,
+            )
             session.update_from_account(now, core.account)
             session.persist()
             next_run = time.time() + interval

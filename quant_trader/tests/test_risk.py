@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 from quant_trader.config import RiskConfig
 from quant_trader.data.models import Order, OrderSide
 from quant_trader.risk.manager import RiskManager
@@ -40,3 +42,57 @@ def test_stop_loss_trigger() -> None:
     assert rm.check_stop(-0.06) == "止损"
     assert rm.check_stop(0.25) == "止盈"
     assert rm.check_stop(0.0) is None
+
+
+def test_drawdown_cooldown_resumes() -> None:
+    rm = RiskManager(RiskConfig(max_drawdown_stop=0.1, drawdown_cooldown_days=2))
+    day = date(2026, 1, 5)
+    rm.update_equity(100_000, day)
+    rm.update_equity(85_000, day + timedelta(days=1))  # 回撤 15%，熔断
+    assert rm.halted
+    # 同日多次调用不重复计数
+    rm.update_equity(85_000, day + timedelta(days=1))
+    assert rm.halted
+    rm.update_equity(85_000, day + timedelta(days=2))  # 第 1 个冷却交易日
+    assert rm.halted
+    rm.update_equity(85_000, day + timedelta(days=3))  # 第 2 个冷却交易日，恢复
+    assert not rm.halted
+    order = Order("4", "000001.SZ", OrderSide.BUY, 100)
+    decision = rm.check_order(order, total_value=85_000, position_value=0, current_price=10.0)
+    assert decision.approved
+
+
+def test_drawdown_halt_without_day_stays_halted() -> None:
+    rm = RiskManager(RiskConfig(max_drawdown_stop=0.1, drawdown_cooldown_days=2))
+    day = date(2026, 1, 5)
+    rm.update_equity(100_000, day)
+    rm.update_equity(85_000, day + timedelta(days=1))
+    assert rm.halted
+    # 不传日期（非交易时段）不推进冷却
+    for _ in range(5):
+        rm.update_equity(85_000)
+    assert rm.halted
+
+
+def test_drawdown_zero_cooldown_stays_halted() -> None:
+    rm = RiskManager(RiskConfig(max_drawdown_stop=0.1, drawdown_cooldown_days=0))
+    day = date(2026, 1, 5)
+    rm.update_equity(100_000, day)
+    rm.update_equity(85_000, day + timedelta(days=1))
+    assert rm.halted
+    for offset in range(2, 60):
+        rm.update_equity(85_000, day + timedelta(days=offset))
+    assert rm.halted
+
+
+def test_drawdown_resume_resets_peak() -> None:
+    rm = RiskManager(RiskConfig(max_drawdown_stop=0.1, drawdown_cooldown_days=1))
+    day = date(2026, 1, 5)
+    rm.update_equity(100_000, day)
+    rm.update_equity(85_000, day + timedelta(days=1))
+    assert rm.halted
+    rm.update_equity(85_000, day + timedelta(days=2))
+    assert not rm.halted
+    # 峰值已重置为恢复时的净值，同一净值不会因旧峰值再次熔断
+    rm.update_equity(85_000, day + timedelta(days=3))
+    assert not rm.halted

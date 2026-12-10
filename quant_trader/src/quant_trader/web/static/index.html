@@ -366,7 +366,7 @@
             <div class="card-head">
               <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断与个股止损止盈</p></div>
             </div>
-            <div class="form-grid five">
+            <div class="form-grid six">
               <label class="field">
                 <span>单票最大仓位</span>
                 <input type="number" id="cfgMaxPosition" step="0.05" min="0" max="1">
@@ -378,6 +378,10 @@
               <label class="field">
                 <span>最大回撤熔断</span>
                 <input type="number" id="cfgMaxDrawdown" step="0.05" min="0" max="1">
+              </label>
+              <label class="field">
+                <span>熔断冷却（交易日）</span>
+                <input type="number" id="cfgDrawdownCooldown" step="1" min="0" max="250">
               </label>
               <label class="field">
                 <span>个股止损（可空）</span>
@@ -625,6 +629,10 @@
                 <label class="field">
                   <span>最大回撤熔断</span>
                   <input type="number" id="paperMaxDrawdown" step="0.05" min="0" max="1">
+                </label>
+                <label class="field">
+                  <span>熔断冷却（交易日）</span>
+                  <input type="number" id="paperDrawdownCooldown" step="1" min="0" max="250">
                 </label>
                 <label class="field">
                   <span>个股止损（可空）</span>

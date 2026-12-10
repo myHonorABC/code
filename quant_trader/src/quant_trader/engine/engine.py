@@ -338,7 +338,7 @@ class BacktestEngine:
             # 5. 日终结算与快照
             self.account.settle()
             snap = self.account.snapshot(dt)
-            self.risk.update_equity(snap.total_value)
+            self.risk.update_equity(snap.total_value, dt.date())
             done_days += 1
 
             fast_forwarding = (

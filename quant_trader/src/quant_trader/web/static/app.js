@@ -372,6 +372,7 @@ function populateConfig(config) {
   setValue('cfgMaxPosition', risk.max_position_pct);
   setValue('cfgMaxTotalPosition', risk.max_total_position_pct);
   setValue('cfgMaxDrawdown', risk.max_drawdown_stop);
+  setValue('cfgDrawdownCooldown', risk.drawdown_cooldown_days);
   setValue('cfgStopLoss', risk.stop_loss_pct);
   setValue('cfgTakeProfit', risk.take_profit_pct);
 }
@@ -455,6 +456,7 @@ function collectConfig() {
       max_position_pct: numberValue('cfgMaxPosition', { label: '单票最大仓位' }),
       max_total_position_pct: numberValue('cfgMaxTotalPosition', { label: '总仓位上限' }),
       max_drawdown_stop: numberValue('cfgMaxDrawdown', { label: '最大回撤熔断' }),
+      drawdown_cooldown_days: numberValue('cfgDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('cfgStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('cfgTakeProfit', { optional: true, label: '个股止盈' }),
     },
@@ -1315,6 +1317,7 @@ function populatePaperFromConfig(config) {
   setValue('paperMaxPosition', risk.max_position_pct);
   setValue('paperMaxTotalPosition', risk.max_total_position_pct);
   setValue('paperMaxDrawdown', risk.max_drawdown_stop);
+  setValue('paperDrawdownCooldown', risk.drawdown_cooldown_days);
   setValue('paperStopLoss', risk.stop_loss_pct);
   setValue('paperTakeProfit', risk.take_profit_pct);
 
@@ -1399,6 +1402,7 @@ function collectPaperConfig() {
       max_position_pct: numberValue('paperMaxPosition', { label: '单票最大仓位' }),
       max_total_position_pct: numberValue('paperMaxTotalPosition', { label: '总仓位上限' }),
       max_drawdown_stop: numberValue('paperMaxDrawdown', { label: '最大回撤熔断' }),
+      drawdown_cooldown_days: numberValue('paperDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('paperStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('paperTakeProfit', { optional: true, label: '个股止盈' }),
     },

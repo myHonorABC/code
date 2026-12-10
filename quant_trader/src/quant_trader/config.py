@@ -58,6 +58,11 @@ class RiskConfig(BaseModel):
     max_position_pct: float = Field(0.2, description="单票最大仓位占比")
     max_total_position_pct: float = Field(0.95, description="总仓位上限")
     max_drawdown_stop: float = Field(0.2, description="最大回撤熔断阈值")
+    drawdown_cooldown_days: int = Field(
+        20,
+        ge=0,
+        description="回撤熔断后暂停开仓的交易日数，0 表示永久熔断",
+    )
     stop_loss_pct: float | None = Field(None, description="个股止损比例")
     take_profit_pct: float | None = Field(None, description="个股止盈比例")
 
