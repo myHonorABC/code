@@ -531,3 +531,38 @@ td .link { font-weight: 600; }
 @media (max-width: 720px) {
   .calendar-cell { min-height: 34px; padding: 4px 5px; font-size: 12px; }
 }
+
+/* ---------------- Strategy docs ---------------- */
+.docs-general { margin-bottom: 18px; }
+.docs-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 18px; align-items: start; }
+.docs-nav { padding: 16px; }
+.docs-nav .card-head { margin-bottom: 12px; }
+.docs-nav-list { display: flex; flex-direction: column; gap: 6px; }
+.docs-nav-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.docs-nav-item:hover { background: #f5f7fb; }
+.docs-nav-item.active { background: var(--primary-soft); color: var(--primary); }
+.docs-nav-item strong { font-size: 13px; }
+.docs-nav-item span { color: var(--muted); font-size: 11.5px; }
+.docs-nav-item.active span { color: var(--primary); opacity: 0.8; }
+.docs-content .card { padding: 22px; }
+.doc-h { margin: 20px 0 8px; font-size: 13.5px; }
+.doc-h:first-of-type { margin-top: 4px; }
+.doc-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 20px; color: #374151; font-size: 13px; }
+.doc-list li::marker { color: var(--primary); }
+.doc-text { color: #374151; font-size: 13px; }
+.doc-note { margin-top: 10px; color: var(--muted); font-size: 12.5px; }
+@media (max-width: 1000px) {
+  .docs-layout { grid-template-columns: 1fr; }
+}

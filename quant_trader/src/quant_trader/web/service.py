@@ -35,6 +35,7 @@ from quant_trader.engine.engine import BacktestEngine
 from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
+from quant_trader.web.strategy_docs import build_strategy_docs
 
 _FUND_NEW_RE = re.compile(r"^fundamentals_(\d{6})_(\d{4}-\d{2}-\d{2})$")
 _FUND_OLD_RE = re.compile(r"^fundamentals_(\d{4}-\d{2}-\d{2})$")
@@ -482,6 +483,113 @@ STRATEGY_META: list[dict[str, Any]] = [
             },
         ],
     },
+    {
+        "name": "multi_factor",
+        "label": "多因子指数增强",
+        "description": "沪深300 成分股内按月做价值、质量、成长、动量、低波打分，选前 20 只等权持有。",
+        "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
+            {
+                "name": "fundamental_dir",
+                "label": "基本面目录",
+                "default": "data_fundamentals",
+                "type": "text",
+            },
+            {
+                "name": "num_stocks",
+                "label": "持仓股票数",
+                "default": 20,
+                "min": 5,
+                "max": 50,
+                "step": 1,
+            },
+            {
+                "name": "rebalance_days",
+                "label": "调仓间隔（交易日）",
+                "default": 20,
+                "min": 5,
+                "max": 60,
+                "step": 1,
+            },
+            {
+                "name": "momentum_days",
+                "label": "动量回看天数",
+                "default": 60,
+                "min": 20,
+                "max": 250,
+                "step": 1,
+            },
+            {
+                "name": "momentum_skip",
+                "label": "动量跳过最近天数",
+                "default": 0,
+                "min": 0,
+                "max": 60,
+                "step": 1,
+            },
+            {
+                "name": "vol_days",
+                "label": "波动率窗口",
+                "default": 60,
+                "min": 20,
+                "max": 250,
+                "step": 1,
+            },
+            {
+                "name": "w_value",
+                "label": "价值因子权重",
+                "default": 0.25,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "w_quality",
+                "label": "质量因子权重",
+                "default": 0.30,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "w_growth",
+                "label": "成长因子权重",
+                "default": 0.15,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "w_momentum",
+                "label": "动量因子权重",
+                "default": 0.20,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "w_lowvol",
+                "label": "低波因子权重",
+                "default": 0.10,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "weight",
+                "label": "总仓位上限",
+                "default": 0.95,
+                "min": 0.1,
+                "max": 1.0,
+                "step": 0.05,
+            },
+        ],
+    },
 ]
 
 _STATUS_TEXT = {"pending": "排队中", "running": "执行中", "success": "已完成", "error": "失败"}
@@ -777,6 +885,12 @@ class WebService:
 
         return [dict(meta) for meta in STRATEGY_META if meta["name"] in _REGISTRY]
 
+    def list_strategy_docs(self) -> dict[str, Any]:
+        """返回策略说明文档（合并策略元数据）。"""
+
+        meta = [dict(item) for item in STRATEGY_META if item["name"] in _REGISTRY]
+        return build_strategy_docs(meta)
+
     def build_config(self, payload: dict[str, Any]) -> BacktestConfig:
         """由前端 JSON 构建并校验配置。"""
 
@@ -806,6 +920,30 @@ class WebService:
             for path in sorted(self.configs_dir.iterdir())
             if path.is_file() and path.suffix.lower() in {".yaml", ".yml"}
         ]
+
+    def config_labels(self) -> dict[str, str]:
+        """配置名 -> 中文展示名（按配置内的策略与指数变体推导）。"""
+
+        labels = {item["name"]: item.get("label", item["name"]) for item in STRATEGY_META}
+        result: dict[str, str] = {}
+        used: set[str] = set()
+        for name in self.list_configs():
+            path = self.configs_dir / f"{name}.yaml"
+            if not path.exists():
+                alt = self.configs_dir / f"{name}.yml"
+                path = alt if alt.exists() else path
+            try:
+                cfg = load_config(path)
+                label = labels.get(cfg.strategy, name)
+            except Exception:  # noqa: BLE001 - 配置损坏或缺失时退回文件名
+                label = name
+            if name.endswith("_csi500") and "中证500" not in label:
+                label = f"{label}（中证500）"
+            if label in used:
+                label = f"{label}（{name}）"
+            used.add(label)
+            result[name] = label
+        return result
 
     def save_config(self, name: str, payload: dict[str, Any]) -> str:
         """校验并保存配置为 YAML 文件，返回实际文件名（不含后缀）。"""
@@ -1413,6 +1551,7 @@ class WebService:
             "strategies": self.list_strategies(),
             "default_config": self.default_config(),
             "configs": self.list_configs(),
+            "config_labels": self.config_labels(),
             "data": self.list_data(),
             "reports": self.list_reports(),
             "paper_sessions": self.list_paper_sessions(),

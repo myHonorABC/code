@@ -1,0 +1,49 @@
+# 多因子指数增强（中证500 池）：与沪深300 版本相同的因子与权重，
+# 仅把标的池与基本面快照切到中证500，index_symbol 必须同步改为 000905.SH，
+# 否则会出现标的池与基本面快照无交集、0 成交。
+start_date: '2017-09-18'
+end_date: '2026-12-10'
+initial_capital: 1000000.0
+benchmark: 000905.SH
+benchmarks:
+- 000300.SH
+universe: []
+universe_file: universe_000905.txt
+frequency: 1d
+strategy: multi_factor
+strategy_params:
+  index_symbol: 000905.SH
+  fundamental_dir: data_fundamentals
+  num_stocks: 20
+  rebalance_days: 20
+  momentum_days: 120
+  momentum_skip: 0
+  vol_days: 60
+  w_value: 0.40
+  w_quality: 0.25
+  w_growth: 0.10
+  w_momentum: 0.15
+  w_lowvol: 0.10
+  ma_days: 200
+  use_market_filter: 'false'
+  weight: 0.95
+data:
+  source: xueqiu
+  cache_dir: data_cache
+  adjust: qfq
+  token: null
+  st_periods: []
+cost:
+  commission_rate: 0.00025
+  min_commission: 5.0
+  stamp_tax_rate: 0.0005
+  transfer_fee_rate: 0.00001
+  slippage_bps: 2.0
+risk:
+  max_position_pct: 0.1
+  max_total_position_pct: 0.95
+  max_drawdown_stop: 1.0
+  drawdown_cooldown_days: 20
+  stop_loss_pct: null
+  take_profit_pct: null
+report_dir: reports

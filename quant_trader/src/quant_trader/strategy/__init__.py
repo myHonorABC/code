@@ -4,6 +4,7 @@ from quant_trader.strategy.base import Strategy, StrategyContext, register_strat
 from quant_trader.strategy import (  # noqa: F401  触发内置策略注册
     builtin,
     industry_rotation,
+    multi_factor,
     stock_trend,
     value_rsrs,
     white_horse,

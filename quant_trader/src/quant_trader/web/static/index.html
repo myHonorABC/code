@@ -34,6 +34,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 16V9m4 7v-3m4 3V7"/></svg>
         <span>回测报告</span>
       </button>
+      <button class="nav-item" data-tab="docs" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2Z"/><path d="M14 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></svg>
+        <span>策略说明</span>
+      </button>
       <button class="nav-item" data-tab="paper" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
         <span>模拟交易</span>
@@ -490,6 +494,14 @@
           </div>
         </div>
         <div class="table-wrap" id="reportsTableWrap"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-docs">
+      <div class="card docs-general" id="docsGeneral"></div>
+      <div class="docs-layout">
+        <aside class="card docs-nav" id="docsNav"></aside>
+        <div class="docs-content" id="docsContent"></div>
       </div>
     </section>
 

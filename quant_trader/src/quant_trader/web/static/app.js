@@ -22,6 +22,10 @@ const TABS = {
     title: '回测报告',
     desc: '查看绩效指标、净值曲线、回撤曲线与成交明细。',
   },
+  docs: {
+    title: '策略说明',
+    desc: '查看每个策略的定位、交易逻辑、参数、历史回测参考与使用注意事项。',
+  },
   paper: {
     title: '模拟交易',
     desc: '配置参数后启动日线回放或实时行情模拟，实时监控持仓、成交与净值。',
@@ -54,10 +58,12 @@ const state = {
   lastResult: null,
   trades: [],
   universeFiles: [],
+  configLabels: {},
   activeTab: 'download',
   paper: { session: null, timer: null, selected: new Set(), history: [], quoteSignature: '' },
   report: { selected: new Set(), items: [] },
   calendar: { month: '' },
+  docs: null,
 };
 
 /* ------------------------------------------------------------------ 基础工具 */
@@ -182,6 +188,81 @@ function switchTab(name) {
   }
 }
 
+/* ------------------------------------------------------------------ 策略说明 */
+async function loadStrategyDocs() {
+  try {
+    state.docs = await api('/api/strategy-docs');
+    renderStrategyDocs();
+  } catch (error) {
+    $('docsContent').innerHTML = `<div class="card empty-mini">策略说明加载失败：${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function renderStrategyDocs() {
+  const docs = state.docs;
+  if (!docs) return;
+  const general = docs.general || { items: [] };
+  $('docsGeneral').innerHTML = `
+    <div class="card-head">
+      <div><h2>${escapeHtml(general.title || '通用约定')}</h2><p class="sub">所有策略共用的交易规则与风险提示</p></div>
+    </div>
+    <ul class="doc-list">${(general.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
+
+  const strategies = docs.strategies || [];
+  $('docsNav').innerHTML = `
+    <div class="card-head"><div><h2>策略列表</h2><p class="sub">共 ${strategies.length} 个</p></div></div>
+    <div class="docs-nav-list">${strategies.map((item) => `
+      <button class="docs-nav-item" type="button" data-doc="${escapeHtml(item.name)}">
+        <strong>${escapeHtml(item.label)}</strong>
+        <span>${escapeHtml(item.tagline || '')}</span>
+      </button>`).join('')}</div>`;
+  if (strategies.length) showStrategyDoc(strategies[0].name);
+}
+
+function showStrategyDoc(name) {
+  const docs = state.docs;
+  if (!docs) return;
+  const doc = (docs.strategies || []).find((item) => item.name === name);
+  if (!doc) return;
+  $$('.docs-nav-item').forEach((item) => {
+    item.classList.toggle('active', item.dataset.doc === name);
+  });
+
+  const paramRows = (doc.params || []).map((param) => {
+    const range = param.type === 'text' ? '文本' : `${param.min ?? '—'} ~ ${param.max ?? '—'}`;
+    return `<tr><td>${escapeHtml(param.label || param.name)}</td><td>${escapeHtml(param.name)}</td><td>${escapeHtml(param.default ?? '—')}</td><td>${range}</td></tr>`;
+  }).join('');
+
+  const results = doc.results;
+  const resultBlock = results ? `
+    <h3 class="doc-h">历史回测参考</h3>
+    <p class="sub">${escapeHtml(results.range || '')}</p>
+    <div class="table-wrap"><table><tbody>${(results.metrics || []).map(([key, value]) => `<tr><td>${escapeHtml(key)}</td><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody></table></div>
+    ${results.note ? `<p class="doc-note">${escapeHtml(results.note)}</p>` : ''}` : '';
+
+  const configs = (doc.configs || []).map((item) => `<code>${escapeHtml(item)}</code>`).join('、');
+  $('docsContent').innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="report-title-line"><h2>${escapeHtml(doc.label)}</h2><span class="tag">${escapeHtml(doc.tagline || '')}</span></div>
+          <p class="sub">${escapeHtml(doc.summary || '')}</p>
+        </div>
+      </div>
+      <h3 class="doc-h">交易逻辑</h3>
+      <ol class="doc-list">${(doc.logic || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ol>
+      <h3 class="doc-h">数据与标的</h3>
+      <p class="doc-text">${escapeHtml(doc.data || '')}</p>
+      <h3 class="doc-h">参数</h3>
+      <div class="table-wrap"><table><thead><tr><th>参数</th><th>名称</th><th>默认值</th><th>取值范围</th></tr></thead><tbody>${paramRows || '<tr><td colspan="4">—</td></tr>'}</tbody></table></div>
+      ${resultBlock}
+      <h3 class="doc-h">注意事项</h3>
+      <ul class="doc-list">${(doc.caveats || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+      <h3 class="doc-h">配置文件</h3>
+      <p class="doc-text">${configs || '—'}</p>
+    </div>`;
+}
+
 /* ------------------------------------------------------------------ 初始化 */
 async function init() {
   bindEvents();
@@ -190,6 +271,7 @@ async function init() {
     setServerState(true);
     state.strategies = boot.strategies || [];
     state.configs = boot.configs || [];
+    state.configLabels = boot.config_labels || {};
     state.defaultConfig = boot.default_config || null;
 
     $('rootPill').textContent = `工作目录：${boot.root}`;
@@ -201,11 +283,12 @@ async function init() {
       syncDownloadFromConfig(state.defaultConfig);
       populatePaperFromConfig(state.defaultConfig);
     }
-    fillConfigSelect(state.configs);
+    fillConfigSelect(state.configs, state.configLabels);
     fillPaperStrategySelect();
     renderDataTable(boot.data || []);
     renderReportsTable(boot.reports || []);
     renderPaperHistory(boot.paper_sessions || []);
+    loadStrategyDocs();
     loadUniverseFiles();
     loadFundamentalFiles();
     if (boot.last_result) renderReport(boot.last_result);
@@ -224,6 +307,11 @@ async function init() {
 function bindEvents() {
   $$('.nav-item').forEach((item) => {
     item.addEventListener('click', () => switchTab(item.dataset.tab));
+  });
+
+  $('docsNav').addEventListener('click', (event) => {
+    const button = event.target.closest('.docs-nav-item');
+    if (button) showStrategyDoc(button.dataset.doc);
   });
 
   $('downloadForm').addEventListener('submit', handleDownload);
@@ -304,10 +392,10 @@ function fillStrategySelect() {
     .join('');
 }
 
-function fillConfigSelect(names, selected = '') {
+function fillConfigSelect(names, labels = {}, selected = '') {
   const select = $('configSelect');
   select.innerHTML = `<option value="">— 选择 YAML —</option>${names
-    .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
+    .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(labels[name] || name)}</option>`)
     .join('')}`;
   if (selected) select.value = selected;
 }
@@ -505,7 +593,8 @@ async function saveConfig() {
       body: JSON.stringify({ name, config }),
     });
     state.configs = result.configs || [];
-    fillConfigSelect(state.configs, result.name);
+    state.configLabels = result.config_labels || state.configLabels;
+    fillConfigSelect(state.configs, state.configLabels, result.name);
     setValue('configName', result.name);
     toast(`配置已保存到 configs/${result.name}.yaml`, 'success');
   } catch (error) {

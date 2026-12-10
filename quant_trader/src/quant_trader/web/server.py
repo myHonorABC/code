@@ -137,6 +137,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/strategies":
                 self._send_json(self.server.service.list_strategies())
                 return
+            if path == "/api/strategy-docs":
+                self._send_json(self.server.service.list_strategy_docs())
+                return
             if path == "/api/configs":
                 self._send_json(self.server.service.list_configs())
                 return
@@ -223,7 +226,11 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 config = payload.get("config") or {}
                 saved = service.save_config(name, config)
                 self._send_json(
-                    {"name": saved, "configs": service.list_configs()},
+                    {
+                        "name": saved,
+                        "configs": service.list_configs(),
+                        "config_labels": service.config_labels(),
+                    },
                     HTTPStatus.CREATED,
                 )
                 return
