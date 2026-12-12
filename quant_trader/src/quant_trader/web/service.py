@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
@@ -183,6 +184,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "name": "fundamental_dir",
                 "label": "基本面目录",
                 "default": "data_fundamentals_pit",
+                "type": "text",
+            },
+            {
+                "name": "exclude_board",
+                "label": "剔除科创板/北交所 true/false",
+                "default": "true",
                 "type": "text",
             },
             {
@@ -1167,7 +1174,11 @@ class WebService:
                     "mtime": stat.st_mtime,
                 }
             )
-        items.sort(key=lambda item: item["mtime"], reverse=True)
+        order = self._load_order()
+        order_index = {nm: i for i, nm in enumerate(order)}
+        fallback = len(order_index)
+        # 单一排序出口：用户自定义顺序优先，未排序的按修改时间倒序
+        items.sort(key=lambda item: (order_index.get(item["name"], fallback), -item["mtime"]))
         for item in items:
             item.pop("mtime", None)
         return items
@@ -1202,6 +1213,7 @@ class WebService:
         path.unlink(missing_ok=True)
         with self._report_lock:
             self._report_files.pop(path.name, None)
+            self._remove_from_order(path.name)
         return {"name": path.name, "deleted": True}
 
     def batch_delete_reports(self, names: list[str]) -> dict[str, Any]:
@@ -1221,6 +1233,98 @@ class WebService:
             else:
                 result["succeeded"].append(Path(name).name)
         return result
+
+    def rename_report(self, name: str, new_name: str) -> dict[str, Any]:
+        """重命名 HTML 报告，便于给历史报告起有意义的名字、避免被覆盖。
+
+        仅允许同目录内纯文件名重命名，禁止路径穿越；目标文件已存在时拒绝覆盖。
+        """
+
+        path = self.resolve_report(name)
+        target = (new_name or "").strip()
+        if not target:
+            raise ValueError("新文件名不能为空")
+        if not target.lower().endswith(".html"):
+            target = target + ".html"
+        # 只允许纯文件名，杜绝 ../ 或子目录穿越
+        if Path(target).name != target or target in {".", ".."}:
+            raise ValueError("新文件名不合法，不能包含路径分隔符")
+        if target.lower() == path.name.lower():
+            raise ValueError("新文件名与原文件名相同")
+        dest = path.with_name(target)
+        if dest.exists():
+            raise FileExistsError(f"目标文件已存在: {target}")
+        path.rename(dest)
+        with self._report_lock:
+            self._report_files.pop(path.name, None)
+            self._report_files[dest.name] = dest
+            self._replace_in_order(path.name, dest.name)
+        return {"old_name": path.name, "new_name": dest.name, "renamed": True}
+
+    # ------------------------------------------------------------------ 报告排序
+    def _order_file(self) -> Path:
+        return self.resolve_path("reports") / ".report_order.json"
+
+    def _load_order(self) -> list[str]:
+        f = self._order_file()
+        if not f.is_file():
+            return []
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [str(x) for x in data if isinstance(x, str)]
+
+    def _save_order(self, names: list[str]) -> None:
+        f = self._order_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(names, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _remove_from_order(self, name: str) -> None:
+        order = self._load_order()
+        if name in order:
+            self._save_order([n for n in order if n != name])
+
+    def _replace_in_order(self, old: str, new: str) -> None:
+        order = self._load_order()
+        if old in order:
+            self._save_order([new if n == old else n for n in order])
+
+    def move_report(self, name: str, action: str) -> dict[str, Any]:
+        """调整报告顺序：up / down / top / bottom，持久化到 .report_order.json。"""
+
+        path = self.resolve_report(name)
+        action = (action or "").strip().lower()
+        if action not in {"up", "down", "top", "bottom"}:
+            raise ValueError(f"不支持的移动操作: {action}")
+        reports_dir = self.resolve_path("reports")
+        existing = {p.name for p in reports_dir.glob("*.html") if p.is_file()}
+        with self._report_lock:
+            # 合并：用户已排的（仍存在）保持顺序，新增报告按时间倒序追加
+            saved_valid = [n for n in self._load_order() if n in existing]
+            new_files = sorted(
+                (n for n in existing if n not in saved_valid),
+                key=lambda n: (reports_dir / n).stat().st_mtime,
+                reverse=True,
+            )
+            merged = saved_valid + new_files
+            if path.name not in merged:
+                merged.append(path.name)
+            idx = merged.index(path.name)
+            if action == "up" and idx > 0:
+                merged[idx], merged[idx - 1] = merged[idx - 1], merged[idx]
+            elif action == "down" and idx < len(merged) - 1:
+                merged[idx], merged[idx + 1] = merged[idx + 1], merged[idx]
+            elif action == "top":
+                merged.pop(idx)
+                merged.insert(0, path.name)
+            elif action == "bottom":
+                merged.pop(idx)
+                merged.append(path.name)
+            self._save_order(merged)
+        return {"name": path.name, "action": action, "order": merged}
 
     def _last_result_value(self) -> dict[str, Any] | None:
         with self._result_lock:

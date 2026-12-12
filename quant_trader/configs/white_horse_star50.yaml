@@ -1,0 +1,49 @@
+start_date: '2020-07-23'
+end_date: '2026-12-10'
+initial_capital: 1000000.0
+benchmark: 000688.SH
+benchmarks:
+- 000688.SH
+universe: []
+universe_file: universe_000688.txt
+frequency: 1d
+strategy: white_horse
+strategy_params:
+  index_symbol: 000688.SH
+  exclude_board: false
+  num_stock_bull: 12
+  num_stock_bear: 3
+  pool_depth: 80
+  momentum_days: 20
+  momentum_cap: 0.25
+  momentum_cap_bear: 0.105
+  min_r_sq: 0.3
+  drop_low: 0.3
+  drop_high: 0.05
+  temperature_window: 220
+  ma_short: 100
+  ma_long: 200
+  cold_threshold: 0.2
+  hot_threshold_bull: 0.5
+  hot_threshold_bear: 0.9
+  fundamental_dir: data_fundamentals_pit
+data:
+  source: xueqiu
+  cache_dir: data_cache
+  adjust: qfq
+  token: null
+  st_periods: []
+cost:
+  commission_rate: 0.00025
+  min_commission: 5.0
+  stamp_tax_rate: 0.0005
+  transfer_fee_rate: 1.0e-05
+  slippage_bps: 2.0
+risk:
+  max_position_pct: 0.3
+  max_total_position_pct: 1.0
+  max_drawdown_stop: 0.3
+  drawdown_cooldown_days: 20
+  stop_loss_pct: null
+  take_profit_pct: null
+report_dir: reports

@@ -263,6 +263,18 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                     self._discard_body()
                     self._send_json(service.delete_report(parts[0]))
                     return
+                if len(parts) == 2 and parts[1] == "rename":
+                    payload = self._read_json()
+                    self._send_json(
+                        service.rename_report(parts[0], str(payload.get("new_name") or ""))
+                    )
+                    return
+                if len(parts) == 2 and parts[1] == "move":
+                    payload = self._read_json()
+                    self._send_json(
+                        service.move_report(parts[0], str(payload.get("action") or ""))
+                    )
+                    return
             if path.startswith("/api/paper/"):
                 parts = path[len("/api/paper/") :].split("/")
                 if len(parts) == 2 and parts[1] == "delete":

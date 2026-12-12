@@ -100,6 +100,14 @@ class WhiteHorseStrategy(Strategy):
         self.cold_threshold = float(p.get("cold_threshold", 0.20))
         self.hot_threshold_bull = float(p.get("hot_threshold_bull", 0.50))
         self.hot_threshold_bear = float(p.get("hot_threshold_bear", 0.90))
+        raw = p.get("exclude_board", True)
+        self.exclude_board = str(raw).strip().lower() not in (
+            "false",
+            "0",
+            "no",
+            "off",
+            "",
+        )
 
         self._store = FundamentalStore(
             str(p.get("fundamental_dir", "data_fundamentals_pit")),
@@ -209,7 +217,8 @@ class WhiteHorseStrategy(Strategy):
         candidates = {
             bare_code(sym): sym
             for sym in self.ctx.feed.symbols
-            if sym != self.index_symbol and not _is_excluded_board(bare_code(sym))
+            if sym != self.index_symbol
+            and (not self.exclude_board or not _is_excluded_board(bare_code(sym)))
         }
         df = fund[fund.index.isin(candidates)].copy()
         df = df[(df["pb_ratio"] > 0) & (df["net_profit"] > 0)]

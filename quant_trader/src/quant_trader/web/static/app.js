@@ -1155,6 +1155,10 @@ function renderReportsTable(items) {
         <td>${escapeHtml(item.created_at || '—')}</td>
         <td>
           <a class="link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">打开报告</a>
+          <button class="btn small ghost" type="button" data-report-move="top" data-report-name="${name}" title="置顶">置顶</button>
+          <button class="btn small ghost" type="button" data-report-move="up" data-report-name="${name}" title="上移">↑</button>
+          <button class="btn small ghost" type="button" data-report-move="down" data-report-name="${name}" title="下移">↓</button>
+          <button class="btn small ghost" type="button" data-report-rename="${name}">重命名</button>
           <button class="btn small ghost" type="button" data-report-name="${name}">删除</button>
         </td>
       </tr>`;
@@ -1202,6 +1206,16 @@ function handleReportHistoryCheck(event) {
 }
 
 function handleReportHistoryClick(event) {
+  const moveBtn = event.target.closest('[data-report-move]');
+  if (moveBtn) {
+    moveReport(moveBtn.dataset.reportName, moveBtn.dataset.reportMove);
+    return;
+  }
+  const renameBtn = event.target.closest('[data-report-rename]');
+  if (renameBtn) {
+    renameReport(renameBtn.dataset.reportRename);
+    return;
+  }
   const button = event.target.closest('[data-report-name]');
   if (!button) return;
   deleteReport(button.dataset.reportName);
@@ -1217,6 +1231,38 @@ async function deleteReport(name) {
     state.report.selected.delete(name);
     await fetchReports();
     toast('报告已删除', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function renameReport(name) {
+  const input = window.prompt('请输入新的报告文件名（.html 后缀可省略）：', name);
+  if (input === null) return;
+  const newName = input.trim();
+  if (!newName) {
+    toast('文件名不能为空', 'warn');
+    return;
+  }
+  try {
+    await api(`/api/reports/${encodeURIComponent(name)}/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ new_name: newName }),
+    });
+    await fetchReports();
+    toast('报告已重命名', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function moveReport(name, action) {
+  try {
+    await api(`/api/reports/${encodeURIComponent(name)}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    await fetchReports();
   } catch (error) {
     toast(error.message, 'error');
   }
