@@ -1,29 +1,19 @@
-"""基本面数据快照加载。
+"""按实际公告日加载逐股 PIT 基本面数据。
 
-数据由 ``scripts/fetch_fundamentals.py`` 预先抓取为季度快照 CSV，回测时
-按日期读取最近一期，避免回测过程联网。
+数据由 ``scripts/fetch_fundamentals.py`` 预先抓取，回测过程不联网。
 
 文件约定::
 
-    data_fundamentals/fundamentals_{指数代码}_YYYY-MM-DD.csv
-    code,pb_ratio,roa,inc_return,profit_yoy,cash_flow_ratio,net_profit
+    data_fundamentals_pit/fundamentals_pit.csv
+    code,report_end,announce_date,pb_ratio,roa,inc_return,profit_yoy,cash_flow_ratio,net_profit
 
-旧版文件 ``fundamentals_YYYY-MM-DD.csv`` 仍兼容，并视为 000300（沪深300）。
-
-- ``code``：6 位股票代码（也兼容 ``000001.SZ`` 形式，内部统一为 6 位）
-- ``roa``：净资产收益率（akshare 无 ROA 时的替代口径，见抓取脚本说明）
-- ``inc_return``：营业收入同比增速（%）
-- ``profit_yoy``：净利润同比增速（%）
-- ``cash_flow_ratio``：每股经营现金流 / 每股收益
-- ``net_profit``：净利润（元），用于剔除亏损公司
-
-快照日期使用“报告期 + 45 天”作为可用日期，避免用到尚未公告的财报。
+每行是一只股票的一个报告期。``announce_date`` 为实际披露日，公告次日才
+对策略可见；每只股票独立使用当时已披露的最新报告期，不使用统一快照日期。
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from datetime import date
 from pathlib import Path
 
@@ -40,9 +30,7 @@ REQUIRED_COLUMNS = [
     "net_profit",
 ]
 
-_DEFAULT_INDEX_CODE = "000300"
-_NEW_NAME_RE = re.compile(r"fundamentals_(\d{6})_(\d{4}-\d{2}-\d{2})\.csv$")
-_OLD_NAME_RE = re.compile(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv$")
+PIT_FILENAME = "fundamentals_pit.csv"
 
 
 def bare_code(code: str) -> str:
@@ -53,85 +41,100 @@ def bare_code(code: str) -> str:
 
 
 class FundamentalStore:
-    """按日期读取最近一期基本面快照，可按指数代码过滤。"""
+    """按交易日返回每只股票当时已公告的最新一期基本面。"""
 
     def __init__(
         self,
-        directory: str | Path = "data_fundamentals",
+        directory: str | Path = "data_fundamentals_pit",
         index_code: str | None = None,
     ) -> None:
         self.directory = Path(directory)
         code = str(index_code).strip() if index_code is not None else ""
         self.index_code = bare_code(code) if code else None
-        # [(快照日期, DataFrame(index=6 位代码))]
-        self._snapshots: list[tuple[date, pd.DataFrame]] = []
+        self._rows: list = []
+        self._dates: list[date] = []
+        self._cursor = 0
+        self._last_dt: date | None = None
+        self._report_ends: dict[str, pd.Timestamp] = {}
+        self._values: dict[str, dict[str, float]] = {}
+        self._current = self._empty_frame()
         self._load_all()
 
+    @staticmethod
+    def _empty_frame() -> pd.DataFrame:
+        frame = pd.DataFrame(columns=REQUIRED_COLUMNS)
+        frame.index = pd.Index([], name="code")
+        return frame
+
+    def _reset_cursor(self) -> None:
+        self._cursor = 0
+        self._report_ends.clear()
+        self._values.clear()
+        self._current = self._empty_frame()
+
     def _load_all(self) -> None:
-        if not self.directory.exists():
-            logger.warning("基本面目录不存在: %s（策略将无法选股）", self.directory)
+        path = self.directory / PIT_FILENAME
+        if not path.exists():
+            logger.warning("基本面长表不存在: %s（策略将无法选股）", path)
             return
-        # 同一日期同时存在新旧文件时，新文件优先
-        chosen: dict[date, tuple[bool, pd.DataFrame]] = {}
-        for path in sorted(self.directory.glob("fundamentals_*.csv")):
-            new_match = _NEW_NAME_RE.search(path.name)
-            if new_match is not None:
-                file_index, date_text = new_match.group(1), new_match.group(2)
-                is_legacy = False
-            else:
-                old_match = _OLD_NAME_RE.search(path.name)
-                if old_match is None:
-                    continue
-                file_index, date_text = None, old_match.group(1)
-                is_legacy = True
+        try:
+            df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
+        except (ValueError, OSError, pd.errors.ParserError) as exc:
+            logger.warning("基本面长表读取失败 %s: %s", path, exc)
+            return
+        required = {"code", "report_end", "announce_date", *REQUIRED_COLUMNS}
+        missing = sorted(required - set(df.columns))
+        if missing:
+            logger.warning("基本面长表缺少列 %s: %s", missing, path)
+            return
 
-            if self.index_code is not None:
-                if file_index is None:
-                    # 旧文件默认来自沪深300，避免被其他指数误用
-                    if self.index_code != _DEFAULT_INDEX_CODE:
-                        continue
-                elif file_index != self.index_code:
-                    continue
+        df["code"] = df["code"].map(bare_code)
+        df["report_end"] = pd.to_datetime(df["report_end"], errors="coerce")
+        df["announce_date"] = pd.to_datetime(df["announce_date"], errors="coerce")
+        df = df.dropna(subset=["code", "report_end", "announce_date"])
+        for col in REQUIRED_COLUMNS:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df["available_date"] = df["announce_date"] + pd.Timedelta(days=1)
+        self._dates = sorted({value.date() for value in df["announce_date"]})
 
-            try:
-                snapshot_date = date.fromisoformat(date_text)
-                df = pd.read_csv(path)
-            except (ValueError, OSError, pd.errors.ParserError) as exc:
-                logger.warning("跳过无效基本面文件 %s: %s", path.name, exc)
-                continue
-            if "code" not in df.columns:
-                logger.warning("基本面文件缺少 code 列: %s", path.name)
-                continue
-            df = df.set_index(df["code"].map(bare_code))
-            df = df.drop(columns=["code"], errors="ignore")
-            for col in REQUIRED_COLUMNS:
-                if col not in df.columns:
-                    df[col] = float("nan")
-            df = df[REQUIRED_COLUMNS].apply(pd.to_numeric, errors="coerce")
-
-            previous = chosen.get(snapshot_date)
-            if previous is not None and previous[0] is False and is_legacy:
-                continue
-            chosen[snapshot_date] = (is_legacy, df)
-
-        self._snapshots = [
-            (snapshot_date, item[1])
-            for snapshot_date, item in sorted(chosen.items())
-        ]
+        columns = ["code", "report_end", "available_date", *REQUIRED_COLUMNS]
+        df = df.drop_duplicates(subset=["code", "report_end"], keep="last")
+        records = df[columns].sort_values(["available_date", "report_end"], kind="stable")
+        self._rows = list(records.itertuples(index=False))
 
     def latest(self, dt: date) -> pd.DataFrame:
-        """返回 ``dt`` 之前（含）最近一期快照，没有则返回空表。"""
+        """返回 ``dt`` 当日可见的数据；公告日当天仍不可见。
 
-        chosen: pd.DataFrame | None = None
-        for snapshot_date, df in self._snapshots:
-            if snapshot_date <= dt:
-                chosen = df
-            else:
+        顺序回测时用游标增量推进，没有新公告时复用同一个 DataFrame；若调用
+        日期回退则重建游标，保证结果与调用顺序无关。
+        """
+
+        if self._last_dt is not None and dt < self._last_dt:
+            self._reset_cursor()
+        self._last_dt = dt
+        timestamp = pd.Timestamp(dt)
+        changed = False
+        while self._cursor < len(self._rows):
+            row = self._rows[self._cursor]
+            if row.available_date > timestamp:
                 break
-        if chosen is None:
-            return pd.DataFrame(columns=REQUIRED_COLUMNS)
-        return chosen
+            current_end = self._report_ends.get(row.code)
+            if current_end is None or row.report_end >= current_end:
+                self._report_ends[row.code] = row.report_end
+                self._values[row.code] = {
+                    col: getattr(row, col) for col in REQUIRED_COLUMNS
+                }
+                changed = True
+            self._cursor += 1
+        if changed:
+            self._current = pd.DataFrame.from_dict(
+                self._values, orient="index", columns=REQUIRED_COLUMNS
+            ).sort_index()
+            self._current.index.name = "code"
+        return self._current
 
     @property
     def dates(self) -> list[date]:
-        return [snapshot_date for snapshot_date, _ in self._snapshots]
+        """已加载记录的实际公告日期。"""
+
+        return list(self._dates)

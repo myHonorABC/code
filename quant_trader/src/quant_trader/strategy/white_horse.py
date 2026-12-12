@@ -102,7 +102,7 @@ class WhiteHorseStrategy(Strategy):
         self.hot_threshold_bear = float(p.get("hot_threshold_bear", 0.90))
 
         self._store = FundamentalStore(
-            str(p.get("fundamental_dir", "data_fundamentals")),
+            str(p.get("fundamental_dir", "data_fundamentals_pit")),
             index_code=self.index_code,
         )
         self._last_month: tuple[int, int] | None = None

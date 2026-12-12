@@ -1,6 +1,6 @@
 # 多因子指数增强（中证500 池）：与沪深300 版本相同的因子与权重，
-# 仅把标的池与基本面快照切到中证500，index_symbol 必须同步改为 000905.SH，
-# 否则会出现标的池与基本面快照无交集、0 成交。
+# 仅切换标的池与过滤指数，基本面长表由全市场共用；index_symbol 必须同步改为
+# 000905.SH，否则市场过滤与标的池不一致。
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -13,7 +13,7 @@ frequency: 1d
 strategy: multi_factor
 strategy_params:
   index_symbol: 000905.SH
-  fundamental_dir: data_fundamentals
+  fundamental_dir: data_fundamentals_pit
   num_stocks: 20
   rebalance_days: 20
   momentum_days: 120

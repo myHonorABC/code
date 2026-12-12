@@ -65,7 +65,7 @@ class MultiFactorStrategy(Strategy):
             "no",
         )
         self._store = FundamentalStore(
-            str(p.get("fundamental_dir", "data_fundamentals")),
+            str(p.get("fundamental_dir", "data_fundamentals_pit")),
             index_code=self.index_code,
         )
         self._counter = 0

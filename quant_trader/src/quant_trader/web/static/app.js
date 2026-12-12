@@ -728,43 +728,40 @@ function syncConfigUniverseToDownload() {
 
 async function loadFundamentalFiles() {
   try {
-    const dir = valueOf('fdOutDir') || 'data_fundamentals';
+    const dir = valueOf('fdOutDir') || 'data_fundamentals_pit';
     const payload = await api(`/api/fundamentals-files?dir=${encodeURIComponent(dir)}`);
     renderFundamentalFiles(payload.items || []);
   } catch (error) {
-    console.warn('基本面快照加载失败', error);
+    console.warn('PIT 基本面数据加载失败', error);
   }
 }
 
 function renderFundamentalFiles(items) {
   const wrap = $('fundTableWrap');
   const rows = items || [];
+  const records = rows.reduce((total, item) => total + Number(item.rows || 0), 0);
   $('fundSummary').textContent = rows.length
-    ? `已下载的基本面快照（${rows.length} 期）`
-    : '已下载的基本面快照';
+    ? `已下载的 PIT 基本面（${fmtNumber(records, 0)} 条记录）`
+    : '已下载的 PIT 基本面';
   if (!rows.length) {
-    wrap.innerHTML = '<div class="empty-mini">暂无基本面快照，请在上方下载。</div>';
+    wrap.innerHTML = '<div class="empty-mini">暂无 PIT 基本面长表，请在上方下载。</div>';
     return;
   }
   const body = rows
     .map(
-      (item) => {
-        const indexLabel = item.index_code
-          ? `${item.index_code}${item.legacy ? '（旧版）' : ''}`
-          : '—';
-        return `<tr>
-        <td>${escapeHtml(indexLabel)}</td>
+      (item) => `<tr>
         <td><strong>${escapeHtml(item.name)}</strong></td>
-        <td>${escapeHtml(item.snapshot_date || '—')}</td>
+        <td>${escapeHtml(item.report_range || '—')}</td>
+        <td>${escapeHtml(item.announce_range || '—')}</td>
         <td class="num">${fmtNumber(item.rows, 0)}</td>
+        <td class="num">${fmtNumber(item.codes, 0)}</td>
         <td class="num">${fmtNumber(item.size_kb, 1)} KB</td>
         <td>${escapeHtml(item.updated_at || '—')}</td>
-      </tr>`;
-      }
+      </tr>`
     )
     .join('');
   wrap.innerHTML = `<table>
-    <thead><tr><th>指数代码</th><th>文件名</th><th>可用日期</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
+    <thead><tr><th>文件名</th><th>报告期范围</th><th>公告日范围</th><th>记录数</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
 }
@@ -1008,7 +1005,7 @@ async function handleFundamentalDownload(event) {
       index_code: $('fdIndexCode').value.trim() || '000300',
       quarters: Number($('fdQuarters').value || 13),
       end: $('fdEnd').value || null,
-      out_dir: $('fdOutDir').value.trim() || 'data_fundamentals',
+      out_dir: $('fdOutDir').value.trim() || 'data_fundamentals_pit',
       universe_file: $('fdUniverse').value.trim() || 'configs/hs300_universe.txt',
     };
     const task = await runTask({
@@ -1026,9 +1023,9 @@ async function handleFundamentalDownload(event) {
     const skipped = Number(result.skipped || 0);
     loadFundamentalFiles();
     loadUniverseFiles();
-    const parts = [`新增 ${count} 期快照`];
-    if (skipped) parts.push(`跳过已存在 ${skipped} 期`);
-    toast(`基本面下载完成：${parts.join('，')}`, 'success');
+    const parts = count ? [`更新 ${count} 个报告期`] : ['PIT 长表已是最新'];
+    if (skipped) parts.push(`跳过已覆盖 ${skipped} 期`);
+    toast(`基本面更新完成：${parts.join('，')}`, 'success');
   } catch (error) {
     toast(error.message, 'error');
   }

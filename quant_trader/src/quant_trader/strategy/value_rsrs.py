@@ -102,7 +102,7 @@ class ValueRsrsStrategy(Strategy):
         self.sell_quantile = min(max(self.sell_quantile, 0.01), self.buy_quantile - 0.01)
         self.stock_num = int(p.get("stock_num", 10))
         self.weight = float(p.get("weight", 0.9))
-        self.fundamental_dir = str(p.get("fundamental_dir", "data_fundamentals"))
+        self.fundamental_dir = str(p.get("fundamental_dir", "data_fundamentals_pit"))
         self._store = FundamentalStore(
             self.fundamental_dir, index_code=bare_code(self.index_symbol)
         )

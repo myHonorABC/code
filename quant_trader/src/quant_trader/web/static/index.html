@@ -139,7 +139,7 @@
         <div class="card-head">
           <div>
             <h2>基本面数据</h2>
-            <p class="sub">下载指定指数成分股与季度财报快照（akshare），供各类基本面策略使用</p>
+            <p class="sub">下载指定指数成分股、季度财报与实际披露日（akshare），供各类基本面策略使用</p>
           </div>
         </div>
         <form id="fundamentalForm" class="form">
@@ -158,7 +158,7 @@
             </label>
             <label class="field">
               <span>输出目录</span>
-              <input type="text" id="fdOutDir" value="data_fundamentals">
+              <input type="text" id="fdOutDir" value="data_fundamentals_pit">
             </label>
             <label class="field">
               <span>成分股列表文件 <em>可直接输入新文件名</em></span>
@@ -166,12 +166,12 @@
               <datalist id="universeFileList"></datalist>
             </label>
           </div>
-          <p class="note">依赖 akshare，会逐只获取历史 PB，约需数分钟；回测历史区间时请填写“报告期截止”。快照按 <code class="inline">fundamentals_指数代码_可用日期.csv</code> 保存，不同指数写入不同文件；已存在的快照会跳过，不重复下载、不覆盖。非 000300 指数的成分股列表会自动改用 <code class="inline">universe_指数代码.txt</code>，避免覆盖沪深300列表。</p>
+          <p class="note">严格 PIT：数据统一保存为 <code class="inline">fundamentals_pit.csv</code>，每行是一只股票的一个报告期，按实际公告日次日生效；披露日缺失时回退到法定披露截止日。所有指数共用长表，按（股票、报告期）增量补充；PB 取公告日当日或之前最近交易日，历史 PB 与成分股列表复用本地缓存。回测历史区间时请填写“报告期截止”。</p>
           <div class="form-actions">
-            <button class="btn primary" type="submit" id="fdSubmit">下载基本面</button>
+            <button class="btn primary" type="submit" id="fdSubmit">更新基本面数据</button>
           </div>
         </form>
-        <p class="sub" id="fundSummary" style="margin: 14px 0 8px">已下载的基本面快照</p>
+        <p class="sub" id="fundSummary" style="margin: 14px 0 8px">已下载的 PIT 基本面</p>
         <div class="table-wrap" id="fundTableWrap"></div>
       </div>
 

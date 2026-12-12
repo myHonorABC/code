@@ -327,7 +327,7 @@ strategy_params:
   cold_threshold: 0.2
   hot_threshold_bull: 0.5
   hot_threshold_bear: 0.9
-  fundamental_dir: data_fundamentals
+  fundamental_dir: data_fundamentals_pit
 data:
   source: xueqiu
   cache_dir: data_cache

@@ -14,7 +14,7 @@ frequency: 1d
 strategy: multi_factor
 strategy_params:
   index_symbol: 000300.SH
-  fundamental_dir: data_fundamentals
+  fundamental_dir: data_fundamentals_pit
   num_stocks: 20
   rebalance_days: 20
   momentum_days: 120

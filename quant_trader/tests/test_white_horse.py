@@ -37,38 +37,85 @@ def test_weighted_momentum_rejects_invalid_input() -> None:
     assert weighted_momentum(bad) is None
 
 
-def _snapshot(path, code: str, pb: float, roa: float) -> None:
-    pd.DataFrame(
+def _record(
+    code: str, report_end: str, announce_date: str, pb: float, roa: float
+) -> dict:
+    return {
+        "code": code,
+        "report_end": report_end,
+        "announce_date": announce_date,
+        "pb_ratio": pb,
+        "roa": roa,
+        "inc_return": 12.0,
+        "profit_yoy": 15.0,
+        "cash_flow_ratio": 1.2,
+        "net_profit": 1e8,
+    }
+
+
+def _write_pit(path, rows: list[dict]) -> None:
+    pd.DataFrame(rows).to_csv(path, index=False, encoding="utf-8-sig")
+
+
+def test_fundamental_store_uses_per_stock_announcement_date(tmp_path) -> None:
+    _write_pit(
+        tmp_path / ff.PIT_FILENAME,
         [
-            {
-                "code": code,
-                "pb_ratio": pb,
-                "roa": roa,
-                "inc_return": 12.0,
-                "profit_yoy": 15.0,
-                "cash_flow_ratio": 1.2,
-                "net_profit": 1e8,
-            }
-        ]
-    ).to_csv(path, index=False, encoding="utf-8-sig")
-
-
-def test_fundamental_store_uses_latest_snapshot(tmp_path) -> None:
-    _snapshot(tmp_path / "fundamentals_2023-05-15.csv", "000001.SZ", 1.2, 8.0)
-    _snapshot(tmp_path / "fundamentals_2023-11-14.csv", "000001.SZ", 0.9, 9.0)
+            _record("000001.SZ", "2022-12-31", "2023-04-20", 1.2, 8.0),
+            _record("000001", "2023-03-31", "2023-04-28", 0.9, 9.0),
+            _record("000002", "2023-03-31", "2023-05-10", 2.0, 7.0),
+        ],
+    )
 
     store = FundamentalStore(tmp_path)
-    assert store.dates == [date(2023, 5, 15), date(2023, 11, 14)]
+    assert store.dates == [date(2023, 4, 20), date(2023, 4, 28), date(2023, 5, 10)]
+    assert store.latest(date(2023, 4, 19)).empty
+    # 公告当日不可用，次日才生效
+    assert store.latest(date(2023, 4, 20)).empty
 
-    early = store.latest(date(2023, 4, 1))
-    assert early.empty
+    first = store.latest(date(2023, 4, 21))
+    assert list(first.index) == ["000001"]
+    assert first.loc["000001", "pb_ratio"] == 1.2
+    assert store.latest(date(2023, 4, 28)).loc["000001", "pb_ratio"] == 1.2
 
-    mid = store.latest(date(2023, 8, 1))
-    assert list(mid.index) == ["000001"]
-    assert mid.loc["000001", "pb_ratio"] == 1.2
+    second = store.latest(date(2023, 4, 29))
+    assert second.loc["000001", "pb_ratio"] == 0.9
+    assert "000002" not in second.index
+    both = store.latest(date(2023, 5, 11))
+    assert set(both.index) == {"000001", "000002"}
 
-    later = store.latest(date(2023, 12, 1))
-    assert later.loc["000001", "pb_ratio"] == 0.9
+
+def test_fundamental_store_does_not_regress_to_older_report(tmp_path) -> None:
+    # 年报晚于一季报披露时，也不能覆盖已可见的更新报告期
+    _write_pit(
+        tmp_path / ff.PIT_FILENAME,
+        [
+            _record("000001", "2023-03-31", "2023-04-20", 0.9, 9.0),
+            _record("000001", "2022-12-31", "2023-04-25", 1.2, 8.0),
+        ],
+    )
+    store = FundamentalStore(tmp_path)
+    latest = store.latest(date(2023, 4, 26))
+    assert latest.loc["000001", "pb_ratio"] == 0.9
+
+
+def test_fundamental_store_rewinds_and_reuses_cache(tmp_path) -> None:
+    _write_pit(
+        tmp_path / ff.PIT_FILENAME,
+        [
+            _record("000001", "2022-12-31", "2023-04-20", 1.2, 8.0),
+            _record("000001", "2023-03-31", "2023-05-10", 0.9, 9.0),
+        ],
+    )
+    store = FundamentalStore(tmp_path)
+    first = store.latest(date(2023, 4, 21))
+    assert store.latest(date(2023, 4, 22)) is first
+    second = store.latest(date(2023, 5, 11))
+    assert second is not first
+    assert second.loc["000001", "pb_ratio"] == 0.9
+    # 日期回退时重建游标，结果不依赖此前的调用顺序
+    rewound = store.latest(date(2023, 4, 21))
+    assert rewound.loc["000001", "pb_ratio"] == 1.2
 
 
 def test_bare_code_normalization() -> None:
@@ -77,54 +124,116 @@ def test_bare_code_normalization() -> None:
     assert bare_code(" 300750.SZ ") == "300750"
 
 
-def test_fundamental_store_filters_by_index(tmp_path) -> None:
-    _snapshot(tmp_path / "fundamentals_000300_2023-05-15.csv", "000001.SZ", 1.2, 8.0)
-    _snapshot(tmp_path / "fundamentals_000905_2023-05-15.csv", "000002.SZ", 2.0, 9.0)
-    # 旧文件没有指数代码，兼容为 000300
-    _snapshot(tmp_path / "fundamentals_2023-08-14.csv", "000003.SZ", 3.0, 7.0)
-
-    hs300 = FundamentalStore(tmp_path, index_code="000300")
-    assert hs300.dates == [date(2023, 5, 15), date(2023, 8, 14)]
-    assert list(hs300.latest(date(2023, 6, 1)).index) == ["000001"]
-    assert list(hs300.latest(date(2023, 9, 1)).index) == ["000003"]
-
-    csi500 = FundamentalStore(tmp_path, index_code="000905")
-    assert csi500.dates == [date(2023, 5, 15)]
-    assert list(csi500.latest(date(2023, 9, 1)).index) == ["000002"]
+def test_fundamental_store_reads_shared_long_table(tmp_path) -> None:
+    _write_pit(
+        tmp_path / ff.PIT_FILENAME,
+        [_record("000001.SZ", "2023-03-31", "2023-04-20", 1.2, 8.0)],
+    )
+    store = FundamentalStore(tmp_path, index_code="000905")
+    assert list(store.latest(date(2023, 4, 21)).index) == ["000001"]
 
 
-def _fake_akshare(calls: list[str]):
+def _raw_report(codes=("000001", "000002")) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "股票代码": code,
+                "净利润-净利润": 1e8,
+                "净利润-同比增长": 15.0,
+                "营业总收入-同比增长": 12.0,
+                "净资产收益率": 8.0,
+                "每股收益": 1.0,
+                "每股经营现金流量": 1.2,
+            }
+            for code in codes
+        ]
+    )
+
+
+def test_call_with_retries_succeeds_after_failure(monkeypatch) -> None:
+    monkeypatch.setattr(ff.time, "sleep", lambda _: None)
+    calls: list[int] = []
+
+    def func():
+        calls.append(1)
+        if len(calls) < 2:
+            raise RuntimeError("transient")
+        return "ok"
+
+    assert ff._call_with_retries(func, retries=3) == "ok"
+    assert len(calls) == 2
+
+
+def test_disclosure_period_and_legal_deadlines() -> None:
+    assert ff.disclosure_period(date(2024, 3, 31)) == "2024一季"
+    assert ff.disclosure_period(date(2024, 6, 30)) == "2024半年报"
+    assert ff.disclosure_period(date(2024, 9, 30)) == "2024三季"
+    assert ff.disclosure_period(date(2024, 12, 31)) == "2024年报"
+    assert ff.legal_disclosure_deadline(date(2024, 3, 31)) == date(2024, 4, 30)
+    assert ff.legal_disclosure_deadline(date(2024, 6, 30)) == date(2024, 8, 31)
+    assert ff.legal_disclosure_deadline(date(2024, 9, 30)) == date(2024, 10, 31)
+    assert ff.legal_disclosure_deadline(date(2024, 12, 31)) == date(2025, 4, 30)
+
+
+def test_normalize_report_uses_actual_disclosure_and_fallback() -> None:
+    disclosures = pd.DataFrame({"股票代码": ["000001"], "实际披露": ["2024-04-20"]})
+    pb = pd.Series(
+        [1.0, 1.1, 1.2],
+        index=pd.to_datetime(["2024-04-19", "2024-04-20", "2024-04-30"]),
+    )
+    result = ff.normalize_report(
+        _raw_report(), disclosures, {"000001": pb, "000002": pb}, date(2024, 3, 31)
+    ).set_index("code")
+    assert result.loc["000001", "announce_date"] == "2024-04-20"
+    assert result.loc["000001", "pb_ratio"] == 1.1
+    # 000002 未披露，保守回退到一季报法定截止日
+    assert result.loc["000002", "announce_date"] == "2024-04-30"
+    assert result.loc["000002", "pb_ratio"] == 1.2
+
+
+def _fake_akshare(
+    calls: list[str], pb_calls: list[str] | None = None, disclosure_calls: list[str] | None = None
+):
+    constituents = {"000300": ["000001"], "000905": ["000002"]}
+
     class FakeAkshare:
         def index_stock_cons_csindex(self, symbol):
-            return pd.DataFrame({"成分券代码": ["000001"]})
+            return pd.DataFrame({"成分券代码": constituents[symbol]})
 
         def stock_zh_valuation_baidu(self, symbol, indicator, period):
+            if pb_calls is not None:
+                pb_calls.append(symbol)
             return pd.DataFrame(
-                {"date": ["2024-05-10", "2024-05-16"], "value": [1.0, 1.1]}
+                {
+                    "date": ["2024-04-19", "2024-04-20", "2024-04-30"],
+                    "value": [1.0, 1.1, 1.2],
+                }
             )
 
         def stock_yjbb_em(self, date):
             calls.append(str(date))
+            return _raw_report()
+
+        def stock_report_disclosure(self, market, period):
+            if disclosure_calls is not None:
+                disclosure_calls.append(period)
             return pd.DataFrame(
-                [
-                    {
-                        "股票代码": "000001",
-                        "净利润-净利润": 1e8,
-                        "净利润-同比增长": 15.0,
-                        "营业总收入-同比增长": 12.0,
-                        "净资产收益率": 8.0,
-                        "每股收益": 1.0,
-                        "每股经营现金流量": 1.2,
-                    }
-                ]
+                {
+                    "股票代码": ["000001", "000002"],
+                    "实际披露": ["2024-04-20", "2024-04-22"],
+                }
             )
 
     return FakeAkshare()
 
 
-def test_fetch_all_separates_index_and_skips_existing(tmp_path, monkeypatch) -> None:
+def test_fetch_all_skips_covered_records(tmp_path, monkeypatch) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(ff, "_import_akshare", lambda: _fake_akshare(calls))
+    pb_calls: list[str] = []
+    disclosure_calls: list[str] = []
+    monkeypatch.setattr(
+        ff, "_import_akshare", lambda: _fake_akshare(calls, pb_calls, disclosure_calls)
+    )
     out_dir = tmp_path / "fund"
     universe_file = tmp_path / "hs300_universe.txt"
     kwargs = {
@@ -136,19 +245,25 @@ def test_fetch_all_separates_index_and_skips_existing(tmp_path, monkeypatch) -> 
     }
 
     first = ff.fetch_all(**kwargs)
-    path = out_dir / "fundamentals_000905_2024-05-15.csv"
+    path = out_dir / ff.PIT_FILENAME
     assert path.exists()
     assert first["codes"] == 1
     assert first["snapshots"][0]["file"] == path.name
     assert calls == ["20240331"]
-    # 非 000300 指数不覆盖 hs300 列表
+    assert disclosure_calls == ["2024一季"]
+    assert pb_calls == ["000002"]
+    df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
+    assert df.loc[0, "code"] == "000002"
+    assert df.loc[0, "report_end"] == "2024-03-31"
+    assert df.loc[0, "announce_date"] == "2024-04-22"
     assert not universe_file.exists()
     assert (tmp_path / "universe_000905.txt").exists()
+    assert (out_dir / "pb_history" / "000002.csv").exists()
 
     content = path.read_text(encoding="utf-8-sig")
 
     def fail_import():
-        raise AssertionError("已存在的快照不应再次导入 akshare")
+        raise AssertionError("记录已覆盖时不应再访问 akshare")
 
     monkeypatch.setattr(ff, "_import_akshare", fail_import)
     second = ff.fetch_all(**kwargs)
@@ -157,23 +272,53 @@ def test_fetch_all_separates_index_and_skips_existing(tmp_path, monkeypatch) -> 
     assert path.read_text(encoding="utf-8-sig") == content
 
 
-def test_fetch_all_treats_legacy_as_existing_for_000300(tmp_path, monkeypatch) -> None:
+def test_fetch_all_merges_new_index_into_shared_long_table(tmp_path, monkeypatch) -> None:
+    calls: list[str] = []
+    pb_calls: list[str] = []
+    monkeypatch.setattr(ff, "_import_akshare", lambda: _fake_akshare(calls, pb_calls))
     out_dir = tmp_path / "fund"
-    out_dir.mkdir()
-    legacy = out_dir / "fundamentals_2024-05-15.csv"
-    legacy.write_text("code\n", encoding="utf-8-sig")
 
-    def fail_import():
-        raise AssertionError("旧版 000300 快照已存在，不应再次导入 akshare")
-
-    monkeypatch.setattr(ff, "_import_akshare", fail_import)
-    result = ff.fetch_all(
+    ff.fetch_all(
         out_dir=out_dir,
-        universe_file=tmp_path / "universe.txt",
+        universe_file=tmp_path / "hs300_universe.txt",
         quarters=1,
         end=date(2024, 3, 31),
         index_code="000300",
     )
+    ff.fetch_all(
+        out_dir=out_dir,
+        universe_file=tmp_path / "universe_000905.txt",
+        quarters=1,
+        end=date(2024, 3, 31),
+        index_code="000905",
+    )
+
+    path = out_dir / ff.PIT_FILENAME
+    df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
+    assert sorted(df["code"]) == ["000001", "000002"]
+    assert not df.duplicated(subset=["code", "report_end"]).any()
+    assert pb_calls == ["000001", "000002"]
+    assert len(list(out_dir.glob("fundamentals_*.csv"))) == 1
+
+
+def test_fetch_all_refresh_universe_without_redownload(tmp_path, monkeypatch) -> None:
+    calls: list[str] = []
+    pb_calls: list[str] = []
+    monkeypatch.setattr(ff, "_import_akshare", lambda: _fake_akshare(calls, pb_calls))
+    out_dir = tmp_path / "fund"
+    kwargs = {
+        "out_dir": out_dir,
+        "universe_file": tmp_path / "hs300_universe.txt",
+        "quarters": 1,
+        "end": date(2024, 3, 31),
+        "index_code": "000300",
+    }
+
+    ff.fetch_all(**kwargs)
+    assert calls == ["20240331"]
+
+    result = ff.fetch_all(refresh_universe=True, **kwargs)
     assert result["skipped"] == 1
     assert result["snapshots"] == []
-    assert legacy.exists()
+    assert calls == ["20240331"]
+    assert pb_calls == ["000001"]

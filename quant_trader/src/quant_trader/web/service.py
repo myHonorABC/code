@@ -28,7 +28,7 @@ from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
-from quant_trader.data.fundamentals_fetch import fetch_all
+from quant_trader.data.fundamentals_fetch import PIT_FILENAME, fetch_all
 from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
@@ -36,9 +36,6 @@ from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
 from quant_trader.web.strategy_docs import build_strategy_docs
-
-_FUND_NEW_RE = re.compile(r"^fundamentals_(\d{6})_(\d{4}-\d{2}-\d{2})$")
-_FUND_OLD_RE = re.compile(r"^fundamentals_(\d{4}-\d{2}-\d{2})$")
 
 #: 前端展示用的策略元数据（参数默认值与取值范围）。
 STRATEGY_META: list[dict[str, Any]] = [
@@ -183,6 +180,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "type": "text",
             },
             {
+                "name": "fundamental_dir",
+                "label": "基本面目录",
+                "default": "data_fundamentals_pit",
+                "type": "text",
+            },
+            {
                 "name": "num_stock_bull",
                 "label": "多头持仓数",
                 "default": 12,
@@ -249,6 +252,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "name": "index_symbol",
                 "label": "指数代码",
                 "default": "000300.SH",
+                "type": "text",
+            },
+            {
+                "name": "fundamental_dir",
+                "label": "基本面目录",
+                "default": "data_fundamentals_pit",
                 "type": "text",
             },
             {
@@ -497,7 +506,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "fundamental_dir",
                 "label": "基本面目录",
-                "default": "data_fundamentals",
+                "default": "data_fundamentals_pit",
                 "type": "text",
             },
             {
@@ -1061,59 +1070,56 @@ class WebService:
         return {"items": items}
 
     def list_fundamentals_files(self, directory: str | None = None) -> dict[str, Any]:
-        """列出已生成的基本面快照文件（``*.csv``）。"""
+        """展示逐股公告日 PIT 长表的报告期范围与记录统计。"""
 
-        base = self.resolve_path(directory or "data_fundamentals")
+        base = self.resolve_path(directory or "data_fundamentals_pit")
+        path = base / PIT_FILENAME
         items: list[dict[str, Any]] = []
-        if base.is_dir():
-            for path in base.glob("*.csv"):
-                if not path.is_file():
-                    continue
-                stat = path.stat()
-                rows = 0
-                try:
-                    df = pd.read_csv(path, usecols=["code"], encoding="utf-8-sig")
-                    rows = int(len(df))
-                except Exception:  # noqa: BLE001 - 单个坏文件不影响列表展示
-                    pass
-                try:
-                    display = str(path.relative_to(Path.cwd())).replace("\\", "/")
-                except ValueError:
-                    display = str(path).replace("\\", "/")
-                new_match = _FUND_NEW_RE.match(path.stem)
-                legacy = False
-                if new_match is not None:
-                    index_code, snapshot_date = new_match.group(1), new_match.group(2)
-                else:
-                    old_match = _FUND_OLD_RE.match(path.stem)
-                    if old_match is not None:
-                        # 旧文件默认来自沪深300
-                        index_code, snapshot_date, legacy = (
-                            "000300",
-                            old_match.group(1),
-                            True,
-                        )
-                    else:
-                        index_code = None
-                        snapshot_date = path.stem.replace("fundamentals_", "")
-                items.append(
-                    {
-                        "name": path.name,
-                        "path": display,
-                        "index_code": index_code,
-                        "legacy": legacy,
-                        "snapshot_date": snapshot_date,
-                        "rows": rows,
-                        "size_kb": round(stat.st_size / 1024, 1),
-                        "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
-                            "%Y-%m-%d %H:%M"
-                        ),
-                        "mtime": stat.st_mtime,
-                    }
+        if path.is_file():
+            stat = path.stat()
+            rows = 0
+            codes = 0
+            report_range = "—"
+            announce_range = "—"
+            try:
+                df = pd.read_csv(
+                    path,
+                    usecols=["code", "report_end", "announce_date"],
+                    dtype={"code": str},
+                    encoding="utf-8-sig",
                 )
-        items.sort(key=lambda item: item["mtime"], reverse=True)
-        for item in items:
-            item.pop("mtime", None)
+                rows = int(len(df))
+                codes = int(df["code"].nunique())
+                report_ends = pd.to_datetime(df["report_end"], errors="coerce").dropna()
+                announce_dates = pd.to_datetime(df["announce_date"], errors="coerce").dropna()
+                if not report_ends.empty:
+                    report_range = (
+                        f"{report_ends.min().date()} ~ {report_ends.max().date()}"
+                    )
+                if not announce_dates.empty:
+                    announce_range = (
+                        f"{announce_dates.min().date()} ~ {announce_dates.max().date()}"
+                    )
+            except Exception:  # noqa: BLE001 - 单个坏文件不影响列表展示
+                pass
+            try:
+                display = str(path.relative_to(Path.cwd())).replace("\\", "/")
+            except ValueError:
+                display = str(path).replace("\\", "/")
+            items.append(
+                {
+                    "name": path.name,
+                    "path": display,
+                    "report_range": report_range,
+                    "announce_range": announce_range,
+                    "rows": rows,
+                    "codes": codes,
+                    "size_kb": round(stat.st_size / 1024, 1),
+                    "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                        "%Y-%m-%d %H:%M"
+                    ),
+                }
+            )
         return {"items": items}
 
     @staticmethod
@@ -1246,7 +1252,7 @@ class WebService:
         options = {
             "quarters": int(payload.get("quarters") or 8),
             "end": payload.get("end") or None,
-            "out_dir": str(payload.get("out_dir") or "data_fundamentals"),
+            "out_dir": str(payload.get("out_dir") or "data_fundamentals_pit"),
             "universe_file": universe_file,
             "index_code": index_code,
         }
@@ -1286,9 +1292,9 @@ class WebService:
         end = payload.get("end")
         end_date = date.fromisoformat(str(end)) if end else None
         index_code = str(payload.get("index_code") or "000300").strip().zfill(6)
-        task.log("开始检查基本面快照（已存在的报告期会跳过，不会重复下载）")
+        task.log("开始增量更新逐股公告日 PIT 基本面（已覆盖记录与 PB 历史不会重复下载）")
         result = fetch_all(
-            out_dir=payload.get("out_dir", "data_fundamentals"),
+            out_dir=payload.get("out_dir", "data_fundamentals_pit"),
             universe_file=payload.get("universe_file")
             or f"configs/universe_{index_code}.txt",
             quarters=int(payload.get("quarters", 8)),
@@ -1299,15 +1305,12 @@ class WebService:
         )
         saved = len(result.get("snapshots") or [])
         skipped = int(result.get("skipped") or 0)
-        if not result.get("codes") and not saved:
-            task.log(f"完成：目标快照均已存在，未重复下载 -> {result['out_dir']}")
+        if not saved:
+            task.log(f"完成：长表已覆盖全部成分股报告期，无需更新 -> {result['out_dir']}")
         else:
-            parts = []
-            if result.get("codes"):
-                parts.append(f"{result['codes']} 只成分股")
-            parts.append(f"新增 {saved} 期快照")
+            parts = [f"{result.get('codes', 0)} 只成分股", f"更新 {saved} 个报告期"]
             if skipped:
-                parts.append(f"跳过已存在 {skipped} 期")
+                parts.append(f"跳过已覆盖 {skipped} 期")
             task.log(f"完成：{'，'.join(parts)} -> {result['out_dir']}")
         return result
 

@@ -57,6 +57,24 @@ def test_save_and_load_yaml_config(tmp_path: Path) -> None:
     assert loaded["universe"] == config["universe"]
 
 
+def test_list_fundamentals_pit_summary(tmp_path: Path) -> None:
+    directory = tmp_path / "data_fundamentals_pit"
+    directory.mkdir()
+    (directory / "fundamentals_pit.csv").write_text(
+        "code,report_end,announce_date\n"
+        "000001,2023-03-31,2023-04-20\n"
+        "000002,2023-06-30,2023-08-25\n",
+        encoding="utf-8-sig",
+    )
+    service = WebService(root=tmp_path)
+    items = service.list_fundamentals_files()["items"]
+    assert len(items) == 1
+    assert items[0]["rows"] == 2
+    assert items[0]["codes"] == 2
+    assert items[0]["report_range"] == "2023-03-31 ~ 2023-06-30"
+    assert items[0]["announce_range"] == "2023-04-20 ~ 2023-08-25"
+
+
 def test_download_and_backtest_with_csv(
     tmp_path: Path,
     sample_bars,
