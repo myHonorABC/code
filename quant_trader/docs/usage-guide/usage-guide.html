@@ -516,9 +516,9 @@ python run.py web --no-browser        <span class="c"># 不自动开浏览器</s
 python scripts/fetch_fundamentals.py --index-code 000905   <span class="c"># 中证500</span></pre>
   <ul>
     <li>抓取<strong>指定指数</strong>（<code class="inline">--index-code</code>，默认 000300 沪深300）当前成分股，写入 <code class="inline">--universe-file</code>（默认 <code class="inline">configs/hs300_universe.txt</code>；非 000300 指数会自动改用 <code class="inline">universe_指数代码.txt</code>，避免覆盖）。</li>
-    <li>逐只抓取历史 PB（百度股市通），再按报告期抓取业绩报表和实际披露日（东财），生成 <code class="inline">data_fundamentals_pit/fundamentals_pit.csv</code>。</li>
-    <li>每行是一只股票的一个报告期，按实际公告日次日生效；披露日缺失时回退到法定披露截止日，PB 取公告日当日或之前最近交易日。</li>
-    <li>所有指数共用长表，按（股票、报告期）增量更新；白马策略及其他基本面策略按自己的标的池过滤股票。</li>
+    <li>逐只抓取历史 PB（百度股市通），再按报告期抓取业绩报表和实际披露日（东财），每个报告期生成一个 <code class="inline">data_fundamentals_pit/fundamentals_YYYY-MM-DD.csv</code>。</li>
+    <li>每行是一只股票在该报告期的一条记录，按实际公告日次日生效；披露日缺失时回退到法定披露截止日，PB 取公告日当日或之前最近交易日。</li>
+    <li>所有指数共用同一目录，按报告期分文件、按（股票、报告期）增量更新；白马策略及其他基本面策略按自己的标的池过滤股票。</li>
     <li>常用参数：<code class="inline">--quarters</code>（报告期数）、<code class="inline">--end</code>（报告期截止，回测历史区间时必填）、<code class="inline">--out-dir</code>。</li>
     <li>需要网络与 <code class="inline">pip install akshare</code>；Web 的「数据下载」页提供同功能按钮。</li>
   </ul>
@@ -665,16 +665,18 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
 
   <h3>5.4 逐股公告日 PIT 基本面</h3>
 <pre>data_fundamentals_pit/
-├── fundamentals_pit.csv         <span class="c"># 股票 × 报告期长表，含实际公告日</span>
+├── fundamentals_2024-12-31.csv  <span class="c"># 单个报告期文件，含该期实际公告日</span>
+├── fundamentals_2025-03-31.csv
+├── attempted_periods.json       <span class="c"># 已抓取但无数据的期次，避免重复请求</span>
 └── pb_history/                 <span class="c"># 逐股历史 PB 缓存</span></pre>
   <ul>
     <li>由 <code class="inline">scripts/fetch_fundamentals.py</code> 或 Web「数据下载」页的「基本面数据」卡片生成，默认输出到 <code class="inline">data_fundamentals_pit/</code>。</li>
-    <li>每行包含股票代码、报告期、实际公告日，以及 PB、ROA、营收/净利同比、经营现金流等字段；公告次日才对策略可见。</li>
+    <li>每个报告期单独一个文件，文件名为该报告期；每行包含股票代码、报告期、实际公告日，以及 PB、ROA、营收/净利同比、经营现金流等字段，公告次日才对策略可见。</li>
     <li>实际披露日缺失时回退到法定披露截止日；PB 取公告日当日或之前最近交易日，避免统一可用日期造成前视。</li>
-    <li>所有指数共用长表，按（股票、报告期）增量补充，已覆盖记录与 PB 历史不重复下载。</li>
+    <li>所有指数共用同一目录，按报告期分文件、按（股票、报告期）增量补充，已覆盖记录与 PB 历史不重复下载；已成功抓取但该期确实无数据的期次会记入 <code class="inline">attempted_periods.json</code>，后续不再重复请求。</li>
     <li>成分股列表写入 <code class="inline">configs/hs300_universe.txt</code>（可在表单或 <code class="inline">--universe-file</code> 指定新文件）；非 000300 指数会自动改用 <code class="inline">universe_指数代码.txt</code>。</li>
-    <li>指数代码可配置（默认 000300），例如 000905 中证500、000016 上证50；策略按自己的标的池过滤长表。</li>
-    <li>策略通过 <code class="inline">fundamental_dir</code> 参数定位长表目录，白马策略默认即 <code class="inline">data_fundamentals_pit</code>。</li>
+    <li>指数代码可配置（默认 000300），例如 000905 中证500、000016 上证50；策略按自己的标的池过滤基本面数据。</li>
+    <li>策略通过 <code class="inline">fundamental_dir</code> 参数定位基本面目录，白马策略默认即 <code class="inline">data_fundamentals_pit</code>。</li>
   </ul>
 </section>
 
@@ -870,7 +872,7 @@ QT_INITIAL_CAPITAL=2000000 QT_RISK__MAX_POSITION_PCT=0.3 python run.py backtest 
   <h3>9.2 数据下载页要点</h3>
   <ul>
     <li><strong>行情卡片</strong>：选择数据源、复权、日期区间，填写标的代码（每行一个或逗号分隔），下载后可在「本地数据缓存」表查看覆盖区间。</li>
-    <li><strong>基本面卡片</strong>：填写指数代码（默认 000300）、报告期数、报告期截止、输出目录与成分股列表文件。数据按 <code class="inline">fundamentals_pit.csv</code> 长表保存，每行绑定股票、报告期与实际公告日，公告次日生效；所有指数共用，按（股票、报告期）增量补充。非 000300 指数的成分股列表会自动改用 <code class="inline">universe_指数代码.txt</code>。下载完成后在「已下载的 PIT 基本面」表查看报告期/公告日范围、记录数与股票数。</li>
+    <li><strong>基本面卡片</strong>：填写指数代码（默认 000300）、报告期数、报告期截止、输出目录与成分股列表文件。数据按报告期分别保存为 <code class="inline">fundamentals_YYYY-MM-DD.csv</code>，每行绑定股票、报告期与实际公告日，公告次日生效；所有指数共用同一目录，按（股票、报告期）增量补充。非 000300 指数的成分股列表会自动改用 <code class="inline">universe_指数代码.txt</code>。下载完成后在「已下载的 PIT 基本面」表查看每个报告期的公告日范围、记录数与股票数。</li>
     <li><strong>进度与日志</strong>：两类任务都有独立进度卡片，实时输出每一步日志，失败原因会直接显示。</li>
   </ul>
 

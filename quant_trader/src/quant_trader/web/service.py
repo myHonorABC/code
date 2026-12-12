@@ -28,7 +28,7 @@ from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
-from quant_trader.data.fundamentals_fetch import PIT_FILENAME, fetch_all
+from quant_trader.data.fundamentals_fetch import PIT_FILE_PREFIX, fetch_all
 from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
@@ -1070,32 +1070,34 @@ class WebService:
         return {"items": items}
 
     def list_fundamentals_files(self, directory: str | None = None) -> dict[str, Any]:
-        """展示逐股公告日 PIT 长表的报告期范围与记录统计。"""
+        """按报告期列出 PIT 基本面文件与公告日范围。"""
 
         base = self.resolve_path(directory or "data_fundamentals_pit")
-        path = base / PIT_FILENAME
         items: list[dict[str, Any]] = []
-        if path.is_file():
+        if not base.is_dir():
+            return {"items": items}
+        for path in sorted(base.glob(f"{PIT_FILE_PREFIX}*.csv")):
+            if not path.is_file():
+                continue
+            report_text = path.stem[len(PIT_FILE_PREFIX) :]
+            try:
+                date.fromisoformat(report_text)
+            except ValueError:
+                continue
             stat = path.stat()
             rows = 0
             codes = 0
-            report_range = "—"
             announce_range = "—"
             try:
                 df = pd.read_csv(
                     path,
-                    usecols=["code", "report_end", "announce_date"],
+                    usecols=["code", "announce_date"],
                     dtype={"code": str},
                     encoding="utf-8-sig",
                 )
                 rows = int(len(df))
                 codes = int(df["code"].nunique())
-                report_ends = pd.to_datetime(df["report_end"], errors="coerce").dropna()
                 announce_dates = pd.to_datetime(df["announce_date"], errors="coerce").dropna()
-                if not report_ends.empty:
-                    report_range = (
-                        f"{report_ends.min().date()} ~ {report_ends.max().date()}"
-                    )
                 if not announce_dates.empty:
                     announce_range = (
                         f"{announce_dates.min().date()} ~ {announce_dates.max().date()}"
@@ -1110,7 +1112,7 @@ class WebService:
                 {
                     "name": path.name,
                     "path": display,
-                    "report_range": report_range,
+                    "report_range": report_text,
                     "announce_range": announce_range,
                     "rows": rows,
                     "codes": codes,
@@ -1306,7 +1308,7 @@ class WebService:
         saved = len(result.get("snapshots") or [])
         skipped = int(result.get("skipped") or 0)
         if not saved:
-            task.log(f"完成：长表已覆盖全部成分股报告期，无需更新 -> {result['out_dir']}")
+            task.log(f"完成：各报告期文件已覆盖全部成分股，无需更新 -> {result['out_dir']}")
         else:
             parts = [f"{result.get('codes', 0)} 只成分股", f"更新 {saved} 个报告期"]
             if skipped:

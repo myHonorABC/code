@@ -2,10 +2,13 @@
 
 生成：
 
-- ``data_fundamentals_pit/fundamentals_pit.csv``：每行是一只股票的一个报告期，
-  包含实际披露日 ``announce_date``，公告次日生效；所有指数共用同一份长表，
-  按 ``(code, report_end)`` 增量补充，不重复下载已覆盖记录；
+- ``data_fundamentals_pit/fundamentals_YYYY-MM-DD.csv``：每个报告期一个文件，
+  每行是一只股票在该报告期的数据，包含实际披露日 ``announce_date``，公告次日
+  生效；所有指数共用同一目录，按 ``(code, report_end)`` 增量补充，不重复下载
+  已覆盖记录；
 - ``data_fundamentals_pit/pb_history/{code}.csv``：历史 PB 缓存，命中后不再重复下载；
+- ``data_fundamentals_pit/attempted_periods.json``：已抓取但成分股无数据的期次，
+  按指数记录，后续运行不再重复请求；
 - ``configs/hs300_universe.txt``：指定指数（默认沪深300）的当前成分股 + 指数本身；
   非 000300 指数自动改用 ``configs/universe_{指数代码}.txt``。成分股列表默认复用
   本地文件，``--refresh-universe`` 可强制重新拉取。

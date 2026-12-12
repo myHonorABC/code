@@ -659,15 +659,21 @@ async function loadUniverseFiles() {
 }
 
 function renderUniverseFiles(items) {
-  const list = $('universeFileList');
-  list.innerHTML = items
-    .map((item) => `<option value="${escapeHtml(item.path)}"></option>`)
-    .join('');
-  const select = $('cfgUniverseFile');
+  fillUniverseSelect($('cfgUniverseFile'), items, '— 选择成分股文件 —');
+  const fundamentalSelect = $('fdUniverse');
+  fillUniverseSelect(fundamentalSelect, items, '— 选择成分股文件 —');
+  if (fundamentalSelect && !fundamentalSelect.value) {
+    const preferred =
+      items.find((item) => item.path === 'configs/hs300_universe.txt') || items[0];
+    if (preferred) fundamentalSelect.value = preferred.path;
+  }
+}
+
+function fillUniverseSelect(select, items, placeholder) {
   if (!select) return;
   const current = select.value;
   select.innerHTML =
-    '<option value="">— 选择成分股文件 —</option>' +
+    `<option value="">${placeholder}</option>` +
     items
       .map(
         (item) =>
@@ -723,7 +729,70 @@ function syncConfigUniverseToDownload() {
   setValue('dlAdjust', valueOf('cfgAdjust'));
   setValue('dlCacheDir', valueOf('cfgCacheDir'));
   setValue('dlToken', valueOf('cfgToken'));
-  toast('已同步到数据下载', 'success');
+  const hint = syncFundamentalWindow(valueOf('cfgUniverseFile'));
+  toast(`已同步到数据下载与基本面下载${hint}`, 'success');
+}
+
+function parseDay(text) {
+  const parts = String(text || '')
+    .split('-')
+    .map((part) => Number(part));
+  if (parts.length !== 3 || parts.some((value) => !Number.isFinite(value) || value <= 0)) {
+    return null;
+  }
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+function formatDay(day) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+}
+
+function quarterEndIndex(day) {
+  return day.getFullYear() * 4 + Math.floor(day.getMonth() / 3);
+}
+
+function quarterEndDate(index) {
+  const year = Math.floor(index / 4);
+  return new Date(year, (index % 4) * 3 + 3, 0);
+}
+
+function fundamentalWindow(startText, endText) {
+  const start = parseDay(startText);
+  const end = parseDay(endText);
+  if (!start || !end || end < start) return null;
+  let last = quarterEndIndex(end);
+  // 结束日期所在季度尚未结束，不能算作可下载的报告期
+  while (last >= 0 && quarterEndDate(last) > end) last -= 1;
+  // 回测开始时可见的是上一季报告，因此再多取一期
+  const first = quarterEndIndex(start) - 1;
+  const quarters = Math.min(40, last - first + 1);
+  if (quarters < 1) return null;
+  return { quarters, end: formatDay(quarterEndDate(last)) };
+}
+
+function resolveFundamentalIndex(path) {
+  const fromFile = String(path || '').match(/(\d{6})/);
+  if (fromFile) return fromFile[1];
+  const param = $('strategyParams')?.querySelector('[data-param="index_symbol"]');
+  const fromParam = param ? String(param.value || '').match(/(\d{6})/) : null;
+  if (fromParam) return fromParam[1];
+  const fromBenchmark = valueOf('cfgBenchmark').match(/(\d{6})/);
+  return fromBenchmark ? fromBenchmark[1] : '';
+}
+
+function syncFundamentalWindow(universePath) {
+  const indexCode = resolveFundamentalIndex(universePath);
+  if (indexCode) setValue('fdIndexCode', indexCode);
+  const select = $('fdUniverse');
+  if (universePath && select && [...select.options].some((item) => item.value === universePath)) {
+    select.value = universePath;
+  }
+  const window = fundamentalWindow(valueOf('cfgStart'), valueOf('cfgEnd'));
+  if (!window) return '';
+  setValue('fdQuarters', window.quarters);
+  setValue('fdEnd', window.end);
+  return `（${window.quarters} 个报告期，截止 ${window.end}）`;
 }
 
 async function loadFundamentalFiles() {
@@ -744,7 +813,7 @@ function renderFundamentalFiles(items) {
     ? `已下载的 PIT 基本面（${fmtNumber(records, 0)} 条记录）`
     : '已下载的 PIT 基本面';
   if (!rows.length) {
-    wrap.innerHTML = '<div class="empty-mini">暂无 PIT 基本面长表，请在上方下载。</div>';
+    wrap.innerHTML = '<div class="empty-mini">暂无 PIT 基本面文件，请在上方下载。</div>';
     return;
   }
   const body = rows
@@ -761,7 +830,7 @@ function renderFundamentalFiles(items) {
     )
     .join('');
   wrap.innerHTML = `<table>
-    <thead><tr><th>文件名</th><th>报告期范围</th><th>公告日范围</th><th>记录数</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
+    <thead><tr><th>文件名</th><th>报告期</th><th>公告日范围</th><th>记录数</th><th>股票数</th><th>大小</th><th>更新时间</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
 }
@@ -1023,7 +1092,7 @@ async function handleFundamentalDownload(event) {
     const skipped = Number(result.skipped || 0);
     loadFundamentalFiles();
     loadUniverseFiles();
-    const parts = count ? [`更新 ${count} 个报告期`] : ['PIT 长表已是最新'];
+    const parts = count ? [`更新 ${count} 个报告期`] : ['PIT 基本面已是最新'];
     if (skipped) parts.push(`跳过已覆盖 ${skipped} 期`);
     toast(`基本面更新完成：${parts.join('，')}`, 'success');
   } catch (error) {

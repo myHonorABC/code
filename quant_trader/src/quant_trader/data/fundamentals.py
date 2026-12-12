@@ -4,16 +4,18 @@
 
 文件约定::
 
-    data_fundamentals_pit/fundamentals_pit.csv
+    data_fundamentals_pit/fundamentals_YYYY-MM-DD.csv
     code,report_end,announce_date,pb_ratio,roa,inc_return,profit_yoy,cash_flow_ratio,net_profit
 
-每行是一只股票的一个报告期。``announce_date`` 为实际披露日，公告次日才
-对策略可见；每只股票独立使用当时已披露的最新报告期，不使用统一快照日期。
+文件名中的日期是该文件的报告期，每只股票每个报告期一行。``announce_date``
+为实际披露日，公告次日才对策略可见；每只股票独立使用当时已披露的最新报告期，
+不使用统一快照日期。
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date
 from pathlib import Path
 
@@ -30,7 +32,8 @@ REQUIRED_COLUMNS = [
     "net_profit",
 ]
 
-PIT_FILENAME = "fundamentals_pit.csv"
+PIT_FILE_PREFIX = "fundamentals_"
+_PIT_NAME_RE = re.compile(r"^fundamentals_(\d{4}-\d{2}-\d{2})\.csv$")
 
 
 def bare_code(code: str) -> str:
@@ -73,21 +76,31 @@ class FundamentalStore:
         self._current = self._empty_frame()
 
     def _load_all(self) -> None:
-        path = self.directory / PIT_FILENAME
-        if not path.exists():
-            logger.warning("基本面长表不存在: %s（策略将无法选股）", path)
+        if not self.directory.exists():
+            logger.warning("基本面目录不存在: %s（策略将无法选股）", self.directory)
             return
-        try:
-            df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
-        except (ValueError, OSError, pd.errors.ParserError) as exc:
-            logger.warning("基本面长表读取失败 %s: %s", path, exc)
+        frames: list[pd.DataFrame] = []
+        for path in sorted(self.directory.glob(f"{PIT_FILE_PREFIX}*.csv")):
+            match = _PIT_NAME_RE.search(path.name)
+            if match is None:
+                continue
+            try:
+                df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
+            except (ValueError, OSError, pd.errors.ParserError) as exc:
+                logger.warning("跳过无效基本面文件 %s: %s", path.name, exc)
+                continue
+            required = {"code", "announce_date", *REQUIRED_COLUMNS}
+            missing = sorted(required - set(df.columns))
+            if missing:
+                logger.warning("基本面文件缺少列 %s: %s", missing, path.name)
+                continue
+            if "report_end" not in df.columns:
+                df["report_end"] = match.group(1)
+            frames.append(df)
+        if not frames:
+            logger.warning("基本面目录没有可用的报告期文件: %s（策略将无法选股）", self.directory)
             return
-        required = {"code", "report_end", "announce_date", *REQUIRED_COLUMNS}
-        missing = sorted(required - set(df.columns))
-        if missing:
-            logger.warning("基本面长表缺少列 %s: %s", missing, path)
-            return
-
+        df = pd.concat(frames, ignore_index=True)
         df["code"] = df["code"].map(bare_code)
         df["report_end"] = pd.to_datetime(df["report_end"], errors="coerce")
         df["announce_date"] = pd.to_datetime(df["announce_date"], errors="coerce")

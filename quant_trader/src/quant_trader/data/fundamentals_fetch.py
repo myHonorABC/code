@@ -4,15 +4,18 @@
 
 - 获取指定指数（默认沪深300）的成分股，写出成分股列表文件；
 - 逐只获取历史 PB（百度股市通），结果缓存到 ``pb_history/{code}.csv``；
-- 按报告期抓取东财业绩报表与全市场实际披露日期，生成
-  ``data_fundamentals_pit/fundamentals_pit.csv`` 长表。
+- 按报告期抓取东财业绩报表与全市场实际披露日期，每个报告期写一个
+  ``data_fundamentals_pit/fundamentals_YYYY-MM-DD.csv`` 文件。
 
 存储与更新约定：
 
-- 每行对应一只股票的某个报告期，``announce_date`` 为该期实际披露日，
-  PB 取公告日当日或之前最近一个交易日的值；
-- 所有指数共用同一份长表，按 ``(code, report_end)`` 增量补充，不重复下载
+- 文件名中的日期是该文件的报告期，每行对应一只股票在该报告期的数据，
+  ``announce_date`` 为该股该期实际披露日，PB 取公告日当日或之前最近一个
+  交易日的值；
+- 所有指数共用同一目录，按 ``(code, report_end)`` 增量补充，不重复下载
   已覆盖记录、PB 历史与成分股列表；
+- 已成功抓取但成分股在该期确实没有数据的期次记入 ``attempted_periods.json``
+  （按指数区分），后续运行直接跳过，避免反复请求接口；
 - 实际披露日缺失时回退到法定披露截止日，避免使用未公告数据。
 
 数据口径说明见 ``scripts/fetch_fundamentals.py``。
@@ -21,6 +24,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import socket
 import time
 from datetime import date
@@ -30,7 +35,9 @@ from typing import Callable
 import pandas as pd
 
 DEFAULT_INDEX_CODE = "000300"
-PIT_FILENAME = "fundamentals_pit.csv"
+PIT_FILE_PREFIX = "fundamentals_"
+ATTEMPT_FILENAME = "attempted_periods.json"
+_PIT_NAME_RE = re.compile(r"^fundamentals_(\d{4}-\d{2}-\d{2})\.csv$")
 
 # 东财接口偶发会长时间不返回，设置默认超时后会进入有限重试而不是一直挂起。
 socket.setdefaulttimeout(30)
@@ -79,6 +86,16 @@ def _index_symbol(code: str) -> str:
     if code.startswith("399"):
         return f"{code}.SZ"
     return f"{code}.SH"
+
+
+def pit_file_name(report_end: date) -> str:
+    """按报告期生成基本面文件名。"""
+
+    return f"{PIT_FILE_PREFIX}{report_end.isoformat()}.csv"
+
+
+def pit_file_path(out_dir: str | Path, report_end: date) -> Path:
+    return Path(out_dir) / pit_file_name(report_end)
 
 
 def _resolve_universe_path(universe_file: str | Path, index_code: str) -> Path:
@@ -240,7 +257,7 @@ def normalize_report(
     report_end: date,
     log: LogFunc | None = None,
 ) -> pd.DataFrame:
-    """把业绩报表转换为逐股、逐报告期的 PIT 长表。"""
+    """把业绩报表转换为逐股、逐报告期的 PIT 记录。"""
 
     log = log or (lambda _: None)
     revenue_col = next(
@@ -305,42 +322,74 @@ def normalize_report(
     return df[columns].dropna(subset=["pb_ratio"])
 
 
-def _covered_records(path: Path) -> set[tuple[str, date]]:
-    """返回长表已覆盖的 ``(股票代码, 报告期)``。"""
+def _covered_codes(path: Path) -> set[str]:
+    """返回单个报告期文件已覆盖的股票代码。"""
 
     if not path.exists():
         return set()
     try:
-        df = pd.read_csv(
-            path, usecols=["code", "report_end"], dtype={"code": str}, encoding="utf-8-sig"
-        )
+        df = pd.read_csv(path, usecols=["code"], dtype={"code": str}, encoding="utf-8-sig")
     except Exception:  # noqa: BLE001 - 文件损坏时按未覆盖处理，重新下载
         return set()
-    codes = df["code"].astype(str).str.zfill(6)
-    ends = pd.to_datetime(df["report_end"], errors="coerce").dt.date
-    return {(code, end) for code, end in zip(codes, ends) if pd.notna(end)}
+    return set(df["code"].astype(str).str.zfill(6))
+
+
+def _load_attempted(out_dir: Path) -> dict[str, set[str]]:
+    """读取已尝试过的报告期，避免对确实无数据的期次反复请求。"""
+
+    path = out_dir / ATTEMPT_FILENAME
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    attempts: dict[str, set[str]] = {}
+    for index_code, periods in raw.items():
+        if isinstance(periods, list):
+            attempts[str(index_code)] = {str(period) for period in periods}
+    return attempts
+
+
+def _save_attempted(out_dir: Path, attempts: dict[str, set[str]]) -> None:
+    path = out_dir / ATTEMPT_FILENAME
+    payload = {code: sorted(periods) for code, periods in sorted(attempts.items())}
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(path)
 
 
 def _plan_downloads(
-    targets: list[date], path: Path, codes: list[str]
+    targets: list[date],
+    out_dir: Path,
+    codes: list[str],
+    index_code: str,
+    attempted: dict[str, set[str]],
 ) -> tuple[list[dict], list[str]]:
-    """按股票与报告期比较本地长表，返回待补充清单和已覆盖期次。"""
+    """按报告期文件与已尝试期次比较，返回待补充清单和已覆盖期次。"""
 
     code_set = set(codes)
-    covered = _covered_records(path)
+    done = attempted.get(index_code, set())
     pending: list[dict] = []
     skipped: list[str] = []
     for report_end in targets:
-        missing = sorted(code for code in code_set if (code, report_end) not in covered)
+        key = report_end.isoformat()
+        if key in done:
+            skipped.append(key)
+            continue
+        covered = _covered_codes(pit_file_path(out_dir, report_end))
+        missing = sorted(code for code in code_set if code not in covered)
         if codes and not missing:
-            skipped.append(report_end.isoformat())
+            skipped.append(key)
             continue
         pending.append({"report_end": report_end, "missing": missing})
     return pending, skipped
 
 
 def _write_pit_rows(path: Path, new_rows: pd.DataFrame) -> int:
-    """合并长表新增记录，以 ``(股票代码, 报告期)`` 去重。"""
+    """把新增记录合并进对应报告期文件，以股票代码去重。"""
 
     frames = [new_rows]
     if path.exists():
@@ -350,7 +399,7 @@ def _write_pit_rows(path: Path, new_rows: pd.DataFrame) -> int:
             pass
     merged = pd.concat(frames, ignore_index=True)
     merged["code"] = merged["code"].astype(str).str.zfill(6)
-    merged = merged.drop_duplicates(subset=["code", "report_end"], keep="last")
+    merged = merged.drop_duplicates(subset=["code"], keep="last")
     merged = merged.sort_values(["report_end", "code"])
     temp = path.with_suffix(".csv.tmp")
     merged.to_csv(temp, index=False, encoding="utf-8-sig")
@@ -368,7 +417,7 @@ def fetch_all(
     log: LogFunc | None = None,
     progress: ProgressFunc | None = None,
 ) -> dict:
-    """增量更新按实际公告日生效的基本面长表，返回统计信息。"""
+    """增量更新按报告期分文件、按实际公告日生效的基本面数据，返回统计信息。"""
 
     log = log or (lambda _: None)
     progress = progress or (lambda _f, _m: None)
@@ -378,13 +427,13 @@ def fetch_all(
     out_path.mkdir(parents=True, exist_ok=True)
     universe_path = _resolve_universe_path(universe_file, index_code)
     targets = recent_quarter_ends(quarters, end or date.today())
-    path = out_path / PIT_FILENAME
 
     codes = [] if refresh_universe else _load_universe_codes(universe_path, index_code)
     if codes:
         log(f"使用已保存的成分股列表 {universe_path.name}（{len(codes)} 只，不重复下载）")
 
-    pending, skipped = _plan_downloads(targets, path, codes)
+    attempted = _load_attempted(out_path)
+    pending, skipped = _plan_downloads(targets, out_path, codes, index_code, attempted)
     if not pending:
         log(f"{len(targets)} 个报告期均已覆盖指数 {index_code} 成分股，无需更新")
         progress(1.0, "基本面数据已是最新，无需下载")
@@ -409,7 +458,9 @@ def fetch_all(
         ]
         universe_path.write_text("\n".join(symbols) + "\n", encoding="utf-8")
         log(f"已写入成分股列表: {universe_path}")
-        pending, skipped = _plan_downloads(targets, path, codes)
+        pending, skipped = _plan_downloads(
+            targets, out_path, codes, index_code, attempted
+        )
 
     if skipped:
         log(f"已覆盖、跳过的报告期: {len(skipped)} 期")
@@ -431,6 +482,7 @@ def fetch_all(
     log(f"PB 覆盖 {len(pb_map)}/{len(needed)} 只")
 
     snapshots: list[dict] = []
+    attempted_new = 0
     total = len(pending)
     for index, item in enumerate(pending, 1):
         report_end = item["report_end"]
@@ -464,9 +516,17 @@ def fetch_all(
             continue
         new_rows = df[df["code"].isin(missing)]
         if new_rows.empty:
+            # 该期已成功取到数据，只是这些成分股确实没有记录，记录下来避免下次重复请求
             log(f"[warn] {report_end} 没有可补充的数据")
+            attempted.setdefault(index_code, set()).add(report_end.isoformat())
+            _save_attempted(out_path, attempted)
+            attempted_new += 1
             continue
+        path = pit_file_path(out_path, report_end)
         rows = _write_pit_rows(path, new_rows)
+        attempted.setdefault(index_code, set()).add(report_end.isoformat())
+        _save_attempted(out_path, attempted)
+        attempted_new += 1
         log(f"{report_end} -> {path.name}（补充 {len(new_rows)} 条，共 {rows} 条）")
         snapshots.append(
             {
@@ -477,7 +537,7 @@ def fetch_all(
             }
         )
 
-    if not snapshots and not skipped:
+    if not snapshots and not skipped and not attempted_new:
         raise RuntimeError("未生成任何基本面记录，请检查网络、报告期或 akshare 接口状态")
 
     progress(1.0, "基本面更新完成")
@@ -499,7 +559,7 @@ def main() -> None:
         "--end", default=None, help="报告期截止日期 YYYY-MM-DD，默认取今天（回测历史区间时需指定）"
     )
     parser.add_argument("--index-code", default=DEFAULT_INDEX_CODE, help="指数代码，默认 000300")
-    parser.add_argument("--out-dir", default="data_fundamentals_pit", help="PIT 长表输出目录")
+    parser.add_argument("--out-dir", default="data_fundamentals_pit", help="PIT 基本面输出目录")
     parser.add_argument(
         "--universe-file", default="configs/hs300_universe.txt", help="成分股列表输出路径"
     )

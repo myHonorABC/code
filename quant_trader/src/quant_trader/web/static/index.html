@@ -161,12 +161,11 @@
               <input type="text" id="fdOutDir" value="data_fundamentals_pit">
             </label>
             <label class="field">
-              <span>成分股列表文件 <em>可直接输入新文件名</em></span>
-              <input type="text" id="fdUniverse" value="configs/hs300_universe.txt" list="universeFileList">
-              <datalist id="universeFileList"></datalist>
+              <span>成分股列表文件 <em>选择已保存的列表</em></span>
+              <select id="fdUniverse"><option value="">— 选择成分股文件 —</option></select>
             </label>
           </div>
-          <p class="note">严格 PIT：数据统一保存为 <code class="inline">fundamentals_pit.csv</code>，每行是一只股票的一个报告期，按实际公告日次日生效；披露日缺失时回退到法定披露截止日。所有指数共用长表，按（股票、报告期）增量补充；PB 取公告日当日或之前最近交易日，历史 PB 与成分股列表复用本地缓存。回测历史区间时请填写“报告期截止”。</p>
+          <p class="note">严格 PIT：每个报告期单独保存为 <code class="inline">fundamentals_YYYY-MM-DD.csv</code>，每行是一只股票在该报告期的一条记录，按实际公告日次日生效；披露日缺失时回退到法定披露截止日。所有指数共用同一目录，按（股票、报告期）增量补充；PB 取公告日当日或之前最近交易日，历史 PB 与成分股列表复用本地缓存。回测历史区间时请填写“报告期截止”。</p>
           <div class="form-actions">
             <button class="btn primary" type="submit" id="fdSubmit">更新基本面数据</button>
           </div>

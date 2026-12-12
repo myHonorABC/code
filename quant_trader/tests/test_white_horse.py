@@ -53,13 +53,19 @@ def _record(
     }
 
 
-def _write_pit(path, rows: list[dict]) -> None:
-    pd.DataFrame(rows).to_csv(path, index=False, encoding="utf-8-sig")
+def _write_pit(directory, rows: list[dict]) -> None:
+    """按报告期拆分写入，模拟实际的按期文件存储。"""
+
+    frame = pd.DataFrame(rows)
+    for report_end, group in frame.groupby("report_end"):
+        group.to_csv(
+            directory / f"fundamentals_{report_end}.csv", index=False, encoding="utf-8-sig"
+        )
 
 
 def test_fundamental_store_uses_per_stock_announcement_date(tmp_path) -> None:
     _write_pit(
-        tmp_path / ff.PIT_FILENAME,
+        tmp_path,
         [
             _record("000001.SZ", "2022-12-31", "2023-04-20", 1.2, 8.0),
             _record("000001", "2023-03-31", "2023-04-28", 0.9, 9.0),
@@ -88,7 +94,7 @@ def test_fundamental_store_uses_per_stock_announcement_date(tmp_path) -> None:
 def test_fundamental_store_does_not_regress_to_older_report(tmp_path) -> None:
     # 年报晚于一季报披露时，也不能覆盖已可见的更新报告期
     _write_pit(
-        tmp_path / ff.PIT_FILENAME,
+        tmp_path,
         [
             _record("000001", "2023-03-31", "2023-04-20", 0.9, 9.0),
             _record("000001", "2022-12-31", "2023-04-25", 1.2, 8.0),
@@ -101,7 +107,7 @@ def test_fundamental_store_does_not_regress_to_older_report(tmp_path) -> None:
 
 def test_fundamental_store_rewinds_and_reuses_cache(tmp_path) -> None:
     _write_pit(
-        tmp_path / ff.PIT_FILENAME,
+        tmp_path,
         [
             _record("000001", "2022-12-31", "2023-04-20", 1.2, 8.0),
             _record("000001", "2023-03-31", "2023-05-10", 0.9, 9.0),
@@ -124,9 +130,9 @@ def test_bare_code_normalization() -> None:
     assert bare_code(" 300750.SZ ") == "300750"
 
 
-def test_fundamental_store_reads_shared_long_table(tmp_path) -> None:
+def test_fundamental_store_reads_shared_period_files(tmp_path) -> None:
     _write_pit(
-        tmp_path / ff.PIT_FILENAME,
+        tmp_path,
         [_record("000001.SZ", "2023-03-31", "2023-04-20", 1.2, 8.0)],
     )
     store = FundamentalStore(tmp_path, index_code="000905")
@@ -192,7 +198,10 @@ def test_normalize_report_uses_actual_disclosure_and_fallback() -> None:
 
 
 def _fake_akshare(
-    calls: list[str], pb_calls: list[str] | None = None, disclosure_calls: list[str] | None = None
+    calls: list[str],
+    pb_calls: list[str] | None = None,
+    disclosure_calls: list[str] | None = None,
+    report_codes: tuple[str, ...] = ("000001", "000002"),
 ):
     constituents = {"000300": ["000001"], "000905": ["000002"]}
 
@@ -212,7 +221,7 @@ def _fake_akshare(
 
         def stock_yjbb_em(self, date):
             calls.append(str(date))
-            return _raw_report()
+            return _raw_report(report_codes)
 
         def stock_report_disclosure(self, market, period):
             if disclosure_calls is not None:
@@ -245,7 +254,7 @@ def test_fetch_all_skips_covered_records(tmp_path, monkeypatch) -> None:
     }
 
     first = ff.fetch_all(**kwargs)
-    path = out_dir / ff.PIT_FILENAME
+    path = ff.pit_file_path(out_dir, date(2024, 3, 31))
     assert path.exists()
     assert first["codes"] == 1
     assert first["snapshots"][0]["file"] == path.name
@@ -272,7 +281,7 @@ def test_fetch_all_skips_covered_records(tmp_path, monkeypatch) -> None:
     assert path.read_text(encoding="utf-8-sig") == content
 
 
-def test_fetch_all_merges_new_index_into_shared_long_table(tmp_path, monkeypatch) -> None:
+def test_fetch_all_merges_new_index_into_shared_period_files(tmp_path, monkeypatch) -> None:
     calls: list[str] = []
     pb_calls: list[str] = []
     monkeypatch.setattr(ff, "_import_akshare", lambda: _fake_akshare(calls, pb_calls))
@@ -293,12 +302,45 @@ def test_fetch_all_merges_new_index_into_shared_long_table(tmp_path, monkeypatch
         index_code="000905",
     )
 
-    path = out_dir / ff.PIT_FILENAME
+    path = ff.pit_file_path(out_dir, date(2024, 3, 31))
     df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
     assert sorted(df["code"]) == ["000001", "000002"]
     assert not df.duplicated(subset=["code", "report_end"]).any()
     assert pb_calls == ["000001", "000002"]
     assert len(list(out_dir.glob("fundamentals_*.csv"))) == 1
+
+
+def test_fetch_all_records_attempted_period_without_data(tmp_path, monkeypatch) -> None:
+    calls: list[str] = []
+    # 指数成分股 000002 在该期业绩报表中不存在，属于“确实没有数据”
+    monkeypatch.setattr(
+        ff,
+        "_import_akshare",
+        lambda: _fake_akshare(calls, report_codes=("000001",)),
+    )
+    out_dir = tmp_path / "fund"
+    kwargs = {
+        "out_dir": out_dir,
+        "universe_file": tmp_path / "hs300_universe.txt",
+        "quarters": 1,
+        "end": date(2024, 3, 31),
+        "index_code": "000905",
+    }
+
+    first = ff.fetch_all(**kwargs)
+    assert first["snapshots"] == []
+    assert calls == ["20240331"]
+    state = out_dir / ff.ATTEMPT_FILENAME
+    assert state.exists()
+    assert "2024-03-31" in state.read_text(encoding="utf-8")
+
+    def fail_import():
+        raise AssertionError("已尝试过的期次不应重复请求 akshare")
+
+    monkeypatch.setattr(ff, "_import_akshare", fail_import)
+    second = ff.fetch_all(**kwargs)
+    assert second["snapshots"] == []
+    assert second["skipped"] == 1
 
 
 def test_fetch_all_refresh_universe_without_redownload(tmp_path, monkeypatch) -> None:
