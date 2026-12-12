@@ -678,7 +678,7 @@ function fillUniverseSelect(select, items, placeholder) {
       .map(
         (item) =>
           `<option value="${escapeHtml(item.path)}">${escapeHtml(
-            item.path
+            item.label || item.path
           )}（${item.symbols} 个）</option>`
       )
       .join('');

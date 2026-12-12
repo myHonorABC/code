@@ -1047,6 +1047,13 @@ class WebService:
 
         base = self.resolve_path(directory or "configs")
         items: list[dict[str, Any]] = []
+        labels = {
+            "hs300_universe": "沪深300",
+            "universe_000016": "上证50",
+            "universe_000688": "科创50",
+            "universe_000905": "中证500",
+            "universe_399673": "创业板50",
+        }
         if base.is_dir():
             for path in sorted(base.glob("*.txt")):
                 if not path.is_file():
@@ -1065,6 +1072,7 @@ class WebService:
                     {
                         "name": path.name,
                         "path": display,
+                        "label": labels.get(path.stem, display),
                         "symbols": len(symbols),
                         "content": content,
                         "size_kb": round(stat.st_size / 1024, 1),
