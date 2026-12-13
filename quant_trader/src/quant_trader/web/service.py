@@ -490,6 +490,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "step": 10,
             },
             {
+                "name": "use_market_filter",
+                "label": "启用大盘过滤（true/false）",
+                "type": "text",
+                "default": "true",
+            },
+            {
                 "name": "weight",
                 "label": "总仓位上限",
                 "default": 0.95,
@@ -604,9 +610,48 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "max": 1.0,
                 "step": 0.05,
             },
+            {
+                "name": "ma_days",
+                "label": "市场过滤均线",
+                "default": 200,
+                "min": 20,
+                "max": 250,
+                "step": 10,
+            },
+            {
+                "name": "use_market_filter",
+                "label": "启用大盘过滤（true/false）",
+                "type": "text",
+                "default": "true",
+            },
         ],
     },
 ]
+
+
+def _fill_strategy_param_defaults(payload: dict[str, Any]) -> None:
+    """补齐 strategy_params 中已在策略元数据声明、但请求未提供的参数默认值。
+
+    前端表单只渲染/采集元数据声明的参数；若某参数未声明或未渲染，会被静默丢弃，
+    导致策略走内部默认值（多因子 use_market_filter 默认关闭即属此类风控静默失效）。
+    这里按元数据回填，保证写入会话的配置显式、可复现。
+    """
+    strategy = payload.get("strategy")
+    if not strategy:
+        return
+    meta = next((item for item in STRATEGY_META if item["name"] == strategy), None)
+    if not meta:
+        return
+    params = payload.setdefault("strategy_params", {})
+    if not isinstance(params, dict):
+        return
+    for param in meta.get("params", []):
+        name = param.get("name")
+        if not name:
+            continue
+        if name not in params or params[name] is None:
+            params[name] = param.get("default")
+
 
 _STATUS_TEXT = {"pending": "排队中", "running": "执行中", "success": "已完成", "error": "失败"}
 
@@ -1377,6 +1422,7 @@ class WebService:
         """校验配置并启动模拟交易会话。"""
 
         payload = dict(payload or {})
+        _fill_strategy_param_defaults(payload)
         options = payload.pop("paper", {}) or {}
         mode = str(options.get("mode") or "replay").lower()
         if mode == "live":

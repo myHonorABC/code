@@ -1495,6 +1495,7 @@ function setPaperModeState() {
 
 function populatePaperFromConfig(config) {
   if (!config) return;
+  state.paperSourceConfig = config;
   setValue('paperCapital', config.initial_capital);
   $('paperUniverse').value = (config.universe || []).join('\n');
   const strategy = config.strategy || 'dual_ma';
@@ -1552,6 +1553,10 @@ function collectPaperConfig() {
 
   const params = {};
   const strategyMeta = state.strategies.find((item) => item.name === valueOf('paperStrategy'));
+  // 保留同源配置下表单未展示的参数（避免未声明参数被静默丢弃），与 collectConfig 一致
+  if (state.paperSourceConfig && state.paperSourceConfig.strategy === valueOf('paperStrategy')) {
+    Object.assign(params, state.paperSourceConfig.strategy_params || {});
+  }
   $$('[data-param]', $('paperStrategyParams')).forEach((input) => {
     const paramMeta = (strategyMeta?.params || []).find(
       (item) => item.name === input.dataset.param
