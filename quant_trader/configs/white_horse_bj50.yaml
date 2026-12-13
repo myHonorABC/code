@@ -14,12 +14,12 @@ strategy_params:
   index_symbol: 899050.BJ
   exclude_board: false
   num_stock_bull: 12
-  num_stock_bear: 3
+  num_stock_bear: 5
   pool_depth: 80
-  momentum_days: 20
-  momentum_cap: 0.25
+  momentum_days: 30
+  momentum_cap: 0.35
   momentum_cap_bear: 0.105
-  min_r_sq: 0.3
+  min_r_sq: 0.0
   drop_low: 0.3
   drop_high: 0.05
   temperature_window: 220

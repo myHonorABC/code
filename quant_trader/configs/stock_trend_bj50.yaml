@@ -13,11 +13,11 @@ strategy: stock_trend
 strategy_params:
   index_symbol: 899050.BJ
   entry_days: 55
-  exit_days: 20
+  exit_days: 15
   atr_days: 14
-  atr_stop: 3.0
-  max_positions: 10
-  weight: 0.9
+  atr_stop: 5.0
+  max_positions: 4
+  weight: 0.6
   ma_days: 200
   use_market_filter: 'true'
 data:

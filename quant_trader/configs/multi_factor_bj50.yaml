@@ -14,19 +14,19 @@ strategy: multi_factor
 strategy_params:
   index_symbol: 899050.BJ
   fundamental_dir: data_fundamentals_pit
-  num_stocks: 20
-  rebalance_days: 20
-  momentum_days: 120
+  num_stocks: 10
+  rebalance_days: 10
+  momentum_days: 90
   momentum_skip: 0
   vol_days: 60
-  w_value: 0.40
-  w_quality: 0.25
-  w_growth: 0.10
+  w_value: 0.35
+  w_quality: 0.20
+  w_growth: 0.05
   w_momentum: 0.15
-  w_lowvol: 0.10
+  w_lowvol: 0.25
   ma_days: 200
-  use_market_filter: 'false'
-  weight: 0.95
+  use_market_filter: 'true'
+  weight: 0.90
 data:
   source: xueqiu
   cache_dir: data_cache
