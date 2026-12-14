@@ -508,7 +508,7 @@ STRATEGY_META: list[dict[str, Any]] = [
     {
         "name": "multi_factor",
         "label": "多因子指数增强",
-        "description": "沪深300 成分股内按月做价值、质量、成长、动量、低波打分，选前 20 只等权持有。",
+        "description": "在指数成分股内按月做价值、质量、成长、动量、低波打分选前 N 只等权持有，可选 MA200 大盘过滤（use_market_filter）。",
         "params": [
             {
                 "name": "index_symbol",

@@ -1,4 +1,3 @@
-# 多因子指数增强：北证50 成分股内按月做价值/质量/成长/动量/低波打分
 start_date: '2022-06-01'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -7,8 +6,59 @@ benchmarks:
 - 899050.BJ
 - 000300.SH
 - 000016.SH
-universe: []
-universe_file: universe_899050.txt
+universe:
+- 899050.BJ
+- 920002.BJ
+- 920015.BJ
+- 920019.BJ
+- 920029.BJ
+- 920037.BJ
+- 920045.BJ
+- 920047.BJ
+- 920060.BJ
+- 920068.BJ
+- 920077.BJ
+- 920088.BJ
+- 920100.BJ
+- 920111.BJ
+- 920116.BJ
+- 920119.BJ
+- 920139.BJ
+- 920174.BJ
+- 920179.BJ
+- 920185.BJ
+- 920239.BJ
+- 920247.BJ
+- 920261.BJ
+- 920368.BJ
+- 920394.BJ
+- 920402.BJ
+- 920418.BJ
+- 920438.BJ
+- 920491.BJ
+- 920493.BJ
+- 920509.BJ
+- 920510.BJ
+- 920522.BJ
+- 920571.BJ
+- 920576.BJ
+- 920599.BJ
+- 920640.BJ
+- 920699.BJ
+- 920725.BJ
+- 920735.BJ
+- 920799.BJ
+- 920806.BJ
+- 920808.BJ
+- 920809.BJ
+- 920819.BJ
+- 920839.BJ
+- 920879.BJ
+- 920946.BJ
+- 920953.BJ
+- 920978.BJ
+- 920982.BJ
+universe_file: null
 frequency: 1d
 strategy: multi_factor
 strategy_params:
@@ -20,13 +70,13 @@ strategy_params:
   momentum_skip: 0
   vol_days: 60
   w_value: 0.35
-  w_quality: 0.20
+  w_quality: 0.2
   w_growth: 0.05
   w_momentum: 0.15
   w_lowvol: 0.25
   ma_days: 200
-  use_market_filter: 'true'
-  weight: 0.90
+  use_market_filter: 'false'
+  weight: 0.9
 data:
   source: xueqiu
   cache_dir: data_cache
