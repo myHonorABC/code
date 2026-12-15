@@ -1195,6 +1195,7 @@ class WebService:
             "universe_000688": "科创50",
             "universe_000905": "中证500",
             "universe_399673": "创业板50",
+            "universe_899050": "北证50",
         }
         if base.is_dir():
             for path in sorted(base.glob("*.txt")):
