@@ -5,6 +5,7 @@ from quant_trader.strategy import (  # noqa: F401  触发内置策略注册
     builtin,
     graham_growth,
     industry_rotation,
+    livermore,
     multi_factor,
     stock_trend,
     value_rsrs,
