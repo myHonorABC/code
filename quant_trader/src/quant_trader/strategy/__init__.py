@@ -3,6 +3,7 @@
 from quant_trader.strategy.base import Strategy, StrategyContext, register_strategy, get_strategy
 from quant_trader.strategy import (  # noqa: F401  触发内置策略注册
     builtin,
+    graham_growth,
     industry_rotation,
     multi_factor,
     stock_trend,
