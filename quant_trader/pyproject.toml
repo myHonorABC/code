@@ -28,6 +28,7 @@ dependencies = [
 data = [
     "tushare>=1.4",
     "akshare>=1.12",
+    "baostock>=0.9",
 ]
 dev = [
     "pytest>=7.4",
