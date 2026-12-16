@@ -88,6 +88,9 @@ class BacktestConfig(BaseSettings):
     universe: list[str] = Field(default_factory=list)
     # 标的列表文件：universe 为空时从该文件逐行读取（# 开头为注释）
     universe_file: str | None = None
+    # 按指数历史成分动态回测：指向成分时间轴 JSON（{"YYYY-MM-DD": [代码...]}）
+    # 设置后 universe 自动取时间轴并集，调出成分的持仓会在下一交易日开盘清仓
+    membership_file: str | None = None
     frequency: Literal["1d", "1m"] = "1d"
     strategy: str = "dual_ma"
     strategy_params: dict[str, Any] = Field(default_factory=dict)
@@ -124,4 +127,13 @@ def load_config(path: str | Path) -> BacktestConfig:
         config.universe = [
             line.strip() for line in lines if line.strip() and not line.strip().startswith("#")
         ]
+    if config.membership_file:
+        from quant_trader.strategy.membership import IndexMembership
+
+        membership_path = Path(config.membership_file)
+        if not membership_path.is_absolute():
+            local = path.parent / membership_path
+            membership_path = local if local.exists() else membership_path
+        config.membership_file = str(membership_path)
+        config.universe = IndexMembership.from_file(membership_path).union()
     return config

@@ -2,8 +2,8 @@
 
 - 成分时间轴：``data_cache/cyb50_membership.json``（以当前 50 只为锚点反推，
   缺失期按"无调整"处理）；
-- 规则：个股被调出指数的当日收盘提交卖单、次日开盘清仓，并立即从选股池剔除；
-  调入股票从生效日起进入选股池；
+- 规则：成分调出后**不清仓**，持仓继续按策略原有逻辑卖出；调出股票不再进入选股池，
+  新开仓只允许当日成分股；调入股票从生效日起进入选股池；
 - 区间 2014-06-06 ~ 2026-12-10，统一成本与风控。
 
 分阶段执行::
@@ -29,10 +29,12 @@ sys.path.insert(0, str(ROOT / "src"))
 from quant_trader.analysis.metrics import compute_metrics  # noqa: E402
 from quant_trader.config import BacktestConfig  # noqa: E402
 from quant_trader.data.cache import DataCache  # noqa: E402
-from quant_trader.data.models import Bar, Order  # noqa: E402
 from quant_trader.data.sources import XueQiuSource  # noqa: E402
 from quant_trader.engine.engine import BacktestEngine  # noqa: E402
-from quant_trader.strategy.base import Strategy  # noqa: E402
+from quant_trader.strategy.membership import (  # noqa: E402
+    IndexMembership,
+    MembershipFilterStrategy,
+)
 
 START = date(2014, 6, 6)
 END = date(2026, 12, 10)
@@ -41,6 +43,20 @@ UNIVERSE_FILE = ROOT / "configs" / "cyb50_dynamic_399673.txt"
 MEMBERSHIP_FILE = ROOT / "data_cache" / "cyb50_membership.json"
 REPORT = ROOT / "reports" / "创业板50动态成分全策略对比.html"
 QUARTERS = 50  # 2014Q2 ~ 2026Q3
+
+# 旧规则（调出即次日开盘清仓）的总收益，用于对比
+PREV_RETURNS = {
+    "stock_trend": 8.4005,
+    "mean_reversion": 1.1138,
+    "value_rsrs": 4.7852,
+    "livermore": 3.3636,
+    "industry_rotation": 2.9073,
+    "momentum": 2.7124,
+    "dual_ma": 1.8618,
+    "multi_factor": 2.1900,
+    "graham_growth": 0.8892,
+    "white_horse": -0.1805,
+}
 
 STRATEGIES: list[tuple[str, dict]] = [
     ("dual_ma", {"index_symbol": INDEX, "short": 5, "long": 90, "max_positions": 10,
@@ -94,64 +110,6 @@ def universe_symbols() -> list[str]:
         for line in UNIVERSE_FILE.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-
-
-class Membership:
-    """按日期查询指数成分。"""
-
-    def __init__(self, path: Path) -> None:
-        raw: dict[str, list[str]] = json.loads(path.read_text(encoding="utf-8"))
-        self._days = sorted(raw)
-        self._sets = {day: set(raw[day]) for day in self._days}
-
-    def members(self, day: date) -> set[str]:
-        pos = bisect.bisect_right(self._days, day.isoformat())
-        if pos == 0:
-            return set()
-        return self._sets[self._days[pos - 1]]
-
-
-class MembershipFilterStrategy(Strategy):
-    """调出指数即强平，并只对当日成分股开放选股。"""
-
-    def __init__(self, inner: Strategy, membership: Membership) -> None:
-        super().__init__(inner.params)
-        self.inner = inner
-        self.name = inner.name
-        self.membership = membership
-        self.removals = 0
-
-    def bind(self, ctx) -> None:  # type: ignore[override]
-        super().bind(ctx)
-        self.inner.bind(ctx)
-
-    def on_init(self) -> None:
-        self.inner.on_init()
-
-    def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
-        day = dt.date()
-        members = self.membership.members(day)
-        ctx = self.ctx
-        for symbol, pos in list(ctx.account.positions.items()):
-            if pos.quantity > 0 and pos.available > 0 and symbol not in members:
-                ctx.sell(symbol, pos.available)
-                self.removals += 1
-        original_symbols = ctx.feed.symbols
-        ctx.feed.symbols = [s for s in original_symbols if s in members]
-        filtered = {s: b for s, b in bars.items() if s in members}
-        original_current = ctx.current_bars
-        ctx.current_bars = filtered
-        try:
-            self.inner.on_bar(dt, filtered)
-        finally:
-            ctx.feed.symbols = original_symbols
-            ctx.current_bars = original_current
-
-    def on_order(self, order: Order) -> None:
-        self.inner.on_order(order)
-
-    def on_finish(self) -> None:
-        self.inner.on_finish()
 
 
 def stage_data() -> None:
@@ -224,7 +182,7 @@ def _config(strategy: str, params: dict) -> BacktestConfig:
 
 
 def stage_backtest() -> None:
-    membership = Membership(MEMBERSHIP_FILE)
+    membership = IndexMembership.from_file(MEMBERSHIP_FILE)
     rows: list[dict] = []
     bench_return = 0.0
     for strategy, params in STRATEGIES:
@@ -245,14 +203,15 @@ def stage_backtest() -> None:
                     "mdd": metrics.max_drawdown,
                     "win": metrics.win_rate,
                     "trades": metrics.trade_count,
-                    "removals": engine.strategy.removals,
+                    "leftover": engine.strategy.leftover_days,
+                    "prev": PREV_RETURNS.get(strategy, 0.0),
                 }
             )
             print(
                 f"  总收益 {metrics.total_return:.2%} | 年化 {metrics.annual_return:.2%}"
                 f" | 夏普 {metrics.sharpe:.2f} | 回撤 {metrics.max_drawdown:.2%}"
                 f" | 胜率 {metrics.win_rate:.2%} | 笔数 {metrics.trade_count}"
-                f" | 调出强平 {engine.strategy.removals} 次"
+                f" | 调出后保留 {engine.strategy.leftover_days} 持仓日"
             )
         except Exception as exc:  # noqa: BLE001
             print(f"  {strategy} 失败：{type(exc).__name__}: {exc}")
@@ -262,15 +221,16 @@ def stage_backtest() -> None:
     rows.sort(key=lambda r: r.get("sharpe", -99), reverse=True)
     print("\n" + "=" * 108)
     print(f"创业板50 动态成分（基准 399673.SZ {bench_return:+.2%}）")
-    print(f"{'排名':<4}{'策略':<18}{'总收益':>10}{'年化':>9}{'夏普':>7}{'回撤':>9}{'胜率':>8}{'笔数':>7}{'调出强平':>8}")
+    print(f"{'排名':<4}{'策略':<18}{'旧规则':>10}{'新规则':>10}{'变化':>10}{'年化':>9}{'夏普':>7}{'回撤':>9}{'胜率':>8}{'笔数':>7}{'保留持仓日':>10}")
     for i, r in enumerate(rows, 1):
         if "error" in r:
             print(f"{i:<4}{r['strategy']:<18}  失败：{r['error']}")
             continue
         print(
-            f"{i:<4}{r['strategy']:<18}{r['total']:>10.2%}{r['annual']:>9.2%}"
+            f"{i:<4}{r['strategy']:<18}{r['prev']:>10.2%}{r['total']:>10.2%}"
+            f"{r['total'] - r['prev']:>10.2%}{r['annual']:>9.2%}"
             f"{r['sharpe']:>7.2f}{r['mdd']:>9.2%}{r['win']:>8.2%}"
-            f"{r['trades']:>7}{r['removals']:>8}"
+            f"{r['trades']:>7}{r['leftover']:>10}"
         )
     _write_html(rows, bench_return)
 
@@ -285,12 +245,15 @@ def _write_html(rows: list[dict], bench_return: float) -> None:
             )
             continue
         cls = ' class="top"' if i <= 3 else ""
+        delta = r["total"] - r["prev"]
         trs.append(
             f"<tr{cls}><td>{i}</td><td>{r['strategy']}</td>"
-            f"<td>{r['total']:+.2%}</td><td>{r['annual']:.2%}</td>"
+            f"<td>{r['prev']:+.2%}</td><td>{r['total']:+.2%}</td>"
+            f"<td class='{'up' if delta >= 0 else 'down'}'>{delta:+.2%}</td>"
+            f"<td>{r['annual']:.2%}</td>"
             f"<td>{r['sharpe']:.2f}</td><td>{r['mdd']:.2%}</td>"
             f"<td>{r['win']:.2%}</td><td>{r['trades']}</td>"
-            f"<td>{r['removals']}</td></tr>"
+            f"<td>{r['leftover']}</td></tr>"
         )
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8" /><title>创业板50 动态成分 · 全策略对比</title>
@@ -302,15 +265,17 @@ def _write_html(rows: list[dict], bench_return: float) -> None:
  th,td{{padding:9px 10px;text-align:right;border-bottom:1px solid #f0f1f3}}
  th{{color:#5f6368;background:#fafbfc;font-weight:600}} th:nth-child(-n+2),td:nth-child(-n+2){{text-align:left}}
  tr.top{{background:#eef8f0}} tr.top td{{font-weight:600;color:#0b7a3b}}
+ td.up{{color:#0b7a3b}} td.down{{color:#c0392b}}
  .note{{font-size:12.5px;color:#5f6368;line-height:1.9;margin-top:12px}}
  code{{background:#f1f3f5;padding:1px 4px;border-radius:3px;font-size:12px}}
 </style></head><body>
 <h1>创业板50（399673）动态成分 · 全策略对比</h1>
 <div class="sub">区间 2014-06-06 ~ 2026-12-10｜基准 创业板50 买入持有 {bench_return:+.2%}｜统一成本与风控<br />
-成分按公告调样日切换：调出即次日开盘清仓并移出选股池，调入当日进入选股池；缺失期次按"无调整"处理。</div>
-<div class="card"><table><thead><tr><th>#</th><th>策略</th><th>总收益</th><th>年化</th><th>夏普</th><th>最大回撤</th><th>胜率</th><th>笔数</th><th>调出强平</th></tr></thead>
+成分按公告调样日切换：调出股票不再进入选股池、已持仓不清仓（按策略原逻辑卖出），调入当日进入选股池；缺失期次按"无调整"处理。</div>
+<div class="card"><table><thead><tr><th>#</th><th>策略</th><th>旧规则</th><th>新规则</th><th>变化</th><th>年化</th><th>夏普</th><th>最大回撤</th><th>胜率</th><th>笔数</th><th>调出后保留(持仓日)</th></tr></thead>
 <tbody>{''.join(trs)}</tbody></table>
-<div class="note">成分时间轴：以 2026-12-14 最新 50 只为锚点反推；2014-2019 部分期次存在缺失或仅部分披露，成分数为 47~56，2020 年起与公告一致。<br />
+<div class="note">新规则：调出成分不再强制清仓，持仓按策略自身逻辑（止损/信号/调仓）卖出；调出后禁止再买入，候选池仅当日成分。<br />
+「旧规则」为调出次日开盘清仓；「保留持仓日」为调出后仍持有该股的持仓日累计。成分时间轴以 2026-12-14 最新 50 只为锚点反推，2014-2019 部分期次缺失或仅部分披露；2020 年起与公告一致。<br />
 退市股票（千山退、腾邦退、暴风科技等）行情不可得，期间不参与交易；本轮未叠加 ST 过滤。</div>
 </div></body></html>"""
     REPORT.write_text(html, encoding="utf-8")

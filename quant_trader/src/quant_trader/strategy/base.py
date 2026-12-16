@@ -39,6 +39,8 @@ class StrategyContext:
         self._submit_order = submit_order
         self.current_dt: datetime | None = None
         self.current_bars: dict[str, Bar] = {}
+        # 当日允许新开仓的标的集合（None 表示不限制），用于指数成分动态过滤
+        self.allowed_buy_symbols: set[str] | None = None
 
     # ---------- 行情 ----------
     def history(self, symbol: str, window: int) -> pd.DataFrame:

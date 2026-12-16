@@ -60,6 +60,16 @@ class PaperTradingCore:
             )
             return
 
+        allowed = self._ctx.allowed_buy_symbols if self._ctx else None
+        if order.side == OrderSide.BUY and allowed is not None and order.symbol not in allowed:
+            order.reason = "非指数成分，禁止新开仓"
+            self.orders.append(order)
+            self.strategy.on_order(order)
+            self._log_msg(
+                f"委托被拒：{side_text} {order.symbol} {requested} 股 | {order.reason}"
+            )
+            return
+
         position = self.account.get_position(order.symbol)
         decision = self.risk.check_order(
             order,

@@ -284,7 +284,7 @@
             <div class="form-grid">
               <label class="field span-2">
                 <span>标的列表 <em>每行或用逗号分隔</em></span>
-                <textarea id="cfgUniverse" rows="4" required></textarea>
+                <textarea id="cfgUniverse" rows="4"></textarea>
               </label>
               <div class="field span-2">
                 <span>从成分股文件载入 <em>如 configs/universe_000905.txt</em></span>
@@ -293,6 +293,17 @@
                   <button class="btn ghost" type="button" id="cfgLoadUniverseBtn">载入</button>
                   <button class="btn ghost" type="button" id="cfgSyncDownloadBtn">同步到数据下载</button>
                 </div>
+              </div>
+              <div class="field span-2">
+                <span>标的池模式 <em>按指数历史成分动态切换</em></span>
+                <div class="inline-actions">
+                  <select id="cfgUniverseMode">
+                    <option value="static">静态标的列表</option>
+                    <option value="index">按指数成分股（动态）</option>
+                  </select>
+                  <select id="cfgMembership"><option value="">— 选择成分时间轴 —</option></select>
+                </div>
+                <small class="field-hint">选中动态模式后，标的列表由时间轴并集自动生成；成分调出当日清仓、次日开盘卖出，调入成分当日进入选股池。</small>
               </div>
               <label class="field span-2">
                 <span>策略</span>
@@ -555,8 +566,19 @@
               </label>
               <label class="field span-2">
                 <span>标的列表 <em>每行或用逗号分隔</em></span>
-                <textarea id="paperUniverse" rows="4" required></textarea>
+                <textarea id="paperUniverse" rows="4"></textarea>
               </label>
+              <div class="field span-2">
+                <span>标的池模式 <em>按指数历史成分动态切换</em></span>
+                <div class="inline-actions">
+                  <select id="paperUniverseMode">
+                    <option value="static">静态标的列表</option>
+                    <option value="index">按指数成分股（动态）</option>
+                  </select>
+                  <select id="paperMembership"><option value="">— 选择成分时间轴 —</option></select>
+                </div>
+                <small class="field-hint">与回测一致：调出成分当日清仓、次日开盘卖出，调入成分进入选股池。</small>
+              </div>
               <label class="field span-2">
                 <span>策略</span>
                 <select id="paperStrategy"></select>

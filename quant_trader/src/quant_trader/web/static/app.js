@@ -58,6 +58,7 @@ const state = {
   lastResult: null,
   trades: [],
   universeFiles: [],
+  membershipFiles: [],
   configLabels: {},
   activeTab: 'download',
   paper: { session: null, timer: null, selected: new Set(), history: [], quoteSignature: '' },
@@ -290,6 +291,7 @@ async function init() {
     renderPaperHistory(boot.paper_sessions || []);
     loadStrategyDocs();
     loadUniverseFiles();
+    loadMembershipFiles();
     loadFundamentalFiles();
     if (boot.last_result) renderReport(boot.last_result);
     const activePaper = (boot.paper_sessions || []).find(
@@ -343,6 +345,12 @@ function bindEvents() {
   $('resetConfigBtn').addEventListener('click', resetConfig);
   $('cfgLoadUniverseBtn').addEventListener('click', loadUniverseIntoConfig);
   $('cfgSyncDownloadBtn').addEventListener('click', syncConfigUniverseToDownload);
+  $('cfgUniverseMode').addEventListener('change', () =>
+    syncMembershipMode('cfgUniverseMode', 'cfgMembership')
+  );
+  $('paperUniverseMode').addEventListener('change', () =>
+    syncMembershipMode('paperUniverseMode', 'paperMembership')
+  );
   $('cfgStrategy').addEventListener('change', () => {
     renderStrategyParams($('cfgStrategy').value, {});
   });
@@ -440,6 +448,11 @@ function populateConfig(config) {
   setValue('cfgBenchmark', config.benchmark);
   setValue('cfgReportDir', config.report_dir);
   $('cfgUniverse').value = (config.universe || []).join('\n');
+  setValue('cfgUniverseMode', config.membership_file ? 'index' : 'static');
+  if (config.membership_file && $('cfgMembership')) {
+    $('cfgMembership').value = config.membership_file;
+  }
+  syncMembershipMode('cfgUniverseMode', 'cfgMembership');
   setValue('cfgStrategy', config.strategy);
   renderStrategyParams(config.strategy, config.strategy_params || {});
 
@@ -477,8 +490,11 @@ function syncDownloadFromConfig(config) {
 }
 
 function collectConfig() {
-  const universe = splitSymbols(valueOf('cfgUniverse'));
-  if (!universe.length) throw new Error('请至少填写一个标的代码');
+  const { universe, membership_file } = resolveUniverseByMode(
+    'cfgUniverseMode',
+    'cfgMembership',
+    'cfgUniverse'
+  );
   const start = valueOf('cfgStart');
   const end = valueOf('cfgEnd');
   if (!start || !end) throw new Error('请选择开始与结束日期');
@@ -524,6 +540,7 @@ function collectConfig() {
     ],
     frequency: '1d',
     universe,
+    membership_file,
     strategy: valueOf('cfgStrategy'),
     strategy_params: params,
     data: {
@@ -687,6 +704,70 @@ function fillUniverseSelect(select, items, placeholder) {
   }
 }
 
+async function loadMembershipFiles() {
+  try {
+    const payload = await api('/api/membership-files?dir=data_cache');
+    state.membershipFiles = payload.items || [];
+    renderMembershipFiles(state.membershipFiles);
+  } catch (error) {
+    console.warn('成分时间轴加载失败', error);
+  }
+}
+
+function renderMembershipFiles(items) {
+  ['cfgMembership', 'paperMembership'].forEach((id) => {
+    const select = $(id);
+    if (!select) return;
+    const current = select.value;
+    select.innerHTML =
+      '<option value="">— 选择成分时间轴 —</option>' +
+      items
+        .map(
+          (item) =>
+            `<option value="${escapeHtml(item.path)}">${escapeHtml(item.label)}（${item.periods} 期，${escapeHtml(item.start)} 起）</option>`
+        )
+        .join('');
+    if (items.some((item) => item.path === current)) {
+      select.value = current;
+    }
+  });
+  // 配置里的路径可能为绝对路径，按文件名回填
+  const wanted = (state.currentConfig && state.currentConfig.membership_file) || '';
+  const target = wanted
+    ? items.find((item) => item.path === wanted || wanted.endsWith(item.name))
+    : null;
+  if (target && $('cfgMembership')) $('cfgMembership').value = target.path;
+  const paperWanted = (state.paperSourceConfig && state.paperSourceConfig.membership_file) || '';
+  const paperTarget = paperWanted
+    ? items.find((item) => item.path === paperWanted || paperWanted.endsWith(item.name))
+    : null;
+  if (paperTarget && $('paperMembership')) $('paperMembership').value = paperTarget.path;
+  syncMembershipMode('cfgUniverseMode', 'cfgMembership');
+  syncMembershipMode('paperUniverseMode', 'paperMembership');
+}
+
+function membershipItem(path) {
+  return (state.membershipFiles || []).find((item) => item.path === path);
+}
+
+function resolveUniverseByMode(modeId, membershipId, universeId) {
+  const mode = valueOf(modeId) || 'static';
+  if (mode !== 'index') {
+    const universe = splitSymbols(valueOf(universeId));
+    if (!universe.length) throw new Error('请至少填写一个标的代码');
+    return { universe, membership_file: null };
+  }
+  const path = valueOf(membershipId);
+  const item = membershipItem(path);
+  if (!item) throw new Error('请选择成分时间轴文件');
+  return { universe: item.symbols || [], membership_file: path };
+}
+
+function syncMembershipMode(modeId, membershipId) {
+  const select = $(membershipId);
+  if (select) select.disabled = (valueOf(modeId) || 'static') !== 'index';
+}
+
 function loadUniverseIntoConfig() {
   const path = valueOf('cfgUniverseFile');
   const item = state.universeFiles.find((entry) => entry.path === path);
@@ -717,7 +798,11 @@ function loadUniverseIntoConfig() {
 }
 
 function syncConfigUniverseToDownload() {
-  const symbols = valueOf('cfgUniverse').trim();
+  let symbols = valueOf('cfgUniverse').trim();
+  if ((valueOf('cfgUniverseMode') || 'static') === 'index') {
+    const item = membershipItem(valueOf('cfgMembership'));
+    symbols = item ? (item.symbols || []).join('\n') : '';
+  }
   if (!symbols) {
     toast('请先填写或载入标的列表', 'warn');
     return;
@@ -1498,6 +1583,11 @@ function populatePaperFromConfig(config) {
   state.paperSourceConfig = config;
   setValue('paperCapital', config.initial_capital);
   $('paperUniverse').value = (config.universe || []).join('\n');
+  setValue('paperUniverseMode', config.membership_file ? 'index' : 'static');
+  if (config.membership_file && $('paperMembership')) {
+    $('paperMembership').value = config.membership_file;
+  }
+  syncMembershipMode('paperUniverseMode', 'paperMembership');
   const strategy = config.strategy || 'dual_ma';
   setValue('paperStrategy', strategy);
   renderStrategyParams(strategy, config.strategy_params || {}, 'paperStrategyParams');
@@ -1539,8 +1629,11 @@ function copyBacktestToPaper() {
 }
 
 function collectPaperConfig() {
-  const universe = splitSymbols(valueOf('paperUniverse'));
-  if (!universe.length) throw new Error('请至少填写一个标的代码');
+  const { universe, membership_file } = resolveUniverseByMode(
+    'paperUniverseMode',
+    'paperMembership',
+    'paperUniverse'
+  );
   const mode = valueOf('paperMode') || 'replay';
   let start = valueOf('paperStart');
   let end = valueOf('paperEnd');
@@ -1589,6 +1682,7 @@ function collectPaperConfig() {
     benchmarks: base.benchmarks || ['000300.SH', '000016.SH'],
     frequency: '1d',
     universe,
+    membership_file,
     strategy: valueOf('paperStrategy'),
     strategy_params: params,
     data: {

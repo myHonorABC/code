@@ -76,6 +76,16 @@ class BacktestEngine:
     ) -> None:
         self.config = config
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
+        if config.membership_file:
+            # 指数历史成分：调出即清仓，且只对当日成分股开放选股
+            from quant_trader.strategy.membership import (
+                IndexMembership,
+                MembershipFilterStrategy,
+            )
+
+            self.strategy = MembershipFilterStrategy(
+                self.strategy, IndexMembership.from_file(config.membership_file)
+            )
         self.account = Account(config.initial_capital)
         self.broker = Broker(config.cost)
         self.risk = RiskManager(config.risk)
@@ -114,6 +124,16 @@ class BacktestEngine:
             order.reason = "无行情"
             self.orders.append(order)
             self._log_msg(f"委托失败：{side_text} {order.symbol} {requested} 股 | 当前无行情")
+            return
+
+        allowed = self._ctx.allowed_buy_symbols if self._ctx else None
+        if order.side == OrderSide.BUY and allowed is not None and order.symbol not in allowed:
+            order.reason = "非指数成分，禁止新开仓"
+            self.orders.append(order)
+            self.strategy.on_order(order)
+            self._log_msg(
+                f"委托被拒：{side_text} {order.symbol} {requested} 股 | {order.reason}"
+            )
             return
 
         pos = self.account.get_position(order.symbol)

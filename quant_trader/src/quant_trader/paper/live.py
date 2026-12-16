@@ -156,6 +156,17 @@ def run_live(
     )
     live_feed = LiveFeed(feed)
     core = PaperTradingCore(config, log=session.log)
+    if config.membership_file:
+        # 与回测一致：调出成分即清仓，选股限定在当日成分内
+        from quant_trader.strategy.membership import (
+            IndexMembership,
+            MembershipFilterStrategy,
+        )
+
+        core.strategy = MembershipFilterStrategy(
+            core.strategy, IndexMembership.from_file(config.membership_file)
+        )
+        session.log(f"标的池：按指数历史成分动态切换（{config.membership_file}）")
     ctx = core.bind(live_feed)
     if resume:
         session.load_account(core.account)

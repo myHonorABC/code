@@ -1148,6 +1148,13 @@ class WebService:
         if isinstance(universe, str):
             universe = re.split(r"[\s,，;；]+", universe)
         payload["universe"] = [str(s).strip().upper() for s in universe if str(s).strip()]
+        membership_file = str(payload.get("membership_file") or "").strip()
+        if membership_file:
+            from quant_trader.strategy.membership import IndexMembership
+
+            membership_path = self.resolve_path(membership_file)
+            payload["membership_file"] = str(membership_path)
+            payload["universe"] = IndexMembership.from_file(membership_path).union()
         try:
             cfg = BacktestConfig(**payload)
         except ValidationError as exc:
@@ -1316,6 +1323,38 @@ class WebService:
                     }
                 )
         items.sort(key=lambda item: item["name"])
+        return {"items": items}
+
+    def list_membership_files(self, directory: str | None = None) -> dict[str, Any]:
+        """列出可用的指数成分时间轴文件（``*_membership.json``）。"""
+
+        base = self.resolve_path(directory or "data_cache")
+        labels = {"cyb50_membership": "创业板50（399673）动态成分"}
+        items: list[dict[str, Any]] = []
+        if base.is_dir():
+            for path in sorted(base.glob("*_membership.json")):
+                if not path.is_file():
+                    continue
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                symbols = sorted({s for values in raw.values() for s in values})
+                try:
+                    display = str(path.relative_to(Path.cwd())).replace("\\", "/")
+                except ValueError:
+                    display = str(path).replace("\\", "/")
+                items.append(
+                    {
+                        "name": path.name,
+                        "path": display,
+                        "label": labels.get(path.stem, display),
+                        "periods": len(raw),
+                        "start": min(raw) if raw else "",
+                        "end": max(raw) if raw else "",
+                        "symbols": symbols,
+                    }
+                )
         return {"items": items}
 
     def list_fundamentals_files(self, directory: str | None = None) -> dict[str, Any]:
