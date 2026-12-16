@@ -21,17 +21,6 @@ from quant_trader.strategy.base import Strategy, register_strategy
 logger = logging.getLogger(__name__)
 
 
-def _is_index_symbol(symbol: str) -> bool:
-    """判断是否为不可交易的指数代码。"""
-
-    code, _, market = symbol.upper().partition(".")
-    if market == "SH" and code.startswith("000"):
-        return True
-    if market == "SZ" and code.startswith("399"):
-        return True
-    return False
-
-
 @register_strategy
 class IndustryRotationStrategy(Strategy):
     """行业动量轮动。"""
@@ -101,7 +90,7 @@ class IndustryRotationStrategy(Strategy):
         return [
             symbol
             for symbol in self.ctx.feed.symbols
-            if symbol != self.index_symbol and not _is_index_symbol(symbol)
+            if self.ctx.is_tradable(symbol)
         ]
 
     def _momentum(self, symbol: str) -> float | None:

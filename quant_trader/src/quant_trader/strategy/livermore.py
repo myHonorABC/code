@@ -45,6 +45,9 @@ class LivermoreStrategy(Strategy):
         self.max_positions = max(int(p.get("max_positions", 10)), 1)
         self.weight = float(p.get("weight", 0.95))
         self.ma_days = int(p.get("ma_days", 200))
+        # 波动率下限：ATR/收盘价低于该值的低波动股，突破多为噪声，不开仓；0 表示关闭
+        self.atr_days = max(int(p.get("atr_days", 14)), 2)
+        self.min_atr_pct = max(float(p.get("min_atr_pct", 0.015)), 0.0)
         raw_filter = p.get("use_market_filter", "true")
         self.use_market_filter = str(raw_filter).strip().lower() not in (
             "false",
@@ -81,7 +84,7 @@ class LivermoreStrategy(Strategy):
         held = {
             symbol
             for symbol, pos in self.ctx.account.positions.items()
-            if pos.quantity > 0 and symbol != self.index_symbol
+            if pos.quantity > 0 and self.ctx.is_tradable(symbol)
         }
         for symbol in list(self._stage):
             if symbol not in held:
@@ -132,6 +135,25 @@ class LivermoreStrategy(Strategy):
             self._stage[symbol] = 2
             logger.info("利弗莫尔加仓 %s 至 %d 股（浮盈 %.1f%%）", symbol, target_qty, (bar.close / avg - 1) * 100)
 
+    # ------------------------------------------------------------------ 工具
+    def _atr(self, hist) -> float:
+        """最近 ``atr_days`` 日平均真实波幅（ATR）。"""
+
+        if len(hist) < 2:
+            return 0.0
+        high = hist["high"].to_numpy(dtype=float)
+        low = hist["low"].to_numpy(dtype=float)
+        close = hist["close"].to_numpy(dtype=float)
+        previous = close[:-1]
+        tr = np.maximum(
+            high[1:] - low[1:],
+            np.maximum(np.abs(high[1:] - previous), np.abs(low[1:] - previous)),
+        )
+        if tr.size == 0:
+            return 0.0
+        count = min(self.atr_days, tr.size)
+        return float(tr[-count:].mean())
+
     # ------------------------------------------------------------------ 入场
     def _enter(self, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
@@ -148,7 +170,7 @@ class LivermoreStrategy(Strategy):
         window = max(self.entry_days, self.trend_ma) + 2
         candidates: list[tuple[str, float]] = []
         for symbol in self.ctx.feed.symbols:
-            if symbol == self.index_symbol or symbol in held or symbol not in bars:
+            if not self.ctx.is_tradable(symbol) or symbol in held or symbol not in bars:
                 continue
             bar = bars[symbol]
             if bar.is_limit_up or bar.close <= 0:
@@ -161,6 +183,10 @@ class LivermoreStrategy(Strategy):
             ma = float(close[-self.trend_ma :].mean())
             if close[-1] <= ma:
                 continue
+            if self.min_atr_pct > 0:
+                atr = self._atr(hist)
+                if atr <= 0 or atr / float(close[-1]) < self.min_atr_pct:
+                    continue
             prior_high = float(high[-self.entry_days - 1 : -1].max())
             if close[-1] <= prior_high:
                 continue

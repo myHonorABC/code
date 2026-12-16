@@ -26,7 +26,7 @@ from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.account import Account
 from quant_trader.engine.broker import Broker
 from quant_trader.risk.manager import RiskManager
-from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy
+from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy, is_index_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +308,8 @@ class BacktestEngine:
             read_only_cache=self.cache_read_only,
         )
         self._ctx = StrategyContext(self._feed, self.account, self._submit_order)
+        # 指数（基准、择时指数等）不可直接交易，统一注入给策略
+        self._ctx.non_tradable_symbols = self._non_tradable_symbols()
         self.strategy.bind(self._ctx)
         self.strategy.on_init()
 
@@ -435,6 +437,19 @@ class BacktestEngine:
             if symbol and symbol not in symbols:
                 symbols.append(symbol)
         return symbols
+
+    def _non_tradable_symbols(self) -> set[str]:
+        """不可交易的指数集合：显式基准/择时指数 + 代码规则识别的指数。"""
+
+        params = self.config.strategy_params or {}
+        declared = {
+            self.config.benchmark,
+            *(self.config.benchmarks or []),
+            str(params.get("index_symbol") or ""),
+        }
+        return {s for s in declared if s} | {
+            s for s in self._feed_symbols() if is_index_symbol(s)
+        }
 
     def _load_benchmark(self, source) -> pd.Series | None:
         """加载主基准收盘价并归一化；失败时不影响主回测。"""

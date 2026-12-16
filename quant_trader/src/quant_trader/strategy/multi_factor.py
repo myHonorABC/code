@@ -27,15 +27,6 @@ from quant_trader.strategy.base import Strategy, register_strategy
 logger = logging.getLogger(__name__)
 
 
-def _is_index_symbol(symbol: str) -> bool:
-    code, _, market = symbol.upper().partition(".")
-    if market == "SH" and code.startswith("000"):
-        return True
-    if market == "SZ" and code.startswith("399"):
-        return True
-    return False
-
-
 @register_strategy
 class MultiFactorStrategy(Strategy):
     """多因子指数增强。"""
@@ -112,7 +103,7 @@ class MultiFactorStrategy(Strategy):
         candidates = {
             bare_code(symbol): symbol
             for symbol in self.ctx.feed.symbols
-            if symbol != self.index_symbol and not _is_index_symbol(symbol)
+            if self.ctx.is_tradable(symbol)
         }
         df = fund[fund.index.isin(candidates)].copy()
         if df.empty:

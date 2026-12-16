@@ -63,17 +63,6 @@ def graham_ratio(roe: float, growth: float, pb: float) -> float | None:
     return (float(roe) / 100.0) * multiple / float(pb)
 
 
-def _is_index_symbol(symbol: str) -> bool:
-    """判断标的是否为指数（指数不参与选股）。"""
-
-    code, _, market = symbol.upper().partition(".")
-    if market == "SH" and code.startswith("000"):
-        return True
-    if market == "SZ" and code.startswith("399"):
-        return True
-    return False
-
-
 @register_strategy
 class GrahamGrowthStrategy(Strategy):
     """格雷厄姆成长股公式选股。"""
@@ -152,7 +141,7 @@ class GrahamGrowthStrategy(Strategy):
         candidates = {
             bare_code(symbol): symbol
             for symbol in self.ctx.feed.symbols
-            if symbol != self.index_symbol and not _is_index_symbol(symbol)
+            if self.ctx.is_tradable(symbol)
         }
         df = fund[fund.index.isin(candidates)].copy()
         if df.empty:

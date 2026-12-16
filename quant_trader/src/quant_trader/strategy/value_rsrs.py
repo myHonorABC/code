@@ -101,6 +101,9 @@ class ValueRsrsStrategy(Strategy):
         self.buy_quantile = min(max(self.buy_quantile, 0.5), 0.99)
         self.sell_quantile = min(max(self.sell_quantile, 0.01), self.buy_quantile - 0.01)
         self.stock_num = int(p.get("stock_num", 10))
+        # 调仓缓冲带：已持仓且排名落在前 stock_num + hold_buffer 内则继续持有，
+        # 避免排名在边界反复进出导致的换手；0 表示关闭（严格按前 stock_num 调仓）
+        self.hold_buffer = max(int(p.get("hold_buffer", 3)), 0)
         self.weight = float(p.get("weight", 0.9))
         self.fundamental_dir = str(p.get("fundamental_dir", "data_fundamentals_pit"))
         self._store = FundamentalStore(
@@ -223,7 +226,7 @@ class ValueRsrsStrategy(Strategy):
         candidates = {
             bare_code(symbol): symbol
             for symbol in self.ctx.feed.symbols
-            if symbol != self.index_symbol
+            if self.ctx.is_tradable(symbol)
         }
         df = fund[fund.index.isin(candidates)].copy()
         df = df[(df["pb_ratio"] > 0) & (df["roa"] > 0)]
@@ -242,15 +245,21 @@ class ValueRsrsStrategy(Strategy):
             return
 
         df["point"] = df["pb_ratio"].rank() + (1.0 / df["roa"]).rank()
-        picked = df.sort_values("point").head(self.stock_num)
+        ranked = df.sort_values("point")
+        picked = ranked.head(self.stock_num)
         targets = [candidates[code] for code in picked.index]
         if not targets:
             return
         keep = set(targets)
+        if self.hold_buffer > 0:
+            buffer_pool = set(ranked.head(self.stock_num + self.hold_buffer).index)
+            for symbol, pos in self.ctx.account.positions.items():
+                if pos.quantity > 0 and bare_code(symbol) in buffer_pool:
+                    keep.add(symbol)
 
         # 先卖出不在目标池的持仓
         for symbol, pos in list(self.ctx.account.positions.items()):
-            if pos.quantity <= 0 or symbol == self.index_symbol or symbol in keep:
+            if pos.quantity <= 0 or symbol in keep:
                 continue
             bar = bars.get(symbol)
             if bar is None or bar.is_limit_up:
@@ -258,9 +267,9 @@ class ValueRsrsStrategy(Strategy):
             if pos.available > 0:
                 self.ctx.sell(symbol, pos.available)
 
-        # 再按等权目标买入
-        target_value = self.ctx.total_value * self.weight / len(targets)
-        for symbol in targets:
+        # 再按等权目标买入（保留的缓冲持仓一并计入权重，避免超配）
+        target_value = self.ctx.total_value * self.weight / max(1, len(keep))
+        for symbol in sorted(keep):
             bar = bars.get(symbol)
             if bar is None or bar.close <= 0:
                 continue

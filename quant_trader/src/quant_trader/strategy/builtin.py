@@ -11,7 +11,7 @@ from datetime import datetime
 import pandas as pd
 
 from quant_trader.data.models import Bar
-from quant_trader.strategy.base import Strategy, register_strategy
+from quant_trader.strategy.base import Strategy, is_index_symbol, register_strategy
 
 
 def _target_quantity(ctx, symbol: str, price: float, weight: float) -> int:
@@ -22,12 +22,12 @@ def _target_quantity(ctx, symbol: str, price: float, weight: float) -> int:
     return max(qty, 0)
 
 
-#: 组合模式下跌需跳过的指数（不可直接交易）
-_INDEX_SYMBOLS = {"000300.SH", "000016.SH", "000905.SH", "000852.SH", "000001.SH"}
+def _tradable_bars(ctx, bars: dict[str, Bar]) -> dict[str, Bar]:
+    """剔除指数等不可交易标的（未绑定上下文时退回代码规则）。"""
 
-
-def _is_index(symbol: str) -> bool:
-    return symbol in _INDEX_SYMBOLS or symbol.startswith("399")
+    if ctx is None:
+        return {s: b for s, b in bars.items() if not is_index_symbol(s)}
+    return {s: b for s, b in bars.items() if ctx.is_tradable(s)}
 
 
 @register_strategy
@@ -64,7 +64,7 @@ class DualMAStrategy(Strategy):
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
-        tradable = {s: b for s, b in bars.items() if not _is_index(s)}
+        tradable = _tradable_bars(ctx, bars)
         if len(tradable) <= 1:
             self._on_bar_single(tradable)
             return
@@ -161,7 +161,7 @@ class MomentumStrategy(Strategy):
         self._bars = 0
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
-        tradable = {s: b for s, b in bars.items() if not _is_index(s)}
+        tradable = _tradable_bars(self.ctx, bars)
         if len(tradable) <= 1:
             self._on_bar_single(tradable)
             return
@@ -234,9 +234,20 @@ class MeanReversionStrategy(Strategy):
         self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
         self.index_ma = int(self.params.get("index_ma", 200))
         self.use_index_filter = bool(self.params.get("use_index_filter", True))
+        # 个股止损：跌破成本价该比例即离场，避免超跌后继续下行；0 表示关闭
+        self.stop_loss_pct = max(float(self.params.get("stop_loss_pct", 0.08)), 0.0)
+
+    def _stopped_out(self, ctx, symbol: str, price: float) -> bool:
+        """持仓是否触及个股止损线。"""
+
+        if self.stop_loss_pct <= 0:
+            return False
+        pos = ctx.position(symbol)
+        avg = float(pos.avg_price or 0.0)
+        return pos.quantity > 0 and avg > 0 and price <= avg * (1.0 - self.stop_loss_pct)
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
-        tradable = {s: b for s, b in bars.items() if not _is_index(s)}
+        tradable = _tradable_bars(self.ctx, bars)
         if len(tradable) <= 1:
             self._on_bar_single(tradable)
             return
@@ -252,6 +263,10 @@ class MeanReversionStrategy(Strategy):
             if z is None:
                 continue
             pos = ctx.position(symbol)
+            if self._stopped_out(ctx, symbol, bar.close):
+                if pos.available > 0:
+                    ctx.sell(symbol, pos.available)
+                continue
             if z <= -self.entry_z:  # 超跌买入
                 target = _target_quantity(ctx, symbol, bar.close, self.weight)
                 delta = target - pos.quantity
@@ -289,6 +304,10 @@ class MeanReversionStrategy(Strategy):
                     trend_line = float(hist["close"].iloc[-self.trend_ma :].mean())
                     uptrend = bar.close >= trend_line
             pos = ctx.position(symbol)
+            if self._stopped_out(ctx, symbol, bar.close):
+                if pos.available > 0:
+                    ctx.sell(symbol, pos.available)
+                continue
             if (z >= self.exit_z or not allow_entry or not uptrend) and pos.available > 0:
                 ctx.sell(symbol, pos.available)
             elif allow_entry and uptrend and z <= -self.entry_z:

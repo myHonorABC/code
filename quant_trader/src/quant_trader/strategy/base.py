@@ -25,6 +25,23 @@ if TYPE_CHECKING:
     from quant_trader.data.feed import DataFeed
 
 
+def is_index_symbol(symbol: str) -> bool:
+    """按代码规则判断是否为不可直接交易的指数。
+
+    覆盖沪市 000 段（如上证50 000016、科创50 000688）、
+    深市 399 段（如创业板指 399006）与北交所 899 段（北证50 899050）。
+    """
+
+    code, _, market = symbol.upper().partition(".")
+    if market == "SH" and code.startswith("000"):
+        return True
+    if market == "SZ" and code.startswith("399"):
+        return True
+    if market == "BJ" and code.startswith("899"):
+        return True
+    return False
+
+
 class StrategyContext:
     """策略运行上下文，封装对行情、账户与下单的访问。"""
 
@@ -41,6 +58,13 @@ class StrategyContext:
         self.current_bars: dict[str, Bar] = {}
         # 当日允许新开仓的标的集合（None 表示不限制），用于指数成分动态过滤
         self.allowed_buy_symbols: set[str] | None = None
+        # 不可交易的指数集合（引擎注入：基准、择时指数等，含代码规则识别的指数）
+        self.non_tradable_symbols: set[str] = set()
+
+    def is_tradable(self, symbol: str) -> bool:
+        """是否可交易：排除引擎注入的指数集合与代码规则判定的指数。"""
+
+        return symbol not in self.non_tradable_symbols and not is_index_symbol(symbol)
 
     # ---------- 行情 ----------
     def history(self, symbol: str, window: int) -> pd.DataFrame:

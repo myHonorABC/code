@@ -94,14 +94,29 @@ UNIVERSE_FILE_LABELS: dict[str, str] = {
     "mixed50e_universe": "混合50（E）",
 }
 
-#: 成分时间轴文件名（去扩展名）→ 中文显示名。
-MEMBERSHIP_FILE_LABELS: dict[str, str] = {
-    "cyb50_membership": "创业板50（399673）动态成分",
+#: 成分时间轴文件名前缀 → 指数代码；新增 ``*_membership.json`` 按此前缀自动映射。
+MEMBERSHIP_PREFIX_CODES: dict[str, str] = {
+    "cyb50": "399673",
+    "sh50": "000016",
+    "star50": "000688",
+    "hs300": "000300",
+    "zz500": "000905",
+    "bj50": "899050",
+}
+
+#: 成分时间轴文件名前缀 → 指数中文名（离线兜底，优先于在线查询）。
+MEMBERSHIP_PREFIX_NAMES: dict[str, str] = {
+    "cyb50": "创业板50",
+    "sh50": "上证50",
+    "star50": "科创50",
+    "hs300": "沪深300",
+    "zz500": "中证500",
+    "bj50": "北证50",
 }
 
 #: 成分时间轴文件名（去扩展名）→ 对应指数代码。
 MEMBERSHIP_INDEX_CODES: dict[str, str] = {
-    "cyb50_membership": "399673",
+    f"{prefix}_membership": code for prefix, code in MEMBERSHIP_PREFIX_CODES.items()
 }
 
 #: 随机池前缀 → 市场中文名。
@@ -245,26 +260,32 @@ def index_code_from_membership_file(stem_or_path: str) -> str | None:
     stem = Path(stem_or_path).stem
     if stem in MEMBERSHIP_INDEX_CODES:
         return MEMBERSHIP_INDEX_CODES[stem]
-    return None
+    match = re.fullmatch(r"(\d{6})_membership", stem)
+    return match.group(1) if match else None
 
 
 def membership_file_label(stem: str) -> str | None:
-    """成分时间轴文件名（去扩展名）→ 中文显示名；无法识别返回 None。"""
+    """成分时间轴文件名（去扩展名）→ 中文显示名。
+
+    未登记的前缀也返回中文名：优先用本地前缀映射，其次在线查询指数名称，
+    最后回退为前缀本身，保证下拉框不出现 ``data_cache/xxx_membership.json``。
+    """
+
     stem = (stem or "").strip()
-    if stem in MEMBERSHIP_FILE_LABELS:
-        return MEMBERSHIP_FILE_LABELS[stem]
     match = re.fullmatch(r"(.+)_membership", stem)
     if not match:
         return None
     prefix = match.group(1)
-    prefix_to_code = {"cyb50": "399673"}
-    code = prefix_to_code.get(prefix)
-    if not code and re.fullmatch(r"\d{6}", prefix):
+    code = MEMBERSHIP_PREFIX_CODES.get(prefix)
+    if code is None and re.fullmatch(r"\d{6}", prefix):
         code = prefix
-    if code:
-        name = resolve_index_name(code) or prefix
-        return f"{name}（{code}）动态成分"
-    return None
+    name = (
+        MEMBERSHIP_PREFIX_NAMES.get(prefix)
+        or (resolve_index_name(code) if code else None)
+        or prefix.upper()
+    )
+    suffix = f"（{code}）" if code else ""
+    return f"{name}{suffix}动态成分"
 
 
 #: 前端展示用的策略元数据（参数默认值与取值范围）。

@@ -54,6 +54,8 @@ class StockTrendStrategy(Strategy):
         # 过度延伸过滤：偏离均线超过 extension_atr 倍 ATR 的股票不买；0 表示关闭
         self.extension_atr = float(p.get("extension_atr", 0.0))
         self.extension_ma_days = int(p.get("extension_ma_days", 20))
+        # 波动率下限：ATR/收盘价低于该值的低波动股，突破多为噪声，不开仓；0 表示关闭
+        self.min_atr_pct = max(float(p.get("min_atr_pct", 0.015)), 0.0)
         # 持仓的 ATR 移动止损价
         self._stops: dict[str, float] = {}
 
@@ -72,7 +74,7 @@ class StockTrendStrategy(Strategy):
         held = {
             symbol
             for symbol, pos in self.ctx.account.positions.items()
-            if pos.quantity > 0 and symbol != self.index_symbol
+            if pos.quantity > 0 and self.ctx.is_tradable(symbol)
         }
         for symbol in list(self._stops):
             if symbol not in held:
@@ -108,7 +110,7 @@ class StockTrendStrategy(Strategy):
         held = {
             symbol
             for symbol, pos in self.ctx.account.positions.items()
-            if pos.quantity > 0 and symbol != self.index_symbol
+            if pos.quantity > 0 and self.ctx.is_tradable(symbol)
         }
         slots = self.max_positions - len(held)
         if slots <= 0:
@@ -116,7 +118,7 @@ class StockTrendStrategy(Strategy):
 
         candidates: list[tuple[str, float]] = []
         for symbol in self.ctx.feed.symbols:
-            if symbol == self.index_symbol or symbol in held or symbol not in bars:
+            if not self.ctx.is_tradable(symbol) or symbol in held or symbol not in bars:
                 continue
             bar = bars[symbol]
             if bar.is_limit_up:
@@ -129,6 +131,10 @@ class StockTrendStrategy(Strategy):
             upper = float(high[-self.entry_days - 1 : -1].max())
             if close[-1] <= upper:
                 continue
+            if self.min_atr_pct > 0:
+                atr = self._atr(hist)
+                if atr <= 0 or atr / float(close[-1]) < self.min_atr_pct:
+                    continue
             if self.extension_atr > 0:
                 ma = float(close[-self.extension_ma_days :].mean())
                 atr = self._atr(hist)
