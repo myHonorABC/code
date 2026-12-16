@@ -1,17 +1,16 @@
+# 格雷厄姆成长股公式 · 创业板50 动态成分（策略默认参数：10 只、20 日调仓、ROE≥8、V/P≥1）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 000300.SH
+benchmark: 399673.SZ
 benchmarks:
-- 000300.SH
-- 000016.SH
-- 000905.SH
+- 399673.SZ
 universe: []
-universe_file: hs300_universe.txt
+membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: graham_growth
 strategy_params:
-  index_symbol: 000300.SH
+  index_symbol: 399673.SZ
   fundamental_dir: data_fundamentals_pit
   num_stocks: 10
   rebalance_days: 20
@@ -36,8 +35,8 @@ cost:
   transfer_fee_rate: 1.0e-05
   slippage_bps: 2.0
 risk:
-  max_position_pct: 0.5
-  max_total_position_pct: 0.95
+  max_position_pct: 0.3
+  max_total_position_pct: 1.0
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20
   stop_loss_pct: null

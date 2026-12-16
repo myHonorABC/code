@@ -1,32 +1,33 @@
-# 多因子指数增强：沪深300 成分股内按月做价值/质量/成长/动量/低波打分，
-# 选前 20 只等权持有，目标是在控制回撤的前提下跑赢指数。
-# 参数扫描结果：动量窗口 120 日、价值权重 0.4 的组合最平衡
-# （年化 11.97%、夏普 0.84、回撤 14.4%），30/60 日动量与低波加重均更差。
+# 多因子指数增强 · 创业板50 动态成分（策略默认参数）
+# 参数为策略默认值（动量 60 日、均衡因子权重 0.25/0.30/0.15/0.20/0.10），
+# 已在创业板50 动态成分上验证；旧版沪深300 调优参数（动量 120、价值 0.40）
+# 在该池上明显失效，已废弃，避免误载入。
+# 标的池走成分时间轴：调出成分不清仓、禁止再买入，调入当日进入选股池。
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 000300.SH
+benchmark: 399673.SZ
 benchmarks:
-- 000300.SH
+- 399673.SZ
 universe: []
-universe_file: hs300_universe.txt
+membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: multi_factor
 strategy_params:
-  index_symbol: 000300.SH
+  index_symbol: 399673.SZ
   fundamental_dir: data_fundamentals_pit
   num_stocks: 20
   rebalance_days: 20
-  momentum_days: 120
+  momentum_days: 60
   momentum_skip: 0
   vol_days: 60
-  w_value: 0.40
-  w_quality: 0.25
-  w_growth: 0.10
-  w_momentum: 0.15
+  w_value: 0.25
+  w_quality: 0.30
+  w_growth: 0.15
+  w_momentum: 0.20
   w_lowvol: 0.10
   ma_days: 200
-  use_market_filter: 'false'
+  use_market_filter: 'true'
   weight: 0.95
 data:
   source: xueqiu
@@ -38,11 +39,11 @@ cost:
   commission_rate: 0.00025
   min_commission: 5.0
   stamp_tax_rate: 0.0005
-  transfer_fee_rate: 0.00001
+  transfer_fee_rate: 1.0e-05
   slippage_bps: 2.0
 risk:
-  max_position_pct: 0.1
-  max_total_position_pct: 0.95
+  max_position_pct: 0.3
+  max_total_position_pct: 1.0
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20
   stop_loss_pct: null

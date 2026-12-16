@@ -291,6 +291,7 @@
                 <div class="inline-actions">
                   <select id="cfgUniverseFile"><option value="">— 选择成分股文件 —</option></select>
                   <button class="btn ghost" type="button" id="cfgLoadUniverseBtn">载入</button>
+                  <button class="btn ghost" type="button" id="cfgUpdateConstituentsBtn">更新成分股</button>
                   <button class="btn ghost" type="button" id="cfgSyncDownloadBtn">同步到数据下载</button>
                 </div>
               </div>
@@ -302,6 +303,7 @@
                     <option value="index">按指数成分股（动态）</option>
                   </select>
                   <select id="cfgMembership"><option value="">— 选择成分时间轴 —</option></select>
+                  <button class="btn ghost" type="button" id="cfgUpdateMembershipBtn">更新动态成分</button>
                 </div>
                 <small class="field-hint">选中动态模式后，标的列表由时间轴并集自动生成；成分调出当日清仓、次日开盘卖出，调入成分当日进入选股池。</small>
               </div>
@@ -312,6 +314,30 @@
               </label>
             </div>
             <div class="strategy-params" id="strategyParams"></div>
+          </div>
+
+          <div class="card task-card hidden" id="constituentsTaskCard">
+            <div class="card-head">
+              <div>
+                <h2>成分股更新进度</h2>
+                <p class="sub" id="constituentsTaskMessage">等待执行</p>
+              </div>
+              <span class="task-badge" id="constituentsTaskBadge">排队中</span>
+            </div>
+            <div class="progress"><div class="progress-bar" id="constituentsProgress"></div></div>
+            <pre class="console" id="constituentsConsole"></pre>
+          </div>
+
+          <div class="card task-card hidden" id="membershipTaskCard">
+            <div class="card-head">
+              <div>
+                <h2>动态成分更新进度</h2>
+                <p class="sub" id="membershipTaskMessage">等待执行</p>
+              </div>
+              <span class="task-badge" id="membershipTaskBadge">排队中</span>
+            </div>
+            <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
+            <pre class="console" id="membershipConsole"></pre>
           </div>
 
           <div class="card">

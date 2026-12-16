@@ -225,10 +225,10 @@ class MeanReversionStrategy(Strategy):
 
     def __init__(self, params: dict | None = None) -> None:
         super().__init__(params)
-        self.window = int(self.params.get("window", 20))
-        self.entry_z = float(self.params.get("entry_z", 1.0))
-        self.exit_z = float(self.params.get("exit_z", 0.0))
-        self.trend_ma = int(self.params.get("trend_ma", 0))
+        self.window = int(self.params.get("window", 10))
+        self.entry_z = float(self.params.get("entry_z", 1.5))
+        self.exit_z = float(self.params.get("exit_z", -0.3))
+        self.trend_ma = int(self.params.get("trend_ma", 60))
         self.weight = float(self.params.get("weight", 0.9))
         self.max_positions = int(self.params.get("max_positions", 10))
         self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))

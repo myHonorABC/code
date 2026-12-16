@@ -59,18 +59,8 @@ class MultiFactorStrategy(Strategy):
         self.w_lowvol = float(p.get("w_lowvol", 0.10))
         self.weight = float(p.get("weight", 0.95))
         self.ma_days = int(p.get("ma_days", 200))
-        raw_filter = p.get("use_market_filter")
-        if raw_filter is None:
-            # 缺省即关闭大盘过滤会让策略持续满仓，属于高风险静默失效，必须醒目告警。
-            logger.warning(
-                "策略参数 use_market_filter 未提供，大盘过滤（%s MA%d）默认关闭，策略将持续满仓；"
-                "如需风控请在配置中显式设置 use_market_filter=true",
-                self.index_symbol,
-                self.ma_days,
-            )
-            self.use_market_filter = False
-        else:
-            self.use_market_filter = str(raw_filter).strip().lower() not in ("false", "0", "no")
+        raw_filter = p.get("use_market_filter", "true")
+        self.use_market_filter = str(raw_filter).strip().lower() not in ("false", "0", "no")
         self._store = FundamentalStore(
             str(p.get("fundamental_dir", "data_fundamentals_pit")),
             index_code=self.index_code,

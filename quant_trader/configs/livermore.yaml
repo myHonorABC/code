@@ -1,19 +1,20 @@
+# 利弗莫尔趋势突破 · 创业板50 动态成分（策略默认参数 55/20/10% 止损/半仓起步）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 000300.SH
+benchmark: 399673.SZ
 benchmarks:
-- 000300.SH
+- 399673.SZ
 universe: []
-universe_file: hs300_universe.txt
+membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: livermore
 strategy_params:
-  index_symbol: 000300.SH
+  index_symbol: 399673.SZ
   entry_days: 55
   exit_days: 20
   trend_ma: 200
-  stop_loss_pct: 0.10
+  stop_loss_pct: 0.1
   add_profit_pct: 0.05
   initial_weight: 0.5
   max_positions: 10
@@ -33,8 +34,8 @@ cost:
   transfer_fee_rate: 1.0e-05
   slippage_bps: 2.0
 risk:
-  max_position_pct: 0.5
-  max_total_position_pct: 0.95
+  max_position_pct: 0.3
+  max_total_position_pct: 1.0
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20
   stop_loss_pct: null

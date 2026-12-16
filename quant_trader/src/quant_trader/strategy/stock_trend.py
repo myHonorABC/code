@@ -37,10 +37,10 @@ class StockTrendStrategy(Strategy):
         super().__init__(params)
         p = self.params
         self.index_symbol = str(p.get("index_symbol", "000300.SH"))
-        self.entry_days = int(p.get("entry_days", 20))
-        self.exit_days = int(p.get("exit_days", 10))
+        self.entry_days = int(p.get("entry_days", 55))
+        self.exit_days = int(p.get("exit_days", 20))
         self.atr_days = int(p.get("atr_days", 14))
-        self.atr_stop = float(p.get("atr_stop", 2.0))
+        self.atr_stop = float(p.get("atr_stop", 3.0))
         self.max_positions = int(p.get("max_positions", 10))
         self.weight = float(p.get("weight", 0.9))
         self.ma_days = int(p.get("ma_days", 200))

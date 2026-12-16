@@ -224,6 +224,16 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 task = service.submit_fundamentals(payload)
                 self._send_json(task, HTTPStatus.ACCEPTED)
                 return
+            if path == "/api/update-constituents":
+                payload = self._read_json()
+                task = service.submit_update_constituents(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/update-membership":
+                payload = self._read_json()
+                task = service.submit_update_membership(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
             if path == "/api/configs":
                 payload = self._read_json()
                 name = payload.get("name") or ""

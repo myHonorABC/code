@@ -1,15 +1,16 @@
+# 个股趋势突破 · 创业板50 动态成分（策略默认参数 55/20/ATR3.0）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 000300.SH
+benchmark: 399673.SZ
 benchmarks:
-- 000300.SH
+- 399673.SZ
 universe: []
-universe_file: hs300_universe.txt
+membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: stock_trend
 strategy_params:
-  index_symbol: 000300.SH
+  index_symbol: 399673.SZ
   entry_days: 55
   exit_days: 20
   atr_days: 14
@@ -18,6 +19,9 @@ strategy_params:
   weight: 0.9
   ma_days: 200
   use_market_filter: 'true'
+  selection_mode: momentum
+  extension_atr: 0.0
+  extension_ma_days: 20
 data:
   source: xueqiu
   cache_dir: data_cache
@@ -28,11 +32,11 @@ cost:
   commission_rate: 0.00025
   min_commission: 5.0
   stamp_tax_rate: 0.0005
-  transfer_fee_rate: 0.00001
+  transfer_fee_rate: 1.0e-05
   slippage_bps: 2.0
 risk:
-  max_position_pct: 0.5
-  max_total_position_pct: 0.95
+  max_position_pct: 0.3
+  max_total_position_pct: 1.0
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20
   stop_loss_pct: null

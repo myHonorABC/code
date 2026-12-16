@@ -296,7 +296,7 @@ class BacktestEngine:
                 self._log_msg(f"交易日历：{self.calendar.status_text()}")
         self._feed = DataFeed(
             source=source,
-            symbols=self.config.universe,
+            symbols=self._feed_symbols(),
             start=data_start,
             end=self.config.end_date,
             adjust=self.config.data.adjust,
@@ -420,6 +420,21 @@ class BacktestEngine:
             pending_orders=list(self._pending),
             last_bars=dict(self._ctx.current_bars) if self._ctx else {},
         )
+
+    def _feed_symbols(self) -> list[str]:
+        """标的池之外的指数行情也要加载，供策略的大盘过滤使用。"""
+
+        params = self.config.strategy_params or {}
+        extra = [
+            str(params.get("index_symbol") or ""),
+            self.config.benchmark,
+            *(self.config.benchmarks or []),
+        ]
+        symbols = list(self.config.universe)
+        for symbol in extra:
+            if symbol and symbol not in symbols:
+                symbols.append(symbol)
+        return symbols
 
     def _load_benchmark(self, source) -> pd.Series | None:
         """加载主基准收盘价并归一化；失败时不影响主回测。"""

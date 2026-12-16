@@ -88,6 +88,14 @@ def _index_symbol(code: str) -> str:
     return f"{code}.SH"
 
 
+def _universe_lines(index_code: str, codes: list[str]) -> list[str]:
+    """成分股文件的统一行格式：首行为指数本身，其后为带后缀的成分股代码。"""
+
+    return [_index_symbol(index_code)] + [
+        f"{code}.{_exchange_suffix(code)}" for code in codes
+    ]
+
+
 def pit_file_name(report_end: date) -> str:
     """按报告期生成基本面文件名。"""
 
@@ -144,6 +152,198 @@ def get_constituents(ak, index_code: str = DEFAULT_INDEX_CODE) -> list[str]:
             if col in df.columns:
                 return sorted({str(v).strip().zfill(6) for v in df[col]})
     raise RuntimeError(f"无法获取指数 {index_code} 的成分股，请检查代码、网络或 akshare 版本")
+
+
+def refresh_universe_file(
+    universe_file: str | Path,
+    index_code: str,
+    *,
+    log: LogFunc | None = None,
+    progress: ProgressFunc | None = None,
+) -> dict:
+    """拉取指数最新成分股，与本地文件对比；有变化才写入，无变化保持原样。
+
+    只更新成分股列表文件本身，不下载行情或基本面数据。返回：
+    changed（是否改动）、count（成分股数量）、added/removed（6 位代码差量）、
+    universe_file（实际写入路径）、index_code。
+    """
+
+    log = log or (lambda _: None)
+    progress = progress or (lambda _f, _m: None)
+
+    index_code = str(index_code).strip().zfill(6)
+    universe_path = _resolve_universe_path(universe_file, index_code)
+    ak = _import_akshare()
+
+    progress(0.2, f"获取指数 {index_code} 最新成分股…")
+    latest = get_constituents(ak, index_code)
+    progress(0.6, "对比本地成分股…")
+
+    existing = _load_universe_codes(universe_path, index_code)
+    if existing == latest:
+        progress(1.0, f"指数 {index_code} 成分股无调整，保持不变")
+        log(f"指数 {index_code} 成分股无调整（{len(latest)} 只），文件未改动")
+        return {
+            "changed": False,
+            "count": len(latest),
+            "added": [],
+            "removed": [],
+            "universe_file": str(universe_path),
+            "index_code": index_code,
+        }
+
+    added = sorted(set(latest) - set(existing))
+    removed = sorted(set(existing) - set(latest))
+    universe_path.parent.mkdir(parents=True, exist_ok=True)
+    universe_path.write_text(
+        "\n".join(_universe_lines(index_code, latest)) + "\n", encoding="utf-8"
+    )
+    progress(1.0, f"已更新成分股：新增 {len(added)} 调出 {len(removed)}")
+    log(
+        f"已更新 {universe_path.name}：新增 {len(added)} 只，调出 {len(removed)} 只，"
+        f"当前共 {len(latest)} 只"
+    )
+    return {
+        "changed": True,
+        "count": len(latest),
+        "added": added,
+        "removed": removed,
+        "universe_file": str(universe_path),
+        "index_code": index_code,
+    }
+
+
+def _fetch_index_cons_with_date(ak, index_code: str) -> tuple[list[str], str]:
+    """获取指数当前成分股代码，并尽量提取最新调样生效日（纳入日期）。
+
+    返回 (codes, effective_date)；数据源不提供生效日时 effective_date 为空串。
+    """
+
+    code_cols = ("品种代码", "成分券代码", "证券代码", "成分股代码")
+    date_keywords = ("纳入日期", "生效日期", "调整日期", "日期")
+    date_re = re.compile(r"\d{4}-\d{2}-\d{2}")
+    for func_name in ("index_stock_cons", "index_stock_cons_csindex"):
+        func = getattr(ak, func_name, None)
+        if func is None:
+            continue
+        try:
+            df = func(symbol=index_code)
+        except Exception:  # noqa: BLE001 - 接口异常时尝试下一个来源
+            continue
+        code_col = next((c for c in code_cols if c in df.columns), None)
+        if code_col is None:
+            continue
+        codes = sorted({str(v).strip().zfill(6) for v in df[code_col] if str(v).strip()})
+        if not codes:
+            continue
+        effective = ""
+        date_col = next(
+            (c for c in df.columns if any(k in str(c) for k in date_keywords)), None
+        )
+        if date_col is not None:
+            parsed = [
+                m.group(0)
+                for v in df[date_col].dropna()
+                if (m := date_re.search(str(v)))
+            ]
+            if parsed:
+                effective = max(parsed)
+        return codes, effective
+    return get_constituents(ak, index_code), ""
+
+
+def _resolve_membership_union(
+    membership_path: Path, index_code: str, union_file: str | Path | None
+) -> Path:
+    if union_file:
+        return Path(union_file)
+    prefix = membership_path.stem
+    if prefix.endswith("_membership"):
+        prefix = prefix[: -len("_membership")]
+    return membership_path.parent.parent / "configs" / f"{prefix}_dynamic_{index_code}.txt"
+
+
+def refresh_membership(
+    membership_file: str | Path,
+    index_code: str,
+    union_file: str | Path | None = None,
+    *,
+    log: LogFunc | None = None,
+    progress: ProgressFunc | None = None,
+) -> dict:
+    """拉取指数最新成分与纳入日期，追加成分时间轴；无调整则不改动。
+
+    与静态快照不同，这里保留历史期别：仅当当前成分与时间轴最新一期不同时，
+    才以权威的最新``纳入日期``作为生效日追加一期，并同步重建并集文件。
+    不重写、不删除任何历史期别。
+    """
+
+    log = log or (lambda _: None)
+    progress = progress or (lambda _f, _m: None)
+    index_code = str(index_code).strip().zfill(6)
+    membership_path = Path(membership_file)
+    raw: dict[str, list[str]] = {}
+    if membership_path.exists():
+        raw = json.loads(membership_path.read_text(encoding="utf-8"))
+
+    ak = _import_akshare()
+    progress(0.2, f"获取指数 {index_code} 当前成分与纳入日期…")
+    codes, effective_date = _fetch_index_cons_with_date(ak, index_code)
+    progress(0.6, "对比成分时间轴最新一期…")
+
+    latest_day = max(raw) if raw else ""
+    latest_set = set(raw.get(latest_day, [])) if latest_day else set()
+    current = {f"{c}.{_exchange_suffix(c)}" for c in codes}
+
+    if current and current == latest_set and latest_day:
+        progress(1.0, f"指数 {index_code} 成分无调整（最新期 {latest_day}），保持不变")
+        log(f"指数 {index_code} 成分无调整（最新期 {latest_day}，{len(current)} 只），时间轴未改动")
+        return {
+            "changed": False,
+            "count": len(current),
+            "periods": len(raw),
+            "added": [],
+            "removed": [],
+            "new_date": "",
+            "membership_file": str(membership_path),
+            "index_code": index_code,
+        }
+
+    if not current:
+        raise RuntimeError(f"未获取到指数 {index_code} 的成分股，无法更新时间轴")
+
+    # 生效日优先用接口给出的最新纳入日期；缺失或与现有期别重复时用今天
+    if not effective_date or effective_date in raw:
+        effective_date = date.today().isoformat()
+    added = sorted(current - latest_set)
+    removed = sorted(latest_set - current)
+    raw[effective_date] = sorted(current)
+    membership_path.parent.mkdir(parents=True, exist_ok=True)
+    membership_path.write_text(
+        json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    progress(0.85, "重建并集文件…")
+    union_path = _resolve_membership_union(membership_path, index_code, union_file)
+    union_symbols = sorted({s for vals in raw.values() for s in vals})
+    union_path.parent.mkdir(parents=True, exist_ok=True)
+    union_path.write_text("\n".join(union_symbols) + "\n", encoding="utf-8")
+    progress(1.0, f"已追加期别 {effective_date}")
+    log(
+        f"已更新 {membership_path.name}：追加期别 {effective_date}，"
+        f"新增 {len(added)} 调出 {len(removed)}，共 {len(raw)} 期；"
+        f"并集 {len(union_symbols)} 只 -> {union_path.name}"
+    )
+    return {
+        "changed": True,
+        "count": len(current),
+        "periods": len(raw),
+        "added": added,
+        "removed": removed,
+        "new_date": effective_date,
+        "membership_file": str(membership_path),
+        "union_file": str(union_path),
+        "index_code": index_code,
+    }
 
 
 def _to_pb_series(df: pd.DataFrame | None) -> pd.Series | None:
@@ -453,9 +653,7 @@ def fetch_all(
         codes = get_constituents(ak, index_code)
         log(f"指数 {index_code} 成分股: {len(codes)} 只")
         universe_path.parent.mkdir(parents=True, exist_ok=True)
-        symbols = [_index_symbol(index_code)] + [
-            f"{code}.{_exchange_suffix(code)}" for code in codes
-        ]
+        symbols = _universe_lines(index_code, codes)
         universe_path.write_text("\n".join(symbols) + "\n", encoding="utf-8")
         log(f"已写入成分股列表: {universe_path}")
         pending, skipped = _plan_downloads(

@@ -1,18 +1,21 @@
+# 价值选股 + RSRS 择时 · 创业板50 动态成分（策略默认参数：N=18、自适应阈值分位 0.75/0.15）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 000300.SH
+benchmark: 399673.SZ
 benchmarks:
-- 000300.SH
-- 000016.SH
+- 399673.SZ
 universe: []
-universe_file: hs300_universe.txt
+membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: value_rsrs
 strategy_params:
-  index_symbol: 000300.SH
-  n_days: 8
+  index_symbol: 399673.SZ
+  fundamental_dir: data_fundamentals_pit
+  n_days: 18
   m_days: 1100
+  buy_threshold: 0.7
+  sell_threshold: -0.7
   threshold_mode: adaptive
   buy_quantile: 0.75
   sell_quantile: 0.15
@@ -20,11 +23,8 @@ strategy_params:
   min_samples: 250
   min_abs_threshold: 0.2
   max_abs_threshold: 1.5
-  buy_threshold: 0.4
-  sell_threshold: -0.4
   stock_num: 10
   weight: 0.9
-  fundamental_dir: data_fundamentals_pit
 data:
   source: xueqiu
   cache_dir: data_cache
@@ -38,8 +38,8 @@ cost:
   transfer_fee_rate: 1.0e-05
   slippage_bps: 2.0
 risk:
-  max_position_pct: 0.5
-  max_total_position_pct: 0.95
+  max_position_pct: 0.3
+  max_total_position_pct: 1.0
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20
   stop_loss_pct: null

@@ -129,7 +129,7 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
             "温度参数与动量上限对结果影响较大，跨指数复用需要重新调参。",
             "默认 exclude_board=true 剔除科创板/北交所；跑科创50 / 北证50 须设为 false，否则候选池为 0、0 成交。",
         ],
-        "configs": ["configs/white_horse.yaml", "configs/white_horse_star50.yaml", "configs/white_horse_bj50.yaml"],
+        "configs": ["configs/white_horse.yaml"],
     },
     {
         "name": "value_rsrs",
@@ -194,7 +194,7 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
             "收紧 ATR 止损（3.0→2.5）反而增加换手和回撤，不宜简单调小。",
             "幸存者偏差诊断显示影响约 0.6 个百分点，但仍建议正式上线前做 PIT 修正。",
         ],
-        "configs": ["configs/stock_trend.yaml", "configs/stock_trend_cyb50.yaml", "configs/stock_trend_bj50.yaml"],
+        "configs": ["configs/stock_trend.yaml"],
     },
     {
         "name": "industry_rotation",
@@ -262,7 +262,7 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
             "因子权重为静态，且当前权重是全区间网格最优点，存在过拟合风险。",
             "与白马策略日收益相关性较低，适合组合分散风险；具体组合比例与回撤改善幅度需按最新数据重新测算。",
         ],
-        "configs": ["configs/multi_factor.yaml", "configs/multi_factor_csi500.yaml", "configs/multi_factor_cyb50.yaml", "configs/multi_factor_bj50.yaml"],
+        "configs": ["configs/multi_factor.yaml"],
     },
     {
         "name": "livermore",
@@ -299,14 +299,7 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
             "突破周期与止损比例高度依赖标的波动率：创业板50 年化 25.04%，中证500 只有 8.37%、北证50 仅 1.83%，跨指数必须重新扫描参数。",
             "使用当前成分股回填历史，存在幸存者偏差；科创50、北证50 区间分别只有 5 年多和 4 年半，统计意义弱。",
         ],
-        "configs": [
-            "configs/livermore.yaml",
-            "configs/livermore_000016.yaml",
-            "configs/livermore_000905.yaml",
-            "configs/livermore_399673.yaml",
-            "configs/livermore_000688.yaml",
-            "configs/livermore_899050.yaml",
-        ],
+        "configs": ["configs/livermore.yaml"],
     },
     {
         "name": "graham_growth",
@@ -347,13 +340,7 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
             "明显的标的市场依赖：同一套默认参数在沪深300 上年化 14.65%，到上证50 只有 5.23%、科创50 仅 0.31%。上证50 的 18 组参数扫描（min_roe 0/4/8 × growth_floor 0/5/10 × 持仓 5/10）显示，最优点是 ROE≥4%、g≥10%、10 只，年化 9.31%、夏普 0.70、回撤 24.82%，比默认参数（5.23% / 0.37 / 42.91%）明显改善——说明默认参数对金融股主导的池子明显不匹配；但调参后仍低于沪深300，说明该池子的选股空间本身就窄，不是纯参数问题。调参结果本身是样本内最优，过拟合已被样本外验证证实：在 2017-2021 选出的最优组合（ROE≥4、g≥10、5 只）样本内年化 16.57%、夏普 1.01，但 2022-2026 样本外只有年化 −0.70%、夏普 0.03（同期默认参数 −2.78%）。所以上证50 的调参收益不可持续，不适合作为实盘依据。",
             "科创50 的基本面快照只覆盖 50 只成分股中的 43 只，且指数 2020-07 才有，结果统计意义弱。",
         ],
-        "configs": [
-            "configs/graham_growth.yaml",
-            "configs/graham_growth_000016.yaml",
-            "configs/graham_growth_000905.yaml",
-            "configs/graham_growth_399673.yaml",
-            "configs/graham_growth_000688.yaml",
-        ],
+        "configs": ["configs/graham_growth.yaml"],
     },
 ]
 

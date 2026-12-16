@@ -1,5 +1,6 @@
-# 行业动量轮动（ETF）：每月按 60 日动量选前 3 个行业/主题 ETF 等权持有，
-# 沪深300 跌破 MA200 时清仓。20 日动量版本（聚宽常见参数）年化仅 5.2%。
+# 行业动量轮动（ETF）· 策略默认参数（20 日动量、前 3 只等权、MA200 过滤）
+# 注意：历史测算显示 20 日动量版本年化仅约 5.2%，60 日动量更优；
+# 此处按“策略默认值”统一，若追求收益可在页面把 momentum_days 改为 60 再回测。
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -29,7 +30,7 @@ frequency: 1d
 strategy: industry_rotation
 strategy_params:
   index_symbol: 000300.SH
-  momentum_days: 60
+  momentum_days: 20
   rebalance_days: 20
   top_n: 3
   weight: 0.95

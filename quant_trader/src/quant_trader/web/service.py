@@ -29,7 +29,14 @@ from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
-from quant_trader.data.fundamentals_fetch import PIT_FILE_PREFIX, fetch_all
+from quant_trader.data.fundamentals_fetch import (
+    PIT_FILE_PREFIX,
+    _resolve_membership_union,
+    fetch_all,
+    get_constituents,
+    refresh_membership,
+    refresh_universe_file,
+)
 from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
@@ -37,6 +44,228 @@ from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
 from quant_trader.web.strategy_docs import build_strategy_docs
+
+# ---------------------------------------------------------------------------
+# 成分股文件 / 成分时间轴文件 → 中文显示名（单一权威来源）
+#
+# 列表展示与后续生成共用：凡是匹配命名规则的文件都能自动拿到中文映射，
+# 未知指数代码会回退到新浪指数行情查询，结果持久化到本地缓存，避免重复请求。
+# 不在规则内、也查不到名称的文件保持原始路径显示，不会自造业务名。
+# ---------------------------------------------------------------------------
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+_INDEX_NAMES_CACHE = _PROJECT_ROOT / "data_cache" / "index_names.json"
+_INDEX_NAME_LOCK = threading.Lock()
+
+#: 主流指数代码 → 中文名称（权威标准名称，不随行情接口变动）。
+INDEX_CODE_NAMES: dict[str, str] = {
+    "000001": "上证指数",
+    "000010": "上证180",
+    "000016": "上证50",
+    "000300": "沪深300",
+    "000688": "科创50",
+    "000852": "中证1000",
+    "000905": "中证500",
+    "000906": "中证800",
+    "399001": "深证成指",
+    "399006": "创业板指",
+    "399330": "深证100",
+    "399673": "创业板50",
+    "899050": "北证50",
+}
+
+#: 特定成分股文件名（去扩展名）→ 中文显示名。
+UNIVERSE_FILE_LABELS: dict[str, str] = {
+    "hs300_universe": "沪深300",
+    "universe_000016": "上证50",
+    "universe_000688": "科创50",
+    "universe_000905": "中证500",
+    "universe_399673": "创业板50",
+    "universe_899050": "北证50",
+    "cyb50_dynamic_399673": "创业板50（399673）动态成分并集",
+    "bj50_random_899050": "北证随机50（北证50 899050）",
+    "star50_random_000688": "科创板随机50（科创50 000688）",
+    "sh50_random_000001": "上证随机50（上证指数 000001）",
+    "sz50_random_399001": "深证随机50（深证成指 399001）",
+    "mixed50_universe": "混合50",
+    "mixed50b_universe": "混合50（B）",
+    "mixed50c_universe": "混合50（C）",
+    "mixed50d_universe": "混合50（D）",
+    "mixed50e_universe": "混合50（E）",
+}
+
+#: 成分时间轴文件名（去扩展名）→ 中文显示名。
+MEMBERSHIP_FILE_LABELS: dict[str, str] = {
+    "cyb50_membership": "创业板50（399673）动态成分",
+}
+
+#: 成分时间轴文件名（去扩展名）→ 对应指数代码。
+MEMBERSHIP_INDEX_CODES: dict[str, str] = {
+    "cyb50_membership": "399673",
+}
+
+#: 随机池前缀 → 市场中文名。
+_RANDOM_MARKET_CN: dict[str, str] = {
+    "bj": "北证",
+    "star": "科创板",
+    "sh": "上证",
+    "sz": "深证",
+}
+
+
+def _load_index_name_cache() -> dict[str, str]:
+    try:
+        if _INDEX_NAMES_CACHE.exists():
+            return json.loads(_INDEX_NAMES_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_index_name_cache(mapping: dict[str, str]) -> None:
+    try:
+        _INDEX_NAMES_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _INDEX_NAMES_CACHE.write_text(
+            json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def _sina_index_map() -> dict[str, str]:
+    """一次性拉取新浪指数行情，返回 {6位代码: 中文名}；失败返回空（不抛异常）。"""
+    try:
+        import akshare as ak
+
+        df = ak.index_zh_spot_sina()
+        out: dict[str, str] = {}
+        code_col = "代码" if "代码" in df.columns else df.columns[0]
+        name_col = "名称" if "名称" in df.columns else df.columns[1]
+        for raw, name in zip(df[code_col].astype(str), df[name_col].astype(str)):
+            bare = re.sub(r"^(sh|sz|bj)", "", raw.strip().lower())
+            if bare and name.strip():
+                out[bare] = name.strip()
+        return out
+    except Exception:  # noqa: BLE001 - 网络失败不应影响列表展示
+        return {}
+
+
+def resolve_index_name(code: str, *, use_network: bool = True) -> str | None:
+    """指数代码 → 中文名。静态表 → 本地缓存 → 新浪行情（落盘）→ 中证接口。"""
+    code = (code or "").strip()
+    if not code:
+        return None
+    if code in INDEX_CODE_NAMES:
+        return INDEX_CODE_NAMES[code]
+    bare = code.lstrip("0") or "0"
+    for key, value in INDEX_CODE_NAMES.items():
+        if key.lstrip("0") == bare:
+            return value
+
+    cache = _load_index_name_cache()
+    if code in cache:
+        return cache[code]
+    for key, value in cache.items():
+        if key.lstrip("0") == bare:
+            return value
+
+    if not use_network:
+        return None
+    with _INDEX_NAME_LOCK:
+        cache = _load_index_name_cache()
+        if code in cache:
+            return cache[code]
+        sina = _sina_index_map()
+        if sina:
+            cache.update(sina)
+            _save_index_name_cache(cache)
+            if code in sina:
+                return sina[code]
+            for key, value in sina.items():
+                if key.lstrip("0") == bare:
+                    return value
+        try:
+            import akshare as ak
+
+            df = ak.index_stock_cons_csindex(symbol=code)
+            name = (
+                str(df["指数名称"].iloc[0]).strip()
+                if "指数名称" in df.columns and len(df)
+                else ""
+            )
+            if name:
+                cache[code] = name
+                _save_index_name_cache(cache)
+                return name
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def universe_file_label(stem: str) -> str | None:
+    """成分股 txt 文件名（去扩展名）→ 中文显示名；无法识别返回 None。"""
+    stem = (stem or "").strip()
+    if stem in UNIVERSE_FILE_LABELS:
+        return UNIVERSE_FILE_LABELS[stem]
+    match = re.fullmatch(r"universe_(\d{6})", stem)
+    if match:
+        return resolve_index_name(match.group(1))
+    match = re.fullmatch(r"(\w+)50_random_(\d{6})", stem)
+    if match:
+        market = _RANDOM_MARKET_CN.get(match.group(1).lower(), match.group(1))
+        index_name = resolve_index_name(match.group(2)) or match.group(2)
+        return f"{market}随机50（{index_name} {match.group(2)}）"
+    match = re.fullmatch(r"mixed50([a-z]?)_universe", stem)
+    if match:
+        suffix = f"（{match.group(1).upper()}）" if match.group(1) else ""
+        return f"混合50{suffix}"
+    return None
+
+
+def index_code_from_universe_file(stem_or_path: str) -> str | None:
+    """从成分股文件名推断它对应的指数代码；非单一指数的文件返回 None。
+
+    仅 ``hs300_universe`` 与 ``universe_{6位代码}`` 这类"指数成分股快照"文件
+    可推断；随机池（*50_random_*）、混合池（mixed50*）、动态并集（*_dynamic_*）
+    不是单一指数的当前成分，不在此更新。
+    """
+
+    stem = Path(stem_or_path).stem
+    if stem == "hs300_universe":
+        return "000300"
+    match = re.fullmatch(r"universe_(\d{6})", stem)
+    if match:
+        return match.group(1)
+    return None
+
+
+def index_code_from_membership_file(stem_or_path: str) -> str | None:
+    """从成分时间轴文件名推断对应指数代码；未登记的返回 None。"""
+
+    stem = Path(stem_or_path).stem
+    if stem in MEMBERSHIP_INDEX_CODES:
+        return MEMBERSHIP_INDEX_CODES[stem]
+    return None
+
+
+def membership_file_label(stem: str) -> str | None:
+    """成分时间轴文件名（去扩展名）→ 中文显示名；无法识别返回 None。"""
+    stem = (stem or "").strip()
+    if stem in MEMBERSHIP_FILE_LABELS:
+        return MEMBERSHIP_FILE_LABELS[stem]
+    match = re.fullmatch(r"(.+)_membership", stem)
+    if not match:
+        return None
+    prefix = match.group(1)
+    prefix_to_code = {"cyb50": "399673"}
+    code = prefix_to_code.get(prefix)
+    if not code and re.fullmatch(r"\d{6}", prefix):
+        code = prefix
+    if code:
+        name = resolve_index_name(code) or prefix
+        return f"{name}（{code}）动态成分"
+    return None
+
 
 #: 前端展示用的策略元数据（参数默认值与取值范围）。
 STRATEGY_META: list[dict[str, Any]] = [
@@ -46,7 +275,7 @@ STRATEGY_META: list[dict[str, Any]] = [
         "description": "短期均线上穿长期均线时买入，下穿时卖出；多标的时等权分散持有，并可选择指数趋势过滤。",
         "params": [
             {"name": "short", "label": "短均线周期", "default": 5, "min": 2, "max": 120, "step": 1},
-            {"name": "long", "label": "长均线周期", "default": 90, "min": 3, "max": 250, "step": 1},
+            {"name": "long", "label": "长均线周期", "default": 20, "min": 3, "max": 250, "step": 1},
             {
                 "name": "max_positions",
                 "label": "最大持仓数",
@@ -66,7 +295,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "weight",
                 "label": "总仓位上限",
-                "default": 0.95,
+                "default": 0.9,
                 "min": 0.05,
                 "max": 1.0,
                 "step": 0.05,
@@ -162,7 +391,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "weight",
                 "label": "总仓位上限",
-                "default": 0.95,
+                "default": 0.9,
                 "min": 0.05,
                 "max": 1.0,
                 "step": 0.05,
@@ -369,7 +598,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "entry_days",
                 "label": "突破周期",
-                "default": 20,
+                "default": 55,
                 "min": 5,
                 "max": 120,
                 "step": 1,
@@ -377,7 +606,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "exit_days",
                 "label": "出场周期",
-                "default": 10,
+                "default": 20,
                 "min": 3,
                 "max": 60,
                 "step": 1,
@@ -393,7 +622,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "atr_stop",
                 "label": "ATR 止损倍数",
-                "default": 2.0,
+                "default": 3.0,
                 "min": 0.5,
                 "max": 6.0,
                 "step": 0.1,
@@ -1287,14 +1516,6 @@ class WebService:
 
         base = self.resolve_path(directory or "configs")
         items: list[dict[str, Any]] = []
-        labels = {
-            "hs300_universe": "沪深300",
-            "universe_000016": "上证50",
-            "universe_000688": "科创50",
-            "universe_000905": "中证500",
-            "universe_399673": "创业板50",
-            "universe_899050": "北证50",
-        }
         if base.is_dir():
             for path in sorted(base.glob("*.txt")):
                 if not path.is_file():
@@ -1313,7 +1534,7 @@ class WebService:
                     {
                         "name": path.name,
                         "path": display,
-                        "label": labels.get(path.stem, display),
+                        "label": universe_file_label(path.stem) or display,
                         "symbols": len(symbols),
                         "content": content,
                         "size_kb": round(stat.st_size / 1024, 1),
@@ -1329,7 +1550,6 @@ class WebService:
         """列出可用的指数成分时间轴文件（``*_membership.json``）。"""
 
         base = self.resolve_path(directory or "data_cache")
-        labels = {"cyb50_membership": "创业板50（399673）动态成分"}
         items: list[dict[str, Any]] = []
         if base.is_dir():
             for path in sorted(base.glob("*_membership.json")):
@@ -1344,15 +1564,27 @@ class WebService:
                     display = str(path.relative_to(Path.cwd())).replace("\\", "/")
                 except ValueError:
                     display = str(path).replace("\\", "/")
+                index_code = index_code_from_membership_file(path.stem) or ""
+                union_file = ""
+                if index_code:
+                    union_path = _resolve_membership_union(path, index_code, None)
+                    try:
+                        union_file = str(union_path.relative_to(Path.cwd())).replace(
+                            "\\", "/"
+                        )
+                    except ValueError:
+                        union_file = str(union_path).replace("\\", "/")
                 items.append(
                     {
                         "name": path.name,
                         "path": display,
-                        "label": labels.get(path.stem, display),
+                        "label": membership_file_label(path.stem) or display,
                         "periods": len(raw),
                         "start": min(raw) if raw else "",
                         "end": max(raw) if raw else "",
                         "symbols": symbols,
+                        "index_code": index_code,
+                        "union_file": union_file,
                     }
                 )
         return {"items": items}
@@ -1644,6 +1876,90 @@ class WebService:
             "index_code": index_code,
         }
         return self.tasks.submit("fundamentals", options, self._run_fundamentals)
+
+    def submit_update_constituents(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建"更新指数成分股"任务：拉取最新成分股，有变化才写文件。"""
+
+        universe_file = str(payload.get("universe_file") or "").strip()
+        raw_code = str(payload.get("index_code") or "").strip()
+        index_code = raw_code.zfill(6) if raw_code else ""
+        if not index_code:
+            index_code = index_code_from_universe_file(universe_file) or ""
+        if not index_code or len(index_code) != 6 or not index_code.isdigit():
+            raise ValueError(
+                "无法识别指数代码：请选择对应指数的成分股文件"
+                "（如 configs/universe_000905.txt），或传入 index_code"
+            )
+        if not universe_file:
+            universe_file = (
+                "configs/hs300_universe.txt"
+                if index_code == "000300"
+                else f"configs/universe_{index_code}.txt"
+            )
+        return self.tasks.submit(
+            "update_constituents",
+            {"index_code": index_code, "universe_file": universe_file},
+            self._run_update_constituents,
+        )
+
+    def _run_update_constituents(
+        self, payload: dict[str, Any], task: Task
+    ) -> dict[str, Any]:
+        task.log("开始更新指数成分股（仅刷新成分股列表，不下载行情）")
+        result = refresh_universe_file(
+            universe_file=payload["universe_file"],
+            index_code=payload["index_code"],
+            log=task.log,
+            progress=task.set_progress,
+        )
+        if result.get("changed"):
+            added = len(result.get("added") or [])
+            removed = len(result.get("removed") or [])
+            task.log(f"完成：成分股已更新（新增 {added}，调出 {removed}）")
+        else:
+            task.log("完成：成分股无调整，文件保持不变")
+        return result
+
+    def submit_update_membership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建"更新成分时间轴"任务：拉取最新成分，有变化才追加期别。"""
+
+        membership_file = str(payload.get("membership_file") or "").strip()
+        raw_code = str(payload.get("index_code") or "").strip()
+        index_code = raw_code.zfill(6) if raw_code else ""
+        if not index_code:
+            index_code = index_code_from_membership_file(membership_file) or ""
+        if not membership_file:
+            raise ValueError("请选择成分时间轴文件")
+        if not index_code or len(index_code) != 6 or not index_code.isdigit():
+            raise ValueError(
+                "无法识别指数代码：请选择已登记的成分时间轴文件"
+                "（如 data_cache/cyb50_membership.json），或传入 index_code"
+            )
+        return self.tasks.submit(
+            "update_membership",
+            {"index_code": index_code, "membership_file": membership_file},
+            self._run_update_membership,
+        )
+
+    def _run_update_membership(
+        self, payload: dict[str, Any], task: Task
+    ) -> dict[str, Any]:
+        task.log("开始更新成分时间轴（仅追加调样期别，不下载行情）")
+        result = refresh_membership(
+            membership_file=payload["membership_file"],
+            index_code=payload["index_code"],
+            log=task.log,
+            progress=task.set_progress,
+        )
+        if result.get("changed"):
+            task.log(
+                f"完成：已追加期别 {result.get('new_date')}"
+                f"（新增 {len(result.get('added') or [])}，"
+                f"调出 {len(result.get('removed') or [])}）"
+            )
+        else:
+            task.log("完成：成分无调整，时间轴保持不变")
+        return result
 
     # ------------------------------------------------------------------ 模拟交易
     def start_paper(self, payload: dict[str, Any]) -> dict[str, Any]:

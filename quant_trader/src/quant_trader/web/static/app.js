@@ -344,15 +344,25 @@ function bindEvents() {
   $('saveConfigBtn2').addEventListener('click', saveConfig);
   $('resetConfigBtn').addEventListener('click', resetConfig);
   $('cfgLoadUniverseBtn').addEventListener('click', loadUniverseIntoConfig);
+  $('cfgUpdateConstituentsBtn').addEventListener('click', updateConstituents);
+  $('cfgUpdateMembershipBtn').addEventListener('click', updateMembership);
   $('cfgSyncDownloadBtn').addEventListener('click', syncConfigUniverseToDownload);
-  $('cfgUniverseMode').addEventListener('change', () =>
-    syncMembershipMode('cfgUniverseMode', 'cfgMembership')
+  $('cfgUniverseMode').addEventListener('change', () => {
+    applyCfgUniverseMode();
+    syncStrategyIndexSymbol();
+  });
+  $('paperUniverseMode').addEventListener('change', () => {
+    applyPaperUniverseMode();
+    syncStrategyIndexSymbol('paperStrategyParams');
+  });
+  $('cfgMembership').addEventListener('change', () => syncStrategyIndexSymbol());
+  $('paperMembership').addEventListener('change', () =>
+    syncStrategyIndexSymbol('paperStrategyParams')
   );
-  $('paperUniverseMode').addEventListener('change', () =>
-    syncMembershipMode('paperUniverseMode', 'paperMembership')
-  );
+  $('cfgUniverseFile').addEventListener('change', () => syncStrategyIndexSymbol());
   $('cfgStrategy').addEventListener('change', () => {
     renderStrategyParams($('cfgStrategy').value, {});
+    syncStrategyIndexSymbol();
   });
   $('tradeSearch').addEventListener('input', () => renderTrades(state.trades));
   $('gotoConfigBtn').addEventListener('click', () => switchTab('config'));
@@ -361,6 +371,7 @@ function bindEvents() {
   $('paperMode').addEventListener('change', setPaperModeState);
   $('paperStrategy').addEventListener('change', () => {
     renderStrategyParams($('paperStrategy').value, {}, 'paperStrategyParams');
+    syncStrategyIndexSymbol('paperStrategyParams');
   });
   $('paperCopyBtn').addEventListener('click', copyBacktestToPaper);
   $('paperPauseBtn').addEventListener('click', () => paperControl('pause'));
@@ -452,9 +463,10 @@ function populateConfig(config) {
   if (config.membership_file && $('cfgMembership')) {
     $('cfgMembership').value = config.membership_file;
   }
-  syncMembershipMode('cfgUniverseMode', 'cfgMembership');
+  applyCfgUniverseMode();
   setValue('cfgStrategy', config.strategy);
   renderStrategyParams(config.strategy, config.strategy_params || {});
+  syncStrategyIndexSymbol();
 
   const data = config.data || {};
   setValue('cfgSource', data.source || 'xueqiu');
@@ -742,8 +754,8 @@ function renderMembershipFiles(items) {
     ? items.find((item) => item.path === paperWanted || paperWanted.endsWith(item.name))
     : null;
   if (paperTarget && $('paperMembership')) $('paperMembership').value = paperTarget.path;
-  syncMembershipMode('cfgUniverseMode', 'cfgMembership');
-  syncMembershipMode('paperUniverseMode', 'paperMembership');
+  applyCfgUniverseMode();
+  applyPaperUniverseMode();
 }
 
 function membershipItem(path) {
@@ -763,9 +775,95 @@ function resolveUniverseByMode(modeId, membershipId, universeId) {
   return { universe: item.symbols || [], membership_file: path };
 }
 
-function syncMembershipMode(modeId, membershipId) {
-  const select = $(membershipId);
-  if (select) select.disabled = (valueOf(modeId) || 'static') !== 'index';
+function applyUniverseMode(modeId, group) {
+  const isIndex = (valueOf(modeId) || 'static') === 'index';
+  // 静态侧：仅静态模式可用；切到动态时清空并禁用
+  (group.fieldsStatic || []).forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.disabled = isIndex;
+    if (isIndex) el.value = '';
+  });
+  (group.buttonsStatic || []).forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = isIndex;
+  });
+  // 动态侧：仅动态模式可用；切到静态时清空并禁用
+  (group.fieldsDynamic || []).forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.disabled = !isIndex;
+    if (!isIndex) el.value = '';
+  });
+  (group.buttonsDynamic || []).forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = !isIndex;
+  });
+}
+
+function applyCfgUniverseMode() {
+  applyUniverseMode('cfgUniverseMode', {
+    fieldsStatic: ['cfgUniverse', 'cfgUniverseFile'],
+    buttonsStatic: ['cfgLoadUniverseBtn', 'cfgUpdateConstituentsBtn'],
+    fieldsDynamic: ['cfgMembership'],
+    buttonsDynamic: ['cfgUpdateMembershipBtn'],
+  });
+}
+
+function applyPaperUniverseMode() {
+  applyUniverseMode('paperUniverseMode', {
+    fieldsStatic: ['paperUniverse'],
+    buttonsStatic: [],
+    fieldsDynamic: ['paperMembership'],
+    buttonsDynamic: [],
+  });
+}
+
+// 把 6 位指数代码转成带交易所后缀的形式（与服务端 _index_symbol 一致）。
+function formatIndexSymbol(code) {
+  code = String(code || '').trim();
+  if (!code) return '';
+  return code.startsWith('399') ? `${code}.SZ` : `${code}.SH`;
+}
+
+// 从成分股文件名推断指数代码（与服务端 index_code_from_universe_file 一致）。
+function indexCodeFromUniverseFile(stemOrPath) {
+  const stem = String(stemOrPath || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .replace(/\.txt$/i, '');
+  if (stem === 'hs300_universe') return '000300';
+  const m = stem.match(/universe_(\d{6})/);
+  return m ? m[1] : '';
+}
+
+// 统一解析「可参考的指数代码」：动态取时间轴对应指数；静态取成分股文件名；
+// 都找不到则默认沪深 300。
+function referenceIndexCodeFor(modeId, membershipId, universeFileId) {
+  const isIndex = (valueOf(modeId) || 'static') === 'index';
+  if (isIndex) {
+    const item = membershipItem(valueOf(membershipId));
+    if (item && item.index_code) return item.index_code;
+  } else if (universeFileId) {
+    const code = indexCodeFromUniverseFile(valueOf(universeFileId));
+    if (code) return code;
+  }
+  return '000300';
+}
+
+// 把策略参数 index_symbol 同步为参考指数；找不到参考时默认沪深 300。
+function syncStrategyIndexSymbol(containerId = 'strategyParams') {
+  const container = $(containerId);
+  const input = container
+    ? container.querySelector('[data-param="index_symbol"]')
+    : null;
+  if (!input) return;
+  const isPaper = containerId === 'paperStrategyParams';
+  const code = isPaper
+    ? referenceIndexCodeFor('paperUniverseMode', 'paperMembership', '')
+    : referenceIndexCodeFor('cfgUniverseMode', 'cfgMembership', 'cfgUniverseFile');
+  input.value = formatIndexSymbol(code);
 }
 
 function loadUniverseIntoConfig() {
@@ -785,23 +883,29 @@ function loadUniverseIntoConfig() {
     .map((line) => line.trim())
     .filter(Boolean);
   $('cfgUniverse').value = lines.join('\n');
+  syncStrategyIndexSymbol();
   const indexInput = $('strategyParams').querySelector('[data-param="index_symbol"]');
-  if (indexInput && lines.length) {
-    indexInput.value = lines[0];
-  }
+  const indexSym = indexInput ? indexInput.value : '';
   toast(
-    `已载入 ${item.symbols} 个标的${
-      indexInput && lines.length ? `，指数 ${lines[0]}` : ''
-    }`,
+    `已载入 ${item.symbols} 个标的${indexSym ? `，指数 ${indexSym}` : ''}`,
     'success'
   );
 }
 
 function syncConfigUniverseToDownload() {
+  const isIndex = (valueOf('cfgUniverseMode') || 'static') === 'index';
   let symbols = valueOf('cfgUniverse').trim();
-  if ((valueOf('cfgUniverseMode') || 'static') === 'index') {
+  let fundUniverse = valueOf('cfgUniverseFile');
+  let fundIndex = '';
+  if (isIndex) {
     const item = membershipItem(valueOf('cfgMembership'));
-    symbols = item ? (item.symbols || []).join('\n') : '';
+    if (item) {
+      symbols = (item.symbols || []).join('\n');
+      fundUniverse = item.union_file || '';
+      fundIndex = item.index_code || '';
+    } else {
+      symbols = '';
+    }
   }
   if (!symbols) {
     toast('请先填写或载入标的列表', 'warn');
@@ -814,8 +918,83 @@ function syncConfigUniverseToDownload() {
   setValue('dlAdjust', valueOf('cfgAdjust'));
   setValue('dlCacheDir', valueOf('cfgCacheDir'));
   setValue('dlToken', valueOf('cfgToken'));
-  const hint = syncFundamentalWindow(valueOf('cfgUniverseFile'));
+  const hint = syncFundamentalWindow(fundUniverse, fundIndex);
   toast(`已同步到数据下载与基本面下载${hint}`, 'success');
+}
+
+async function updateConstituents() {
+  const path = valueOf('cfgUniverseFile');
+  const item = state.universeFiles.find((entry) => entry.path === path);
+  if (!item) {
+    toast('请先选择成分股文件', 'warn');
+    return;
+  }
+  try {
+    const task = await runTask({
+      url: '/api/update-constituents',
+      payload: { universe_file: path },
+      card: $('constituentsTaskCard'),
+      badge: $('constituentsTaskBadge'),
+      messageEl: $('constituentsTaskMessage'),
+      progressEl: $('constituentsProgress'),
+      consoleEl: $('constituentsConsole'),
+      button: $('cfgUpdateConstituentsBtn'),
+    });
+    const result = task.result || {};
+    loadUniverseFiles();
+    if (result.changed) {
+      const added = (result.added || []).length;
+      const removed = (result.removed || []).length;
+      toast(
+        `成分股已更新：新增 ${added} 只，调出 ${removed} 只，当前 ${result.count} 只。` +
+          '可点「载入」→「同步到数据下载」后下载行情',
+        'success'
+      );
+    } else {
+      toast(`成分股无调整（${result.count} 只），文件未改动`, 'success');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function updateMembership() {
+  const path = valueOf('cfgMembership');
+  const item = (state.membershipFiles || []).find((entry) => entry.path === path);
+  if (!item) {
+    toast('请先选择成分时间轴（按指数成分股·动态模式）', 'warn');
+    return;
+  }
+  try {
+    const task = await runTask({
+      url: '/api/update-membership',
+      payload: { membership_file: path },
+      card: $('membershipTaskCard'),
+      badge: $('membershipTaskBadge'),
+      messageEl: $('membershipTaskMessage'),
+      progressEl: $('membershipProgress'),
+      consoleEl: $('membershipConsole'),
+      button: $('cfgUpdateMembershipBtn'),
+    });
+    const result = task.result || {};
+    loadMembershipFiles();
+    if (result.changed) {
+      const added = (result.added || []).length;
+      const removed = (result.removed || []).length;
+      toast(
+        `动态成分已更新：新增期别 ${result.new_date}（新增 ${added} 只，调出 ${removed} 只），共 ${result.periods} 期。` +
+          '可点「同步到数据下载」后下载行情',
+        'success'
+      );
+    } else {
+      toast(
+        `动态成分无调整（当前 ${result.count} 只，共 ${result.periods} 期），文件未改动`,
+        'success'
+      );
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
 }
 
 function parseDay(text) {
@@ -866,8 +1045,8 @@ function resolveFundamentalIndex(path) {
   return fromBenchmark ? fromBenchmark[1] : '';
 }
 
-function syncFundamentalWindow(universePath) {
-  const indexCode = resolveFundamentalIndex(universePath);
+function syncFundamentalWindow(universePath, explicitIndexCode) {
+  const indexCode = explicitIndexCode || resolveFundamentalIndex(universePath);
   if (indexCode) setValue('fdIndexCode', indexCode);
   const select = $('fdUniverse');
   if (universePath && select && [...select.options].some((item) => item.value === universePath)) {
@@ -1587,10 +1766,11 @@ function populatePaperFromConfig(config) {
   if (config.membership_file && $('paperMembership')) {
     $('paperMembership').value = config.membership_file;
   }
-  syncMembershipMode('paperUniverseMode', 'paperMembership');
+  applyPaperUniverseMode();
   const strategy = config.strategy || 'dual_ma';
   setValue('paperStrategy', strategy);
   renderStrategyParams(strategy, config.strategy_params || {}, 'paperStrategyParams');
+  syncStrategyIndexSymbol('paperStrategyParams');
 
   const data = config.data || {};
   setValue('paperSource', data.source || 'xueqiu');
