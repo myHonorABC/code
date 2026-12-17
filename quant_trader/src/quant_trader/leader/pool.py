@@ -1,0 +1,740 @@
+"""行业龙头动态股票池：申万一级行业内综合打分识别龙头。
+
+龙头不是简单地取"市值最大的几只"，而是在每个申万一级行业内对
+
+    总市值 / 净利润 / ROE / 净利润增速
+
+四个因子做百分位打分后加权（权重由 S1 市值主导 → S5 质量主导 五套方案给出），
+再按行业容量分配名额，凑成指定规模，保证行业尽量分散。
+
+龙头会按固定频率重新检测（每年 / 每半年首个交易日），检测时只使用当日可见数据
+（PIT 年报基本面 + 当日价格折算的历史市值），产出成分时间轴
+``data_cache/leader_*_membership.json``，可直接作为回测的标的池。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import re
+import threading
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Callable
+
+import pandas as pd
+
+from quant_trader.strategy.base import is_index_symbol
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+CACHE_DIR = PROJECT_ROOT / "data_cache"
+SINA_FILE = CACHE_DIR / "stock_industry.json"
+CAP_FILE = CACHE_DIR / "stock_marketcap.json"
+SW_MEMBERS = PROJECT_ROOT / "data_industry" / "sw_members.csv"
+FUND_DIR = PROJECT_ROOT / "data_fundamentals_pit"
+REGISTRY_NAME = "leader_pools.json"
+
+#: 常用股票池规模
+SIZES = (20, 50, 100, 200)
+
+#: 5 套龙头定义，权重顺序 =（总市值, 净利润, ROE, 净利润增速）
+SCHEMES: list[tuple[str, tuple[float, float, float, float]]] = [
+    ("S1 市值主导", (0.70, 0.15, 0.10, 0.05)),
+    ("S2 偏市值", (0.55, 0.20, 0.15, 0.10)),
+    ("S3 均衡", (0.45, 0.25, 0.20, 0.10)),
+    ("S4 偏盈利", (0.35, 0.30, 0.25, 0.10)),
+    ("S5 质量主导", (0.25, 0.25, 0.30, 0.20)),
+]
+
+#: 龙头重检频率：annual = 每年首个交易日；semi = 每半年（1 月 + 7 月）首个交易日
+DETECT_LABELS = {"annual": "年度重检", "semi": "半年度重检"}
+DETECT_CHOICES = ("annual", "semi")
+
+#: 入池过滤：上市够早、最新行情够新、K 线够多，避免幸存者偏差与次新股噪声
+POOL_MIN_LAST_BAR = date(2026, 9, 1)
+POOL_MIN_BARS = 800
+
+_NAME_RE = re.compile(r"^(\d{6})_(SH|SZ|BJ)_qfq_xueqiu\.parquet$")
+
+_REGISTRY_LOCK = threading.Lock()
+
+
+@dataclass
+class LeaderPoolSpec:
+    """一次龙头池生成的完整参数。"""
+
+    size: int = 20
+    scheme: int = 3
+    weights: tuple[float, float, float, float] | None = None
+    detect: str = "annual"
+    start: date = date(2017, 1, 1)
+    end: date = date(2026, 12, 10)
+    anchor: date | None = None
+    seed: int = 20261216
+    output: str = ""
+
+    # -------------------------------------------------------------- 派生属性
+    def resolved_weights(self) -> tuple[float, float, float, float]:
+        if self.weights:
+            total = sum(float(w) for w in self.weights)
+            if total <= 0:
+                raise ValueError("龙头权重之和必须大于 0")
+            return tuple(float(w) / total for w in self.weights)  # type: ignore[return-value]
+        if not 1 <= int(self.scheme) <= len(SCHEMES):
+            raise ValueError(f"龙头定义只能是 1~{len(SCHEMES)} 或自定义权重")
+        return SCHEMES[int(self.scheme) - 1][1]
+
+    @property
+    def scheme_label(self) -> str:
+        if self.weights:
+            return "自定义权重"
+        return SCHEMES[int(self.scheme) - 1][0]
+
+    def resolved_anchor(self) -> date:
+        """首个检测日：默认取开始日之前的最后一个交易日所在日期。"""
+
+        return self.anchor or (self.start - timedelta(days=1))
+
+    def resolved_output(self) -> str:
+        """成分时间轴文件名（强制 ``*_membership.json`` 结尾，便于下拉识别）。"""
+
+        name = Path(str(self.output or "").strip()).name
+        if not name:
+            base = (
+                f"leader_custom_{self.size}"
+                if self.weights
+                else f"leader_dyn_{self.size}_{int(self.scheme)}"
+            )
+            if self.detect == "semi":
+                base += "_semi"
+            name = f"{base}_membership.json"
+        if not name.lower().endswith(".json"):
+            name += ".json"
+        if not name.lower().endswith("_membership.json"):
+            name = f"{name[: -len('.json')]}_membership.json"
+        return name
+
+
+# ------------------------------------------------------------------ 股票池数据
+def _cache_dir(root: Path | str | None) -> Path:
+    return Path(root).resolve() / "data_cache" if root else CACHE_DIR
+
+
+def _is_common_stock(symbol: str) -> bool:
+    code, _, market = symbol.partition(".")
+    if is_index_symbol(symbol):
+        return False
+    if code.startswith("9") or code.startswith("2"):
+        return False  # B 股
+    if market == "SH":
+        return code.startswith(("60", "68"))
+    if market == "SZ":
+        return code.startswith(("00", "30"))
+    if market == "BJ":
+        return code.startswith(("43", "83", "87", "88", "92"))
+    return False
+
+
+def sw_map(sw_members: Path = SW_MEMBERS) -> tuple[dict[str, str], dict[str, str]]:
+    """申万一级行业分类：symbol -> 行业名 / 股票名。"""
+
+    frame = pd.read_csv(sw_members, dtype={"code": str})
+    sector: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for code, name, industry in zip(frame["code"], frame["name"], frame["industry_name"]):
+        code = str(code).zfill(6)
+        market = "SH" if code.startswith(("6", "9")) else ("BJ" if code.startswith(("4", "8")) else "SZ")
+        symbol = f"{code}.{market}"
+        sector[symbol] = str(industry).strip()
+        names[symbol] = str(name).replace(" ", "")
+    return sector, names
+
+
+def load_marketcap(cache: Path = CACHE_DIR) -> dict[str, float]:
+    """当前总市值（元）：新浪行业快照（万元 → 元）+ 雪球补齐。"""
+
+    caps: dict[str, float] = {}
+    sina_file = cache / SINA_FILE.name
+    if sina_file.exists():
+        sina = json.loads(sina_file.read_text(encoding="utf-8"))
+        for symbol, meta in sina.items():
+            value = meta.get("mktcap") or 0.0
+            if value > 0:
+                caps[symbol] = float(value) * 1e4
+    cap_file = cache / CAP_FILE.name
+    if cap_file.exists():
+        extra = json.loads(cap_file.read_text(encoding="utf-8"))
+        for symbol, value in extra.items():
+            if value:
+                caps[symbol] = float(value)
+    return caps
+
+
+def cached_symbols(cache: Path = CACHE_DIR) -> list[str]:
+    """本地已缓存日线的 A 股普通股票列表。"""
+
+    symbols: list[str] = []
+    for path in cache.glob("*_qfq_xueqiu.parquet"):
+        match = _NAME_RE.match(path.name)
+        if match is None:
+            continue
+        symbol = f"{match.group(1)}.{match.group(2)}"
+        if _is_common_stock(symbol):
+            symbols.append(symbol)
+    return sorted(symbols)
+
+
+def load_pool(
+    cache: Path = CACHE_DIR,
+    sw_members: Path | None = None,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, float]]:
+    """申万行业映射 + 按行业归集的可用股票池 + 当前总市值。"""
+
+    log = log or (lambda message: None)
+    sector_file = Path(sw_members) if sw_members else cache.parent / "data_industry" / "sw_members.csv"
+    if not sector_file.exists():
+        sector_file = SW_MEMBERS
+    sector, names = sw_map(sector_file)
+    caps = load_marketcap(cache)
+    by_industry: dict[str, list[str]] = {}
+    meta: dict[str, dict] = {}
+    dropped = 0
+    for symbol in cached_symbols(cache):
+        industry = sector.get(symbol)
+        name = names.get(symbol, "")
+        if not industry or not name:
+            dropped += 1
+            continue
+        if "ST" in name.upper() or "退" in name:
+            dropped += 1
+            continue
+        code, _, market = symbol.partition(".")
+        path = cache / f"{code}_{market}_qfq_xueqiu.parquet"
+        try:
+            frame = pd.read_parquet(path, columns=["datetime"])
+        except Exception:  # noqa: BLE001 - 单只股票损坏不影响整体
+            dropped += 1
+            continue
+        if frame.empty:
+            dropped += 1
+            continue
+        stamps = pd.to_datetime(frame["datetime"])
+        if stamps.min().date() > date(2023, 6, 30) or stamps.max().date() < POOL_MIN_LAST_BAR:
+            dropped += 1
+            continue
+        if len(stamps) < POOL_MIN_BARS:
+            dropped += 1
+            continue
+        by_industry.setdefault(industry, []).append(symbol)
+        meta[symbol] = {"name": name, "industry": industry}
+    total = sum(len(members) for members in by_industry.values())
+    log(f"股票池：{total} 只 / {len(by_industry)} 个申万一级行业（剔除 {dropped} 只）")
+    return meta, by_industry, caps
+
+
+def load_prices(symbols: list[str], cache: Path = CACHE_DIR) -> pd.DataFrame:
+    """前复权收盘价面板（index=交易日, columns=股票），停牌日按前值填充。"""
+
+    series: dict[str, pd.Series] = {}
+    for symbol in symbols:
+        code, _, market = symbol.partition(".")
+        path = cache / f"{code}_{market}_qfq_xueqiu.parquet"
+        frame = pd.read_parquet(path, columns=["datetime", "close"])
+        values = pd.Series(
+            frame["close"].to_numpy(dtype=float),
+            index=pd.to_datetime(frame["datetime"]).to_numpy(),
+        )
+        series[symbol] = values[~values.index.duplicated(keep="last")]
+    panel = pd.DataFrame(series).sort_index()
+    return panel.ffill()
+
+
+def load_fundamentals(
+    fund_dir: Path = FUND_DIR,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> dict[str, list[tuple[pd.Timestamp, float, float, float]]]:
+    """逐股 PIT 年报基本面：[(公告日, ROE, 净利润, 净利润同比), ...] 按公告日升序。
+
+    只取年报（报告期 12-31），避免季报累计口径不同导致的排名噪声，
+    也让"行业龙头"的判断基于完整年度经营结果。
+    """
+
+    log = log or (lambda message: None)
+    records: dict[str, list[tuple[pd.Timestamp, float, float, float]]] = {}
+    files = sorted(Path(fund_dir).glob("fundamentals_*.csv"))
+    for path in files:
+        match = re.search(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv", path.name)
+        if match is None:
+            continue
+        try:
+            df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
+        except Exception:  # noqa: BLE001
+            continue
+        if "announce_date" not in df.columns:
+            df["announce_date"] = match.group(1)
+        report_end = pd.to_datetime(df.get("report_end", match.group(1)), errors="coerce")
+        announce = pd.to_datetime(df["announce_date"], errors="coerce")
+        roe = pd.to_numeric(df.get("roa"), errors="coerce")
+        profit = pd.to_numeric(df.get("net_profit"), errors="coerce")
+        growth = pd.to_numeric(df.get("profit_yoy"), errors="coerce")
+        for code, ann, end, r, p, g in zip(
+            df["code"].astype(str).str.zfill(6), announce, report_end, roe, profit, growth
+        ):
+            if pd.isna(ann) or pd.isna(end) or end.month != 12:
+                continue
+            records.setdefault(code, []).append(
+                (
+                    ann,
+                    float(r) if pd.notna(r) else float("nan"),
+                    float(p) if pd.notna(p) else float("nan"),
+                    float(g) if pd.notna(g) else float("nan"),
+                )
+            )
+    for items in records.values():
+        items.sort(key=lambda item: item[0])
+    log(f"基本面：{len(records)} 只股票，{len(files)} 个报告期文件")
+    return records
+
+
+# ------------------------------------------------------------------ 龙头检测
+def _snapshot(records: dict, day: pd.Timestamp) -> dict[str, tuple[float, float, float]]:
+    """当日可见（公告日 <= day）的最新一期基本面。"""
+
+    snapshot: dict[str, tuple[float, float, float]] = {}
+    for code, items in records.items():
+        latest = None
+        for ann, r, p, g in items:
+            if ann > day:
+                break
+            latest = (r, p, g)
+        if latest is not None:
+            snapshot[code] = latest
+    return snapshot
+
+
+def _pct_rank(values: dict[str, float]) -> dict[str, float]:
+    """百分位打分（0~1），缺失值不参与。"""
+
+    valid = {k: v for k, v in values.items() if v is not None and math.isfinite(v)}
+    n = len(valid)
+    if n == 0:
+        return {}
+    if n == 1:
+        return {next(iter(valid)): 1.0}
+    ordered = sorted(valid.items(), key=lambda kv: kv[1])
+    ranks: dict[str, float] = {}
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and ordered[j + 1][1] == ordered[i][1]:
+            j += 1
+        pct = (i + j) / 2 / (n - 1)
+        for k in range(i, j + 1):
+            ranks[ordered[k][0]] = pct
+        i = j + 1
+    return ranks
+
+
+def _rebalance_days(
+    panel: pd.DataFrame,
+    start: date,
+    end: date,
+    anchor: date,
+    detect: str,
+) -> list[pd.Timestamp]:
+    """检测日：锚点日 + 区间内每年（或每半年）首个交易日。"""
+
+    stamps = pd.DatetimeIndex(panel.index)
+    days: list[pd.Timestamp] = []
+    earlier = stamps[stamps <= pd.Timestamp(anchor)]
+    if len(earlier):
+        days.append(earlier[-1])
+    elif len(stamps):
+        days.append(stamps[0])
+    months = (1, 7) if detect == "semi" else (1,)
+    for year in range(start.year, end.year + 1):
+        for month in months:
+            later = stamps[stamps >= pd.Timestamp(date(year, month, 1))]
+            if len(later) == 0:
+                continue
+            day = later[0]
+            if day > pd.Timestamp(end):
+                continue
+            if days and day <= days[-1]:
+                continue
+            days.append(day)
+    return days
+
+
+def _industry_rankings(
+    day: pd.Timestamp,
+    by_industry: dict[str, list[str]],
+    panel: pd.DataFrame,
+    records: dict,
+    caps: dict[str, float],
+    weights: tuple[float, float, float, float],
+) -> dict[str, list[str]]:
+    """当日各行业按综合得分排序的龙头名单（第一名在前）。"""
+
+    row = panel.loc[day]
+    last = panel.iloc[-1]
+    snapshot = _snapshot(records, day)
+    cap_now: dict[str, float] = {}
+    for symbol in row.index:
+        price = row[symbol]
+        close_now = last[symbol]
+        mktcap_now = caps.get(symbol, 0.0)
+        if not math.isfinite(price) or not math.isfinite(close_now) or close_now <= 0:
+            continue
+        if mktcap_now <= 0:
+            continue
+        # 股本近似恒定：当前市值 / 当前价 × 历史价 = 历史市值
+        cap_now[symbol] = mktcap_now / close_now * float(price)
+
+    w_cap, w_profit, w_roe, w_growth = weights
+    nan3 = (float("nan"),) * 3
+    rankings: dict[str, list[str]] = {}
+    for industry, members in by_industry.items():
+        pool = [s for s in members if s in cap_now]
+        if not pool:
+            continue
+        cap_rank = _pct_rank({s: cap_now[s] for s in pool})
+        profit_rank = _pct_rank({s: snapshot.get(s.split(".")[0], nan3)[1] for s in pool})
+        roe_rank = _pct_rank({s: snapshot.get(s.split(".")[0], nan3)[0] for s in pool})
+        growth_rank = _pct_rank({s: snapshot.get(s.split(".")[0], nan3)[2] for s in pool})
+        score = {
+            s: (
+                w_cap * cap_rank.get(s, 0.0)
+                + w_profit * profit_rank.get(s, 0.0)
+                + w_roe * roe_rank.get(s, 0.0)
+                + w_growth * growth_rank.get(s, 0.0)
+            )
+            for s in pool
+        }
+        rankings[industry] = sorted(pool, key=lambda s: (-score[s], -cap_now[s]))
+    return rankings
+
+
+def _slot_allocation(size: int, by_industry: dict[str, list[str]], seed: int) -> dict[str, int]:
+    """行业配额：按行业容量均分，剩余名额继续轮转分配，凑满规模且行业分散。"""
+
+    rng = random.Random(seed)
+    industries = sorted(by_industry)
+    capacity = {industry: len(by_industry[industry]) for industry in industries}
+    size = min(size, sum(capacity.values()))
+    slots = {industry: 0 for industry in industries}
+    remaining = size
+    while remaining > 0:
+        available = [i for i in industries if slots[i] < capacity[i]]
+        if not available:
+            break
+        rng.shuffle(available)
+        take = max(1, remaining // len(available))
+        for industry in available:
+            if remaining <= 0:
+                break
+            add = min(take, capacity[industry] - slots[industry], remaining)
+            slots[industry] += add
+            remaining -= add
+    return slots
+
+
+# ------------------------------------------------------------------ 生成与登记
+def pool_label(size: int, scheme_label: str, detect: str) -> str:
+    """下拉框展示名。"""
+
+    return f"行业龙头{size}只（{scheme_label}·{DETECT_LABELS.get(detect, detect)}）"
+
+
+def load_pool_data(
+    cache: Path = CACHE_DIR,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, float], pd.DataFrame, dict]:
+    """一次性载入选池所需的全部数据（股票池、市值、价格面板、PIT 基本面）。
+
+    批量生成多套参数时复用同一份数据，避免重复读盘。
+    """
+
+    meta, by_industry, caps = load_pool(cache, log=log)
+    if not meta:
+        raise ValueError("本地没有可用的行情缓存，请先下载 A 股日线数据")
+    panel = load_prices(sorted(meta), cache)
+    records = load_fundamentals(Path(cache).parent / "data_fundamentals_pit", log=log)
+    return meta, by_industry, caps, panel, records
+
+
+def build_pool(
+    spec: LeaderPoolSpec,
+    *,
+    root: Path | str | None = None,
+    pool_data: tuple | None = None,
+    log: Callable[[str], None] | None = None,
+    progress: Callable[[float, str | None], None] | None = None,
+) -> dict:
+    """按参数生成龙头成分时间轴并登记到 ``leader_pools.json``。
+
+    返回的字典包含规模、方案、行业覆盖、并集、换出统计与完整成员明细，
+    可直接用于回测（``membership_file`` 指向生成的 JSON）。
+    """
+
+    log = log or (lambda message: None)
+    set_progress = progress or (lambda value, message=None: None)
+
+    if spec.detect not in DETECT_CHOICES:
+        raise ValueError(f"龙头重检频率只能是 {DETECT_CHOICES}")
+    if int(spec.size) <= 0:
+        raise ValueError("股票数量必须大于 0")
+    if spec.end < spec.start:
+        raise ValueError("结束日期不能早于开始日期")
+
+    weights = spec.resolved_weights()
+    anchor = spec.resolved_anchor()
+    cache = _cache_dir(root)
+
+    if pool_data is None:
+        set_progress(0.02, "扫描本地行情与行业分类")
+        meta, by_industry, caps, panel, records = load_pool_data(cache, log=log)
+    else:
+        meta, by_industry, caps, panel, records = pool_data
+
+    set_progress(0.46, "确定龙头检测日")
+    days = _rebalance_days(panel, spec.start, spec.end, anchor, spec.detect)
+    if not days:
+        raise ValueError("区间内没有可用的龙头检测日，请检查起止日期与行情缓存")
+    log(
+        f"检测日 {len(days)} 个（{days[0].date()} ~ {days[-1].date()}），"
+        f"方案 {spec.scheme_label}，权重 {tuple(round(w, 2) for w in weights)}"
+    )
+
+    size = int(spec.size)
+    capacity = sum(len(members) for members in by_industry.values())
+    if size > capacity:
+        log(f"股票池容量不足：需求 {size} 只，实际按 {capacity} 只生成")
+        size = capacity
+    slots = _slot_allocation(size, by_industry, spec.seed + size * 31 + int(spec.scheme))
+
+    membership: dict[str, list[str]] = {}
+    total = len(days)
+    for index, day in enumerate(days, 1):
+        rankings = _industry_rankings(day, by_industry, panel, records, caps, weights)
+        picked: list[str] = []
+        for industry in sorted(slots):
+            need = slots[industry]
+            if need <= 0:
+                continue
+            picked.extend(rankings.get(industry, [])[:need])
+        membership[day.date().isoformat()] = sorted(picked)
+        set_progress(0.46 + 0.48 * index / total, f"龙头检测 {day.date()}")
+
+    out_name = spec.resolved_output()
+    out_path = cache / out_name
+    existing = _read_membership(out_path)
+    changed = existing != membership
+    diff = _membership_diff(existing, membership)
+    if changed:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(membership, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+
+    ordered = sorted(membership)
+    churn: list[dict] = []
+    for prev, cur in zip(ordered, ordered[1:]):
+        before, after = set(membership[prev]), set(membership[cur])
+        churn.append(
+            {
+                "date": cur,
+                "added": sorted(after - before),
+                "removed": sorted(before - after),
+                "kept": len(before & after),
+            }
+        )
+    union = sorted({symbol for members in membership.values() for symbol in members})
+    industries_used = sorted({meta[s]["industry"] for s in union if s in meta})
+    avg_members = sum(len(v) for v in membership.values()) / max(len(membership), 1)
+    removed_total = sum(len(item["removed"]) for item in churn)
+    churn_avg = removed_total / max(len(churn), 1)
+
+    entry: dict = {
+        "name": out_name,
+        "label": pool_label(size, spec.scheme_label, spec.detect),
+        "size": size,
+        "scheme": int(spec.scheme),
+        "scheme_label": spec.scheme_label,
+        "weights": [round(w, 4) for w in weights],
+        "detect": spec.detect,
+        "detect_label": DETECT_LABELS[spec.detect],
+        "start": spec.start.isoformat(),
+        "end": spec.end.isoformat(),
+        "periods": len(membership),
+        "start_period": ordered[0] if ordered else "",
+        "end_period": ordered[-1] if ordered else "",
+        "industries": industries_used,
+        "industry_count": len(industries_used),
+        "union_count": len(union),
+        "avg_members": round(avg_members, 1),
+        "churn_avg": round(churn_avg, 1),
+        "churn_rate": round(churn_avg / max(avg_members, 1), 4),
+        "churn": churn,
+    }
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    registered = _registry_entry(out_name, cache)
+    if changed or registered is None:
+        entry["created_at"] = (registered or {}).get("created_at") or now
+        entry["updated_at"] = now
+        _upsert_registry(entry, cache)
+    else:
+        # 龙头名单没有调整：登记表与成分时间轴都保持原状
+        entry["created_at"] = registered.get("created_at") or now
+        entry["updated_at"] = registered.get("updated_at") or entry["created_at"]
+
+    set_progress(0.99, "写入成分时间轴")
+    status = "无变化" if not changed else ("已生成" if not existing else "已更新")
+    log(
+        f"{status}：{out_name} | {entry['periods']} 期 | "
+        f"覆盖行业 {entry['industry_count']} 个 | 并集 {entry['union_count']} 只 | "
+        f"平均在册 {entry['avg_members']:.1f} 只 | "
+        f"年均换出 {entry['churn_avg']:.1f} 只（{entry['churn_rate']:.1%}）"
+    )
+    if changed:
+        if existing:
+            bits = []
+            if diff["added_periods"]:
+                bits.append(f"新增期别 {', '.join(diff['added_periods'])}")
+            if diff["removed_periods"]:
+                bits.append(f"删除期别 {len(diff['removed_periods'])} 个")
+            if diff["history_changed"]:
+                bits.append(f"历史期别调整 {len(diff['history_changed'])} 个")
+            log(
+                "调整明细："
+                + ("；".join(bits) or "成分有调整")
+                + f"（最后期别调入 {len(diff['added'])} 只、调出 {len(diff['removed'])} 只）"
+            )
+        else:
+            log(f"首次生成：{out_name}（{entry['periods']} 期）")
+    else:
+        log(
+            f"龙头名单与现有时间轴一致，文件未改动（最后期别 {entry['end_period']}）"
+        )
+
+    result = dict(entry)
+    result["file"] = f"data_cache/{out_name}"
+    result["members"] = membership
+    result["rebalance_days"] = [day.date().isoformat() for day in days]
+    result["changed"] = changed
+    result.update(diff)
+    return result
+
+
+# ------------------------------------------------------------------ 已生成的池
+def _read_membership(path: Path) -> dict[str, list[str]]:
+    """读取现有成分时间轴；不存在或损坏时返回空字典。"""
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(day): sorted({str(s) for s in members}) for day, members in raw.items()}
+
+
+def _membership_diff(old: dict, new: dict) -> dict:
+    """新旧时间轴的差异：新增/删除期别、历史期别调整、最后期别调入调出。"""
+
+    old_days, new_days = sorted(old), sorted(new)
+    added_periods = [day for day in new_days if day not in old]
+    removed_periods = [day for day in old_days if day not in new]
+    history_changed = [day for day in new_days if day in old and old[day] != new[day]]
+    added: list[str] = []
+    removed: list[str] = []
+    if new_days:
+        last = new_days[-1]
+        if last in old:
+            base = set(old[last])
+        elif old_days:
+            base = set(old[old_days[-1]])
+        else:
+            base = set()
+        current = set(new[last])
+        added = sorted(current - base)
+        removed = sorted(base - current)
+    return {
+        "added_periods": added_periods,
+        "removed_periods": removed_periods,
+        "history_changed": history_changed,
+        "added": added,
+        "removed": removed,
+    }
+
+
+def _registry_path(cache: Path) -> Path:
+    return cache / REGISTRY_NAME
+
+
+def _read_registry(cache: Path) -> dict:
+    path = _registry_path(cache)
+    try:
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                return payload
+    except (OSError, ValueError):
+        pass
+    return {"pools": []}
+
+
+def _registry_entry(name: str, cache: Path) -> dict | None:
+    """登记表中同名龙头池的旧条目（无则 None）。"""
+
+    for item in _read_registry(cache).get("pools") or []:
+        if item.get("name") == name:
+            return item
+    return None
+
+
+def _upsert_registry(entry: dict, cache: Path) -> None:
+    with _REGISTRY_LOCK:
+        registry = _read_registry(cache)
+        pools = [item for item in registry.get("pools") or [] if item.get("name") != entry["name"]]
+        pools.insert(0, entry)
+        payload = {
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "pools": pools,
+        }
+        path = _registry_path(cache)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def list_pools(root: Path | str | None = None) -> dict:
+    """列出已登记且文件仍存在的龙头池（最新的在前）。"""
+
+    cache = _cache_dir(root)
+    items: list[dict] = []
+    for entry in _read_registry(cache).get("pools") or []:
+        name = str(entry.get("name") or "")
+        path = cache / name
+        if not name or not path.exists():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        item = {k: v for k, v in entry.items() if k != "churn"}
+        item["name"] = name
+        item["periods"] = len(raw)
+        item["start_period"] = min(raw) if raw else ""
+        item["end_period"] = max(raw) if raw else ""
+        items.append(item)
+    items.sort(
+        key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""),
+        reverse=True,
+    )
+    return {"items": items}

@@ -59,6 +59,7 @@ const state = {
   trades: [],
   universeFiles: [],
   membershipFiles: [],
+  leaderPools: [],
   configLabels: {},
   activeTab: 'download',
   paper: { session: null, timer: null, selected: new Set(), history: [], quoteSignature: '' },
@@ -292,6 +293,8 @@ async function init() {
     loadStrategyDocs();
     loadUniverseFiles();
     loadMembershipFiles();
+    loadLeaderPools();
+    initLeaderPoolForm();
     loadFundamentalFiles();
     if (boot.last_result) renderReport(boot.last_result);
     const activePaper = (boot.paper_sessions || []).find(
@@ -359,6 +362,9 @@ function bindEvents() {
   $('paperMembership').addEventListener('change', () =>
     syncStrategyIndexSymbol('paperStrategyParams')
   );
+  $('lpBuildBtn').addEventListener('click', buildLeaderPool);
+  $('lpScheme').addEventListener('change', applyLeaderWeightState);
+  $('leaderPoolsWrap').addEventListener('click', handleLeaderPoolClick);
   $('cfgUniverseFile').addEventListener('change', () => syncStrategyIndexSymbol());
   $('cfgStrategy').addEventListener('change', () => {
     renderStrategyParams($('cfgStrategy').value, {});
@@ -463,6 +469,9 @@ function populateConfig(config) {
   if (config.membership_file && $('cfgMembership')) {
     $('cfgMembership').value = config.membership_file;
   }
+  if ($('cfgMembershipForceSell')) {
+    $('cfgMembershipForceSell').checked = Boolean(config.membership_force_sell);
+  }
   applyCfgUniverseMode();
   setValue('cfgStrategy', config.strategy);
   renderStrategyParams(config.strategy, config.strategy_params || {});
@@ -553,6 +562,9 @@ function collectConfig() {
     frequency: '1d',
     universe,
     membership_file,
+    membership_force_sell: membership_file
+      ? Boolean($('cfgMembershipForceSell') && $('cfgMembershipForceSell').checked)
+      : false,
     strategy: valueOf('cfgStrategy'),
     strategy_params: params,
     data: {
@@ -995,6 +1007,168 @@ async function updateMembership() {
   } catch (error) {
     toast(error.message, 'error');
   }
+}
+
+/* ------------------------------------------------------------------ 行业龙头池 */
+function initLeaderPoolForm() {
+  const today = new Date();
+  if ($('lpStart') && !$('lpStart').value) {
+    $('lpStart').value = formatDay(new Date(today.getFullYear() - 9, 0, 1));
+  }
+  if ($('lpEnd') && !$('lpEnd').value) $('lpEnd').value = todayString();
+  applyLeaderWeightState();
+}
+
+function applyLeaderWeightState() {
+  const custom = valueOf('lpScheme') === '0';
+  ['lpWeightCap', 'lpWeightProfit', 'lpWeightRoe', 'lpWeightGrowth'].forEach((id) => {
+    const input = $(id);
+    if (input) input.disabled = !custom;
+  });
+}
+
+function collectLeaderPoolPayload() {
+  const size = Number(valueOf('lpSize'));
+  if (!Number.isFinite(size) || size < 5 || size > 500) {
+    throw new Error('股票数量需在 5 ~ 500 之间');
+  }
+  const start = valueOf('lpStart');
+  const end = valueOf('lpEnd');
+  if (!start || !end) throw new Error('请选择龙头池的开始与结束日期');
+  if (end < start) throw new Error('结束日期不能早于开始日期');
+  const scheme = Number(valueOf('lpScheme'));
+  const payload = {
+    size,
+    scheme,
+    detect: valueOf('lpDetect') || 'annual',
+    start,
+    end,
+    output: valueOf('lpOutput'),
+  };
+  if (scheme === 0) {
+    const weights = ['lpWeightCap', 'lpWeightProfit', 'lpWeightRoe', 'lpWeightGrowth'].map(
+      (id) => Number(valueOf(id))
+    );
+    if (weights.some((value) => !Number.isFinite(value) || value < 0)) {
+      throw new Error('自定义权重需为 4 个非负数');
+    }
+    if (weights.reduce((sum, value) => sum + value, 0) <= 0) {
+      throw new Error('自定义权重之和需大于 0');
+    }
+    payload.weights = weights;
+  }
+  return payload;
+}
+
+async function buildLeaderPool() {
+  let payload;
+  try {
+    payload = collectLeaderPoolPayload();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  let result;
+  try {
+    const task = await runTask({
+      url: '/api/build-leader-pool',
+      payload,
+      card: $('leaderPoolTaskCard'),
+      badge: $('leaderPoolTaskBadge'),
+      messageEl: $('leaderPoolTaskMessage'),
+      progressEl: $('leaderPoolProgress'),
+      consoleEl: $('leaderPoolConsole'),
+      button: $('lpBuildBtn'),
+    });
+    result = task.result || {};
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  await loadMembershipFiles();
+  await loadLeaderPools();
+  if (result.changed === false) {
+    toast(
+      `龙头池无变化：${result.label || result.name}，共 ${result.periods || 0} 期` +
+        `（最后期别 ${result.end_period || '—'}），文件未改动`,
+      'info'
+    );
+  } else {
+    const newPeriods = (result.added_periods || []).length
+      ? `，新增期别 ${result.added_periods.join('、')}`
+      : '';
+    toast(
+      `龙头池已更新：${result.label || result.name}，共 ${result.periods || 0} 期${newPeriods}` +
+        `（最后期别调入 ${(result.added || []).length} 只、调出 ${(result.removed || []).length} 只）`,
+      'success'
+    );
+  }
+  if (result.name) await selectLeaderPool(result.name);
+}
+
+async function loadLeaderPools() {
+  try {
+    const payload = await api('/api/leader-pools');
+    state.leaderPools = payload.items || [];
+    renderLeaderPools(state.leaderPools);
+  } catch (error) {
+    console.warn('龙头池列表加载失败', error);
+  }
+}
+
+function renderLeaderPools(items) {
+  const wrap = $('leaderPoolsWrap');
+  if (!wrap) return;
+  if (!items || !items.length) {
+    wrap.innerHTML = '<p class="note">尚未生成龙头池</p>';
+    return;
+  }
+  const rows = items
+    .map(
+      (item) => `<tr>
+        <td>${escapeHtml(item.label || item.name)}</td>
+        <td>${escapeHtml(item.size)}</td>
+        <td>${escapeHtml(item.scheme_label || '')}</td>
+        <td>${escapeHtml(item.detect_label || '')}</td>
+        <td>${escapeHtml(item.start_period || '')} ~ ${escapeHtml(item.end_period || '')}</td>
+        <td>${item.periods}</td>
+        <td>${item.industry_count || '—'}</td>
+        <td>${item.union_count || '—'}</td>
+        <td>${fmtPct(item.churn_rate || 0, 1)}</td>
+        <td>${escapeHtml(item.updated_at || item.created_at || '')}</td>
+        <td><button class="btn ghost" type="button" data-leader-pool="${escapeHtml(item.name)}">用于回测</button></td>
+      </tr>`
+    )
+    .join('');
+  wrap.innerHTML =
+    '<table><thead><tr><th>名称</th><th>规模</th><th>龙头定义</th><th>重检</th>' +
+    '<th>成分区间</th><th>期数</th><th>行业</th><th>并集</th><th>年均换出</th><th>更新时间</th><th>操作</th></tr></thead>' +
+    `<tbody>${rows}</tbody></table>`;
+}
+
+function handleLeaderPoolClick(event) {
+  const button = event.target.closest('[data-leader-pool]');
+  if (!button) return;
+  selectLeaderPool(button.dataset.leaderPool);
+}
+
+async function selectLeaderPool(name) {
+  let item = (state.membershipFiles || []).find((entry) => entry.name === name);
+  if (!item) {
+    await loadMembershipFiles();
+    item = (state.membershipFiles || []).find((entry) => entry.name === name);
+  }
+  if (!item) {
+    toast('未找到该龙头池文件，请重新生成', 'error');
+    return;
+  }
+  setValue('cfgUniverseMode', 'index');
+  applyCfgUniverseMode();
+  $('cfgMembership').value = item.path;
+  $('cfgUniverse').value = '';
+  syncStrategyIndexSymbol();
+  switchTab('config');
+  toast(`已切换到「${item.label}」，可直接运行回测`, 'success');
 }
 
 function parseDay(text) {

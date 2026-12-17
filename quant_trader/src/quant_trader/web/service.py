@@ -276,6 +276,11 @@ def membership_file_label(stem: str) -> str | None:
     if not match:
         return None
     prefix = match.group(1)
+    leader = re.fullmatch(r"leader_(?:dyn|custom)_(\d+)(?:_(\d+))?(_semi)?", prefix)
+    if leader:
+        scheme = f"S{leader.group(2)}" if leader.group(2) else "自定义权重"
+        detect = "半年度" if leader.group(3) else "年度"
+        return f"行业龙头{leader.group(1)}只（{scheme}·{detect}重检）"
     code = MEMBERSHIP_PREFIX_CODES.get(prefix)
     if code is None and re.fullmatch(r"\d{6}", prefix):
         code = prefix
@@ -1571,6 +1576,7 @@ class WebService:
         """列出可用的指数成分时间轴文件（``*_membership.json``）。"""
 
         base = self.resolve_path(directory or "data_cache")
+        leader_labels = self._leader_pool_labels()
         items: list[dict[str, Any]] = []
         if base.is_dir():
             for path in sorted(base.glob("*_membership.json")):
@@ -1599,7 +1605,11 @@ class WebService:
                     {
                         "name": path.name,
                         "path": display,
-                        "label": membership_file_label(path.stem) or display,
+                        "label": (
+                            leader_labels.get(path.name)
+                            or membership_file_label(path.stem)
+                            or display
+                        ),
                         "periods": len(raw),
                         "start": min(raw) if raw else "",
                         "end": max(raw) if raw else "",
@@ -1982,6 +1992,123 @@ class WebService:
             task.log("完成：成分无调整，时间轴保持不变")
         return result
 
+    # ------------------------------------------------------------------ 行业龙头池
+    def submit_build_leader_pool(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建"生成行业龙头池"任务：按配置重新识别龙头，产出成分时间轴。"""
+
+        if self.tasks.has_active("build_leader_pool"):
+            raise ValueError("已有龙头池生成任务正在执行，请等待完成后再提交")
+        options = self._leader_pool_options(payload)
+        return self.tasks.submit(
+            "build_leader_pool", options, self._run_build_leader_pool
+        )
+
+    def list_leader_pools(self) -> dict[str, Any]:
+        """已生成的龙头池（含行业覆盖、并集只数、年均换出比例）。"""
+
+        from quant_trader.leader.pool import list_pools
+
+        return list_pools(self.root)
+
+    def _leader_pool_labels(self) -> dict[str, str]:
+        """龙头池文件名 → 中文标签（只读登记表，避免重复解析成分文件）。"""
+
+        path = self.resolve_path("data_cache/leader_pools.json")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        labels: dict[str, str] = {}
+        for item in payload.get("pools") or []:
+            name, label = item.get("name"), item.get("label")
+            if name and label:
+                labels[str(name)] = str(label)
+        return labels
+
+    @staticmethod
+    def _parse_day(value: Any, field: str, default: date) -> date:
+        text = str(value or "").strip()
+        if not text:
+            return default
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError as exc:
+            raise ValueError(f"{field}格式应为 YYYY-MM-DD") from exc
+
+    def _leader_pool_options(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """校验并规整前端提交的龙头池参数。"""
+
+        from quant_trader.leader.pool import DETECT_CHOICES
+
+        today = date.today()
+        start = self._parse_day(payload.get("start"), "开始日期", date(today.year - 9, 1, 1))
+        end = self._parse_day(payload.get("end"), "结束日期", today)
+        if end < start:
+            raise ValueError("结束日期不能早于开始日期")
+
+        try:
+            size = int(payload.get("size") or 20)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("股票数量必须是整数") from exc
+        if not 5 <= size <= 500:
+            raise ValueError("股票数量需在 5 ~ 500 之间")
+
+        detect = str(payload.get("detect") or "annual").strip().lower()
+        if detect not in DETECT_CHOICES:
+            raise ValueError("重检频率只能选 annual（年度）或 semi（半年度）")
+
+        raw_weights = payload.get("weights")
+        weights: list[float] | None = None
+        scheme = int(payload.get("scheme") or 3)
+        if raw_weights:
+            try:
+                values = [float(item) for item in raw_weights]
+            except (TypeError, ValueError) as exc:
+                raise ValueError("自定义权重必须是 4 个数字") from exc
+            if len(values) != 4 or min(values) < 0 or sum(values) <= 0:
+                raise ValueError("自定义权重需为 4 个非负数，且总和大于 0")
+            weights = values
+            scheme = 0
+
+        return {
+            "size": size,
+            "scheme": scheme,
+            "weights": weights,
+            "detect": detect,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "seed": int(payload.get("seed") or 20261216),
+            "output": str(payload.get("output") or "").strip(),
+        }
+
+    def _run_build_leader_pool(
+        self, payload: dict[str, Any], task: Task
+    ) -> dict[str, Any]:
+        from quant_trader.leader.pool import LeaderPoolSpec, build_pool
+
+        spec = LeaderPoolSpec(
+            size=int(payload["size"]),
+            scheme=int(payload.get("scheme") or 3),
+            weights=tuple(payload["weights"]) if payload.get("weights") else None,
+            detect=str(payload.get("detect") or "annual"),
+            start=date.fromisoformat(payload["start"]),
+            end=date.fromisoformat(payload["end"]),
+            seed=int(payload.get("seed") or 20261216),
+            output=str(payload.get("output") or ""),
+        )
+        task.log("开始识别行业龙头（申万一级 + 市值/净利润/ROE/增速综合打分）")
+        result = build_pool(
+            spec, root=self.root, log=task.log, progress=task.set_progress
+        )
+        if result.get("changed"):
+            task.log("已写入成分时间轴：可在「标的池模式 → 按指数成分股（动态）」中直接选用")
+        else:
+            task.log("文件未改动；行情或财报更新后再次点击即可重新检测龙头")
+        # 完整成员明细已落盘，任务结果只回传摘要，避免轮询返回体过大
+        result.pop("members", None)
+        result.pop("churn", None)
+        return result
+
     # ------------------------------------------------------------------ 模拟交易
     def start_paper(self, payload: dict[str, Any]) -> dict[str, Any]:
         """校验配置并启动模拟交易会话。"""
@@ -2103,6 +2230,135 @@ class WebService:
             "data": self.list_data(cfg.data.cache_dir),
         }
 
+    def _preflight_backtest(
+        self, cfg: BacktestConfig, task: Task
+    ) -> dict[str, Any]:
+        """回测前置检查：行情区间覆盖 + 基本面可用性。
+
+        只提示、不阻断：缺行情的标的仍由引擎跳过，缺基本面时策略会空仓，
+        这里提前把"缺了什么、影响多大"写进任务日志与回测结果。
+        """
+
+        universe = list(cfg.universe)
+        cache = DataCache(self.resolve_path(cfg.data.cache_dir))
+        full: list[str] = []
+        partial: list[str] = []
+        empty: list[str] = []
+        for symbol in universe:
+            path = cache._path(symbol, cfg.data.adjust, cfg.data.source)  # noqa: SLF001
+            if not path.exists():
+                empty.append(symbol)
+                continue
+            try:
+                stamps = pd.to_datetime(
+                    pd.read_parquet(path, columns=["datetime"])["datetime"]
+                )
+            except Exception:  # noqa: BLE001 - 损坏文件按缺失处理
+                empty.append(symbol)
+                continue
+            if stamps.empty:
+                empty.append(symbol)
+                continue
+            first, last = stamps.min().date(), stamps.max().date()
+            if last < cfg.start_date or first > cfg.end_date:
+                empty.append(symbol)
+            elif first > cfg.start_date or last < cfg.end_date:
+                partial.append(symbol)
+            else:
+                full.append(symbol)
+
+        def _preview(items: list[str], limit: int = 12) -> str:
+            head = "、".join(items[:limit])
+            return f"{head} 等 {len(items)} 只" if len(items) > limit else head
+
+        total = len(universe)
+        task.log(
+            f"行情体检: 完整覆盖 {len(full)}/{total} 只 | "
+            f"部分覆盖 {len(partial)} 只 | 区间内无数据 {len(empty)} 只"
+        )
+        if empty:
+            task.log(f"  缺少行情（会被跳过）: {_preview(empty)}")
+        if partial:
+            task.log(f"  覆盖不全（上市/退市或停牌，区间收益不完整）: {_preview(partial)}")
+        if empty or partial:
+            task.log("  可在「数据下载」页补齐行情后重试；回测只会使用可用标的")
+
+        warnings: list[str] = []
+        if empty:
+            warnings.append(f"{len(empty)} 只标的区间内无行情，已跳过")
+        if partial:
+            warnings.append(f"{len(partial)} 只标的行情覆盖不完整")
+
+        meta = next((item for item in STRATEGY_META if item["name"] == cfg.strategy), None)
+        params = cfg.strategy_params or {}
+        needs_fund = any(
+            param.get("name") == "fundamental_dir" for param in (meta or {}).get("params", [])
+        )
+        fundamental: dict[str, Any] = {"required": needs_fund}
+        if not needs_fund:
+            task.log("基本面体检: 当前策略不依赖基本面，跳过")
+        else:
+            fund_dir = str(params.get("fundamental_dir") or "data_fundamentals_pit")
+            fund_path = self.resolve_path(fund_dir)
+            files = sorted(fund_path.glob("fundamentals_*.csv")) if fund_path.is_dir() else []
+            dates: list[str] = []
+            for file in files:
+                match = re.search(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv$", file.name)
+                if match:
+                    dates.append(match.group(1))
+            latest = dates[-1] if dates else ""
+            fundamental.update({"dir": fund_dir, "files": len(files), "latest": latest})
+            if not fund_path.is_dir():
+                task.log(
+                    f"基本面体检: 目录 {fund_dir} 不存在，策略 {cfg.strategy} 将无法选股"
+                )
+                warnings.append(f"基本面目录缺失: {fund_dir}")
+            elif not files:
+                task.log(f"基本面体检: 目录 {fund_dir} 没有报告期文件，策略将无法选股")
+                warnings.append("基本面目录没有可用的报告期文件")
+            else:
+                usable = [day for day in dates if day <= cfg.end_date.isoformat()]
+                coverage_text = ""
+                try:
+                    codes = pd.read_csv(
+                        files[-1],
+                        usecols=["code"],
+                        dtype={"code": str},
+                        encoding="utf-8-sig",
+                    )["code"].astype(str).str.zfill(6)
+                    hit = len(set(codes) & {symbol.split(".")[0] for symbol in universe})
+                    fundamental["coverage"] = hit
+                    coverage_text = f" | 最新期覆盖标的 {hit}/{total}"
+                except Exception:  # noqa: BLE001 - 覆盖率只是提示信息
+                    pass
+                task.log(
+                    f"基本面体检: {len(files)} 个报告期（最新 {latest}，"
+                    f"区间内 {len(usable)} 个）{coverage_text}"
+                )
+                if not usable:
+                    task.log("  回测区间内没有可用报告期，策略可能全程空仓")
+                    warnings.append("基本面报告期不覆盖回测区间")
+                elif fundamental.get("coverage") == 0:
+                    task.log("  最新报告期不含任何回测标的，选股可能失败")
+                    warnings.append("最新基本面报告期未覆盖回测标的")
+
+        if warnings:
+            task.log(f"前置检查提示 {len(warnings)} 条: " + "；".join(warnings))
+        else:
+            task.log("前置检查通过: 行情与基本面均可用")
+        return {
+            "market": {
+                "total": total,
+                "full": len(full),
+                "partial": len(partial),
+                "empty": len(empty),
+                "empty_symbols": empty[:50],
+                "partial_symbols": partial[:50],
+            },
+            "fundamental": fundamental,
+            "warnings": warnings,
+        }
+
     def _run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         cfg = BacktestConfig(**payload)
         task.set_progress(0.05, "加载行情数据…")
@@ -2137,6 +2393,9 @@ class WebService:
         if cfg.strategy_params:
             params = ", ".join(f"{key}={value}" for key, value in cfg.strategy_params.items())
             task.log(f"策略参数: {params}")
+
+        task.set_progress(0.08, "前置检查数据完整性…")
+        preflight = self._preflight_backtest(cfg, task)
 
         calendar = self._trade_calendar(cfg.data.cache_dir)
         engine = BacktestEngine(
@@ -2223,6 +2482,7 @@ class WebService:
             "benchmarks": self._benchmark_points(result.benchmarks, equity),
             "trades": trades,
             "next_trade": next_plan,
+            "preflight": preflight,
             "report": {
                 "name": filename,
                 "url": f"/reports/{quote(filename)}",
@@ -2283,6 +2543,7 @@ class WebService:
             "data": self.list_data(),
             "reports": self.list_reports(),
             "paper_sessions": self.list_paper_sessions(),
+            "leader_pools": self.list_leader_pools(),
             "last_result": self._last_result_value(),
             "root": str(self.root),
             "version": "0.1.0",

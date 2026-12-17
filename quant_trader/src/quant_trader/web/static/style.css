@@ -452,6 +452,17 @@ td .link { font-weight: 600; }
   flex: 1;
   min-width: 180px;
 }
+.inline-actions input[type='number'] {
+  width: 84px;
+}
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: inherit;
+  white-space: nowrap;
+}
 .quote-filter {
   width: 180px;
   padding: 7px 10px;

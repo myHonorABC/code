@@ -611,42 +611,51 @@ def stage_backtest(workers: int, sizes: list[int], force: bool = False) -> None:
     else:
         results = []
 
+    def _save() -> None:
+        RESULT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RESULT_FILE.write_text(
+            json.dumps(
+                {"meta": payload["meta"], "results": results},
+                ensure_ascii=False,
+                indent=1,
+            ),
+            encoding="utf-8",
+        )
+
     print(f"开始批量回测：{len(tasks)} 组 | 并发 {workers} | 区间 {START} ~ {END}")
     started = time.perf_counter()
     finished = 0
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_run_task, task): task for task in tasks}
-        for future in as_completed(futures):
-            row = future.result()
-            results.append(row)
-            finished += 1
-            if "error" in row:
-                print(
-                    f"[{finished}/{len(tasks)}] {row['size']}只 样本{row['sample']} "
-                    f"{row['strategy']} 失败：{row['error']}",
-                    flush=True,
-                )
-            else:
-                print(
-                    f"[{finished}/{len(tasks)}] {row['size']}只 样本{row['sample']} "
-                    f"{row['strategy']:<16s} 收益 {row['total']:+8.2%} "
-                    f"夏普 {row['sharpe']:5.2f} 回撤 {row['mdd']:6.2%} "
-                    f"笔数 {row['trades']:4d} | {row['seconds']:.0f}s",
-                    flush=True,
-                )
+    try:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_run_task, task): task for task in tasks}
+            for future in as_completed(futures):
+                row = future.result()
+                results.append(row)
+                finished += 1
+                if "error" in row:
+                    print(
+                        f"[{finished}/{len(tasks)}] {row['size']}只 样本{row['sample']} "
+                        f"{row['strategy']} 失败：{row['error']}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"[{finished}/{len(tasks)}] {row['size']}只 样本{row['sample']} "
+                        f"{row['strategy']:<16s} 收益 {row['total']:+8.2%} "
+                        f"夏普 {row['sharpe']:5.2f} 回撤 {row['mdd']:6.2%} "
+                        f"笔数 {row['trades']:4d} | {row['seconds']:.0f}s",
+                        flush=True,
+                    )
+                # 增量落盘：进程被系统终止时可断点续跑
+                if finished % 5 == 0:
+                    _save()
+    finally:
+        _save()
     elapsed = time.perf_counter() - started
     print(f"批量回测结束：{len(results)} 条记录，用时 {elapsed / 60:.1f} 分钟")
 
     results.sort(key=lambda r: (r["size"], r["sample"], r["strategy"]))
-    RESULT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    RESULT_FILE.write_text(
-        json.dumps(
-            {"meta": payload["meta"], "results": results},
-            ensure_ascii=False,
-            indent=1,
-        ),
-        encoding="utf-8",
-    )
+    _save()
     _report(results, samples, sizes)
 
 

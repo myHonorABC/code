@@ -11,6 +11,9 @@ Flask/FastAPI 等额外依赖。默认仅监听 ``127.0.0.1``，适合本机研�
 - ``GET/POST /api/configs``     读取/保存 YAML 配置
 - ``GET  /api/data``            本地行情缓存列表
 - ``GET  /api/reports``         历史报告列表
+- ``POST /api/update-membership`` 更新指数成分时间轴（追加调样期别）
+- ``GET  /api/leader-pools``    已生成的行业龙头池
+- ``POST /api/build-leader-pool`` 按配置生成行业龙头池
 - ``GET  /reports/{name}``      查看完整 HTML 报告
 """
 
@@ -159,6 +162,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 directory = (query.get("dir") or [None])[0]
                 self._send_json(self.server.service.list_membership_files(directory))
                 return
+            if path == "/api/leader-pools":
+                self._send_json(self.server.service.list_leader_pools())
+                return
             if path == "/api/fundamentals-files":
                 directory = (query.get("dir") or [None])[0]
                 self._send_json(self.server.service.list_fundamentals_files(directory))
@@ -232,6 +238,11 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/update-membership":
                 payload = self._read_json()
                 task = service.submit_update_membership(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/build-leader-pool":
+                payload = self._read_json()
+                task = service.submit_build_leader_pool(payload)
                 self._send_json(task, HTTPStatus.ACCEPTED)
                 return
             if path == "/api/configs":

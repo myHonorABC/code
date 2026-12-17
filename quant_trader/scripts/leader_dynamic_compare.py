@@ -29,9 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import math
-import random
-import re
+import os
 import sys
 import time
 import traceback
@@ -39,6 +37,10 @@ import urllib.parse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date
 from pathlib import Path
+
+# 多进程回测时限制 BLAS 线程，避免每进程再开满线程导致内存耗尽
+for _key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_key, "1")
 
 import pandas as pd
 
@@ -48,13 +50,17 @@ sys.path.insert(0, str(ROOT / "src"))
 from quant_trader.analysis.metrics import compute_metrics  # noqa: E402
 from quant_trader.config import BacktestConfig  # noqa: E402
 from quant_trader.engine.engine import BacktestEngine  # noqa: E402
-from quant_trader.strategy.base import is_index_symbol  # noqa: E402
+from quant_trader.leader.pool import (  # noqa: E402
+    SCHEMES,
+    SIZES,
+    LeaderPoolSpec,
+    build_pool,
+    load_pool_data,
+)
 
 CACHE_DIR = ROOT / "data_cache"
-SINA_FILE = CACHE_DIR / "stock_industry.json"
 CAP_FILE = CACHE_DIR / "stock_marketcap.json"
 SW_MEMBERS = ROOT / "data_industry" / "sw_members.csv"
-FUND_DIR = ROOT / "data_fundamentals_pit"
 SAMPLE_FILE = CACHE_DIR / "leader_dynamic_samples.json"
 RESULT_FILE = ROOT / "reports" / "行业龙头动态股票池多策略对比.json"
 REPORT = ROOT / "reports" / "行业龙头动态股票池多策略对比.html"
@@ -65,17 +71,11 @@ END = date(2026, 12, 10)
 ANCHOR = date(2016, 12, 30)
 INDEX = "000300.SH"
 INITIAL_CAPITAL = 1_000_000.0
-SIZES = (20, 50, 100, 200)
 SEED_BASE = 20261216
-
-#: 5 套龙头定义，权重顺序 =（总市值, 净利润, ROE, 净利润增速）
-SCHEMES = [
-    ("S1 市值主导", (0.70, 0.15, 0.10, 0.05)),
-    ("S2 偏市值", (0.55, 0.20, 0.15, 0.10)),
-    ("S3 均衡", (0.45, 0.25, 0.20, 0.10)),
-    ("S4 偏盈利", (0.35, 0.30, 0.25, 0.10)),
-    ("S5 质量主导", (0.25, 0.25, 0.30, 0.20)),
-]
+#: 龙头重检频率：annual=每年 / semi=每半年（1 月 + 7 月首个交易日）
+DETECT = "annual"
+#: 调出龙头是否强制清仓
+FORCE_SELL = False
 
 STRATEGIES: list[tuple[str, dict]] = [
     ("dual_ma", {"index_symbol": INDEX}),
@@ -90,76 +90,15 @@ STRATEGIES: list[tuple[str, dict]] = [
     ("industry_rotation", {"index_symbol": INDEX}),
 ]
 
-_NAME_RE = re.compile(r"^(\d{6})_(SH|SZ|BJ)_qfq_xueqiu\.parquet$")
-
-
 # ---------------------------------------------------------------- 股票池与数据
-def _is_common_stock(symbol: str) -> bool:
-    code, _, market = symbol.partition(".")
-    if is_index_symbol(symbol):
-        return False
-    if code.startswith("9") or code.startswith("2"):
-        return False  # B 股
-    if market == "SH":
-        return code.startswith(("60", "68"))
-    if market == "SZ":
-        return code.startswith(("00", "30"))
-    if market == "BJ":
-        return code.startswith(("43", "83", "87", "88", "92"))
-    return False
-
-
-def _sw_map() -> tuple[dict[str, str], dict[str, str]]:
-    """申万一级行业分类：symbol -> 行业名 / 股票名。"""
-
-    frame = pd.read_csv(SW_MEMBERS, dtype={"code": str})
-    sector: dict[str, str] = {}
-    names: dict[str, str] = {}
-    for code, name, industry in zip(frame["code"], frame["name"], frame["industry_name"]):
-        code = str(code).zfill(6)
-        market = "SH" if code.startswith(("6", "9")) else ("BJ" if code.startswith(("4", "8")) else "SZ")
-        symbol = f"{code}.{market}"
-        sector[symbol] = str(industry).strip()
-        names[symbol] = str(name).replace(" ", "")
-    return sector, names
-
-
-def load_marketcap() -> dict[str, float]:
-    """当前总市值（元）：新浪行业快照（万元 → 元）+ 雪球补齐。"""
-
-    caps: dict[str, float] = {}
-    if SINA_FILE.exists():
-        sina = json.loads(SINA_FILE.read_text(encoding="utf-8"))
-        for symbol, meta in sina.items():
-            value = meta.get("mktcap") or 0.0
-            if value > 0:
-                caps[symbol] = float(value) * 1e4
-    if CAP_FILE.exists():
-        extra = json.loads(CAP_FILE.read_text(encoding="utf-8"))
-        for symbol, value in extra.items():
-            if value:
-                caps[symbol] = float(value)
-    return caps
-
-
-def _cached_symbols() -> list[str]:
-    symbols: list[str] = []
-    for path in CACHE_DIR.glob("*_qfq_xueqiu.parquet"):
-        match = _NAME_RE.match(path.name)
-        if match is None:
-            continue
-        symbol = f"{match.group(1)}.{match.group(2)}"
-        if _is_common_stock(symbol):
-            symbols.append(symbol)
-    return sorted(symbols)
-
-
 def stage_marketcap() -> None:
     """雪球补齐缺失的总市值（一次一只，结果落盘）。"""
 
-    sector, names = _sw_map()
-    caps = load_marketcap()
-    missing = [s for s in _cached_symbols() if s in sector and not caps.get(s)]
+    from quant_trader.leader.pool import cached_symbols, load_marketcap, sw_map
+
+    sector, _ = sw_map(SW_MEMBERS)
+    caps = load_marketcap(CACHE_DIR)
+    missing = [s for s in cached_symbols(CACHE_DIR) if s in sector and not caps.get(s)]
     if not missing:
         print("总市值已齐全，跳过")
         return
@@ -188,306 +127,48 @@ def stage_marketcap() -> None:
     print(f"市值补齐：新增 {len(fetched)} 只，累计 {len(existing)} 只 → {CAP_FILE}")
 
 
-def load_pool() -> tuple[dict, dict[str, list[str]], dict[str, float]]:
-    """申万行业映射 + 按行业归集的可用股票池 + 当前总市值。"""
-
-    sector, names = _sw_map()
-    caps = load_marketcap()
-    by_industry: dict[str, list[str]] = {}
-    meta: dict[str, dict] = {}
-    dropped = 0
-    for symbol in _cached_symbols():
-        industry = sector.get(symbol)
-        name = names.get(symbol, "")
-        if not industry or not name:
-            dropped += 1
-            continue
-        if "ST" in name.upper() or "退" in name:
-            dropped += 1
-            continue
-        code, _, market = symbol.partition(".")
-        path = CACHE_DIR / f"{code}_{market}_qfq_xueqiu.parquet"
-        try:
-            frame = pd.read_parquet(path, columns=["datetime"])
-        except Exception:  # noqa: BLE001
-            dropped += 1
-            continue
-        if frame.empty:
-            dropped += 1
-            continue
-        stamps = pd.to_datetime(frame["datetime"])
-        if stamps.min().date() > date(2023, 6, 30) or stamps.max().date() < date(2026, 9, 1):
-            dropped += 1
-            continue
-        if len(stamps) < 800:
-            dropped += 1
-            continue
-        by_industry.setdefault(industry, []).append(symbol)
-        meta[symbol] = {"name": name, "industry": industry}
-    print(
-        f"股票池：{sum(len(v) for v in by_industry.values())} 只 / "
-        f"{len(by_industry)} 个申万一级行业（剔除 {dropped} 只）"
-    )
-    return meta, by_industry, caps
-
-
-def load_prices(symbols: list[str]) -> pd.DataFrame:
-    """前复权收盘价面板（index=交易日, columns=股票），停牌日按前值填充。"""
-
-    series: dict[str, pd.Series] = {}
-    for symbol in symbols:
-        code, _, market = symbol.partition(".")
-        path = CACHE_DIR / f"{code}_{market}_qfq_xueqiu.parquet"
-        frame = pd.read_parquet(path, columns=["datetime", "close"])
-        values = pd.Series(
-            frame["close"].to_numpy(dtype=float),
-            index=pd.to_datetime(frame["datetime"]).to_numpy(),
-        )
-        series[symbol] = values[~values.index.duplicated(keep="last")]
-    panel = pd.DataFrame(series).sort_index()
-    return panel.ffill()
-
-
-def load_fundamentals() -> dict[str, list[tuple[pd.Timestamp, float, float, float]]]:
-    """逐股 PIT 基本面：[(公告日, ROE, 净利润, 净利润同比), ...] 按公告日升序。"""
-
-    records: dict[str, list[tuple[pd.Timestamp, float, float, float]]] = {}
-    files = sorted(FUND_DIR.glob("fundamentals_*.csv"))
-    for path in files:
-        match = re.search(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv", path.name)
-        if match is None:
-            continue
-        try:
-            df = pd.read_csv(path, dtype={"code": str}, encoding="utf-8-sig")
-        except Exception:  # noqa: BLE001
-            continue
-        if "announce_date" not in df.columns:
-            df["announce_date"] = match.group(1)
-        report_end = pd.to_datetime(df.get("report_end", match.group(1)), errors="coerce")
-        announce = pd.to_datetime(df["announce_date"], errors="coerce")
-        roe = pd.to_numeric(df.get("roa"), errors="coerce")
-        profit = pd.to_numeric(df.get("net_profit"), errors="coerce")
-        growth = pd.to_numeric(df.get("profit_yoy"), errors="coerce")
-        for code, ann, end, r, p, g in zip(
-            df["code"].astype(str).str.zfill(6), announce, report_end, roe, profit, growth
-        ):
-            if pd.isna(ann) or pd.isna(end):
-                continue
-            records.setdefault(code, []).append(
-                (
-                    ann,
-                    float(r) if pd.notna(r) else float("nan"),
-                    float(p) if pd.notna(p) else float("nan"),
-                    float(g) if pd.notna(g) else float("nan"),
-                )
-            )
-    for items in records.values():
-        items.sort(key=lambda item: item[0])
-    print(f"基本面：{len(records)} 只股票，{len(files)} 个报告期文件")
-    return records
-
-
-def _snapshot(records: dict, day: pd.Timestamp) -> dict[str, tuple[float, float, float]]:
-    """当日可见（公告日 <= day）的最新一期基本面。"""
-
-    snapshot: dict[str, tuple[float, float, float]] = {}
-    for code, items in records.items():
-        latest = None
-        for ann, r, p, g in items:
-            if ann > day:
-                break
-            latest = (r, p, g)
-        if latest is not None:
-            snapshot[code] = latest
-    return snapshot
-
-
-def _pct_rank(values: dict[str, float]) -> dict[str, float]:
-    """百分位打分（0~1），缺失值不参与。"""
-
-    valid = {k: v for k, v in values.items() if v is not None and math.isfinite(v)}
-    n = len(valid)
-    if n == 0:
-        return {}
-    if n == 1:
-        return {next(iter(valid)): 1.0}
-    ordered = sorted(valid.items(), key=lambda kv: kv[1])
-    ranks: dict[str, float] = {}
-    i = 0
-    while i < n:
-        j = i
-        while j + 1 < n and ordered[j + 1][1] == ordered[i][1]:
-            j += 1
-        pct = (i + j) / 2 / (n - 1)
-        for k in range(i, j + 1):
-            ranks[ordered[k][0]] = pct
-        i = j + 1
-    return ranks
-
-
-# ---------------------------------------------------------------- 龙头检测
-def _rebalance_days(panel: pd.DataFrame) -> list[pd.Timestamp]:
-    stamps = pd.DatetimeIndex(panel.index)
-    days: list[pd.Timestamp] = []
-    earlier = stamps[stamps <= pd.Timestamp(ANCHOR)]
-    days.append(earlier[-1] if len(earlier) else stamps[0])
-    for year in range(2017, END.year + 1):
-        later = stamps[stamps >= pd.Timestamp(date(year, 1, 1))]
-        if len(later) == 0:
-            break
-        if later[0] > days[-1]:
-            days.append(later[0])
-    return days
-
-
-def _industry_rankings(
-    day: pd.Timestamp,
-    by_industry: dict[str, list[str]],
-    panel: pd.DataFrame,
-    records: dict,
-    caps: dict[str, float],
-    weights: tuple[float, float, float, float],
-) -> dict[str, list[str]]:
-    """当日各行业按综合得分排序的龙头名单（第一名在前）。"""
-
-    row = panel.loc[day]
-    last = panel.iloc[-1]
-    snapshot = _snapshot(records, day)
-    cap_now: dict[str, float] = {}
-    for symbol in row.index:
-        price = row[symbol]
-        close_now = last[symbol]
-        mktcap_now = caps.get(symbol, 0.0)
-        if not math.isfinite(price) or not math.isfinite(close_now) or close_now <= 0:
-            continue
-        if mktcap_now <= 0:
-            continue
-        # 股本近似恒定：当前市值 / 当前价 × 历史价 = 历史市值
-        cap_now[symbol] = mktcap_now / close_now * float(price)
-
-    w_cap, w_profit, w_roe, w_growth = weights
-    rankings: dict[str, list[str]] = {}
-    for industry, members in by_industry.items():
-        pool = [s for s in members if s in cap_now]
-        if not pool:
-            continue
-        cap_rank = _pct_rank({s: cap_now[s] for s in pool})
-        profit_rank = _pct_rank(
-            {s: snapshot.get(s.split(".")[0], (float("nan"),) * 3)[1] for s in pool}
-        )
-        roe_rank = _pct_rank(
-            {s: snapshot.get(s.split(".")[0], (float("nan"),) * 3)[0] for s in pool}
-        )
-        growth_rank = _pct_rank(
-            {s: snapshot.get(s.split(".")[0], (float("nan"),) * 3)[2] for s in pool}
-        )
-        score = {
-            s: (
-                w_cap * cap_rank.get(s, 0.0)
-                + w_profit * profit_rank.get(s, 0.0)
-                + w_roe * roe_rank.get(s, 0.0)
-                + w_growth * growth_rank.get(s, 0.0)
-            )
-            for s in pool
-        }
-        rankings[industry] = sorted(pool, key=lambda s: (-score[s], -cap_now[s]))
-    return rankings
-
-
-def _slot_allocation(size: int, by_industry: dict[str, list[str]], seed: int) -> dict[str, int]:
-    """行业配额：按行业容量均分，剩余名额继续轮转分配，凑满规模且行业分散。"""
-
-    rng = random.Random(seed)
-    industries = sorted(by_industry)
-    capacity = {industry: len(by_industry[industry]) for industry in industries}
-    size = min(size, sum(capacity.values()))
-    slots = {industry: 0 for industry in industries}
-    remaining = size
-    while remaining > 0:
-        available = [i for i in industries if slots[i] < capacity[i]]
-        if not available:
-            break
-        rng.shuffle(available)
-        take = max(1, remaining // len(available))
-        for industry in available:
-            if remaining <= 0:
-                break
-            add = min(take, capacity[industry] - slots[industry], remaining)
-            slots[industry] += add
-            remaining -= add
-    return slots
-
-
-def stage_samples(force: bool = False) -> dict:
+def stage_samples(detect: str = "annual", force: bool = False) -> dict:
     if SAMPLE_FILE.exists() and not force:
         payload = json.loads(SAMPLE_FILE.read_text(encoding="utf-8"))
         print(f"样本文件已存在：{SAMPLE_FILE}（--force 可重建）")
         return payload
 
-    meta, by_industry, caps = load_pool()
-    symbols = sorted(meta)
-    panel = load_prices(symbols)
-    records = load_fundamentals()
-    days = _rebalance_days(panel)
-    print(f"龙头检测日：{len(days)} 个（{days[0].date()} ~ {days[-1].date()}）")
-
+    pool_data = load_pool_data(CACHE_DIR, log=print)
     samples: dict[str, list[dict]] = {}
+    rebalance_days: list[str] = []
     for size in SIZES:
         entries: list[dict] = []
         for idx, (label, weights) in enumerate(SCHEMES, 1):
-            rankings = {
-                day: _industry_rankings(day, by_industry, panel, records, caps, weights)
-                for day in days
-            }
-            slots = _slot_allocation(size, by_industry, SEED_BASE + size * 31 + idx)
-            membership: dict[str, list[str]] = {}
-            for day in days:
-                picked: list[str] = []
-                for industry in sorted(slots):
-                    need = slots[industry]
-                    if need <= 0:
-                        continue
-                    picked.extend(rankings[day].get(industry, [])[:need])
-                membership[day.date().isoformat()] = sorted(picked)
-
-            union = sorted({s for members in membership.values() for s in members})
-            ordered_days = sorted(membership)
-            churn: list[dict] = []
-            for prev, cur in zip(ordered_days, ordered_days[1:]):
-                before, after = set(membership[prev]), set(membership[cur])
-                churn.append(
-                    {
-                        "date": cur,
-                        "added": sorted(after - before),
-                        "removed": sorted(before - after),
-                        "kept": len(before & after),
-                    }
-                )
-            industries_used = sorted({meta[s]["industry"] for s in union if s in meta})
-            path = CACHE_DIR / f"leader_dyn_{size}_{idx}_membership.json"
-            path.write_text(
-                json.dumps(membership, ensure_ascii=False, indent=1), encoding="utf-8"
+            spec = LeaderPoolSpec(
+                size=size,
+                scheme=idx,
+                detect=detect,
+                start=START,
+                end=END,
+                anchor=ANCHOR,
+                seed=SEED_BASE,
             )
+            result = build_pool(spec, root=ROOT, pool_data=pool_data)
+            rebalance_days = result["rebalance_days"]
+            union = sorted({s for members in result["members"].values() for s in members})
             entries.append(
                 {
                     "size": size,
                     "sample": idx,
                     "scheme": label,
                     "weights": list(weights),
-                    "membership": str(path.relative_to(ROOT)),
+                    "membership": result["file"],
                     "union": union,
-                    "industries": industries_used,
-                    "members": membership,
-                    "churn": churn,
+                    "industries": result["industries"],
+                    "members": result["members"],
+                    "churn": result["churn"],
                 }
             )
-            removed = sum(len(item["removed"]) for item in churn)
-            periods = max(len(churn), 1)
-            avg_pool = sum(len(v) for v in membership.values()) / len(membership)
             print(
                 f"{size:>3}只 样本{idx} {label:<8s} 并集 {len(union):>3d} 只 | "
-                f"行业 {len(industries_used):>2d} 个 | 期末 {len(membership[ordered_days[-1]]):>3d} 只 | "
-                f"年均换出 {removed / periods:.1f} 只（{removed / periods / max(avg_pool, 1):.1%}）"
+                f"行业 {result['industry_count']:>2d} 个 | "
+                f"期末 {len(result['members'][result['end_period']]):>3d} 只 | "
+                f"年均换出 {result['churn_avg']:.1f} 只（{result['churn_rate']:.1%}）"
             )
         samples[str(size)] = entries
 
@@ -500,8 +181,9 @@ def stage_samples(force: bool = False) -> dict:
             "seed_base": SEED_BASE,
             "sizes": list(SIZES),
             "classification": "申万一级",
+            "detect": detect,
             "schemes": [{"name": name, "weights": list(w)} for name, w in SCHEMES],
-            "rebalance_days": [d.date().isoformat() for d in days],
+            "rebalance_days": rebalance_days,
         },
         "samples": samples,
     }
@@ -513,7 +195,9 @@ def stage_samples(force: bool = False) -> dict:
 
 
 # ---------------------------------------------------------------- 回测
-def _config(union: list[str], strategy: str, params: dict, membership: str) -> BacktestConfig:
+def _config(
+    union: list[str], strategy: str, params: dict, membership: str, force_sell: bool
+) -> BacktestConfig:
     return BacktestConfig(
         start_date=START,
         end_date=END,
@@ -522,6 +206,7 @@ def _config(union: list[str], strategy: str, params: dict, membership: str) -> B
         benchmarks=[INDEX],
         universe=list(union),
         membership_file=membership,
+        membership_force_sell=force_sell,
         strategy=strategy,
         strategy_params=params,
         data={"source": "xueqiu", "cache_dir": "data_cache", "adjust": "qfq"},
@@ -545,11 +230,11 @@ def _config(union: list[str], strategy: str, params: dict, membership: str) -> B
 
 
 def _run_task(task: tuple) -> dict:
-    size, sample, strategy, params, union, membership = task
+    size, sample, strategy, params, union, membership, force_sell = task
     logging.getLogger("quant_trader").setLevel(logging.ERROR)
     started = time.perf_counter()
     try:
-        config = _config(union, strategy, params, membership)
+        config = _config(union, strategy, params, membership, force_sell)
         result = BacktestEngine(config, cache_read_only=True).run()
         metrics = compute_metrics(result.equity_curve, result.trades, INITIAL_CAPITAL)
         return {
@@ -585,8 +270,14 @@ def _benchmark_return() -> float:
     return float(close.iloc[-1] / close.iloc[0] - 1.0) if len(close) else 0.0
 
 
-def stage_backtest(workers: int, sizes: list[int], force: bool = False) -> None:
-    payload = stage_samples()
+def stage_backtest(
+    workers: int,
+    sizes: list[int],
+    force: bool = False,
+    max_tasks: int = 0,
+    detect: str = "annual",
+) -> None:
+    payload = stage_samples(detect)
     entries = {int(size): payload["samples"][str(size)] for size in sizes}
 
     tasks: list[tuple] = []
@@ -601,6 +292,7 @@ def stage_backtest(workers: int, sizes: list[int], force: bool = False) -> None:
                         params,
                         entry["union"],
                         str(ROOT / entry["membership"]),
+                        FORCE_SELL,
                     )
                 )
 
@@ -611,6 +303,10 @@ def stage_backtest(workers: int, sizes: list[int], force: bool = False) -> None:
         print(f"断点续跑：已完成 {len(done)} 组，剩余 {len(tasks)} 组")
     else:
         results = []
+
+    if max_tasks > 0:
+        tasks = tasks[:max_tasks]
+        print(f"本批只跑 {len(tasks)} 组（--max-tasks）")
 
     print(f"开始回测：{len(tasks)} 组 | 并发 {workers} | 区间 {START} ~ {END}")
     started = time.perf_counter()
@@ -635,7 +331,7 @@ def stage_backtest(workers: int, sizes: list[int], force: bool = False) -> None:
                     f"笔数 {row['trades']:4d} | {row['seconds']:.0f}s",
                     flush=True,
                 )
-            if finished % 10 == 0:
+            if finished % 3 == 0 or finished == len(tasks):
                 RESULT_FILE.parent.mkdir(parents=True, exist_ok=True)
                 RESULT_FILE.write_text(
                     json.dumps(
@@ -654,6 +350,8 @@ def stage_backtest(workers: int, sizes: list[int], force: bool = False) -> None:
         json.dumps({"meta": payload["meta"], "results": results}, ensure_ascii=False, indent=1),
         encoding="utf-8",
     )
+    if max_tasks > 0:
+        return
     _report(payload, results, sizes)
 
 
@@ -860,16 +558,18 @@ S1 市值主导 → S5 质量主导；<br />
         )
 
 
-def stage_report() -> None:
+def stage_report(detect: str = "annual") -> None:
     if not RESULT_FILE.exists():
         raise FileNotFoundError(f"未找到回测结果：{RESULT_FILE}")
     results = json.loads(RESULT_FILE.read_text(encoding="utf-8"))["results"]
-    payload = stage_samples()
+    payload = stage_samples(detect)
     sizes = [size for size in SIZES if any(r["size"] == size for r in results)]
     _report(payload, results, sizes)
 
 
 def main() -> None:
+    global DETECT, FORCE_SELL, SAMPLE_FILE, RESULT_FILE, REPORT
+
     parser = argparse.ArgumentParser(description="行业龙头动态股票池 · 10 策略对比")
     parser.add_argument(
         "--stage",
@@ -878,7 +578,14 @@ def main() -> None:
     )
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--max-tasks", type=int, default=0, help="单批最多回测组数，0 表示不限")
     parser.add_argument("--sizes", default="20,50,100,200")
+    parser.add_argument(
+        "--detect", choices=["annual", "semi"], default="annual", help="龙头重检频率"
+    )
+    parser.add_argument(
+        "--force-sell", action="store_true", help="调出龙头次日强制清仓"
+    )
     args = parser.parse_args()
 
     sizes = [int(item) for item in args.sizes.split(",") if item.strip()]
@@ -886,14 +593,32 @@ def main() -> None:
     if invalid:
         raise ValueError(f"不支持的规模 {invalid}，可选 {list(SIZES)}")
 
+    DETECT = args.detect
+    FORCE_SELL = bool(args.force_sell)
+    suffix = ""
+    if args.detect == "semi":
+        suffix += "_semi"
+    if args.force_sell:
+        suffix += "_fs"
+    if suffix:
+        SAMPLE_FILE = CACHE_DIR / f"leader_dynamic_samples{suffix}.json"
+        RESULT_FILE = ROOT / "reports" / f"行业龙头动态股票池多策略对比{suffix}.json"
+        REPORT = ROOT / "reports" / f"行业龙头动态股票池多策略对比{suffix}.html"
+
     if args.stage in {"marketcap", "all"}:
         stage_marketcap()
     if args.stage in {"samples", "all"}:
-        stage_samples(force=args.force)
+        stage_samples(DETECT, force=args.force)
     if args.stage in {"backtest", "all"}:
-        stage_backtest(args.workers, sizes, force=args.force)
+        stage_backtest(
+            args.workers,
+            sizes,
+            force=args.force,
+            max_tasks=args.max_tasks,
+            detect=DETECT,
+        )
     if args.stage == "report":
-        stage_report()
+        stage_report(DETECT)
 
 
 if __name__ == "__main__":

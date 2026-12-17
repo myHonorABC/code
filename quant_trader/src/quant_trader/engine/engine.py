@@ -84,7 +84,9 @@ class BacktestEngine:
             )
 
             self.strategy = MembershipFilterStrategy(
-                self.strategy, IndexMembership.from_file(config.membership_file)
+                self.strategy,
+                IndexMembership.from_file(config.membership_file),
+                force_sell=config.membership_force_sell,
             )
         self.account = Account(config.initial_capital)
         self.broker = Broker(config.cost)

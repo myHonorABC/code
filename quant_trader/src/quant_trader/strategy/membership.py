@@ -50,13 +50,19 @@ class IndexMembership:
 
 
 class MembershipFilterStrategy(Strategy):
-    """叠加指数成分限制：调出的持仓不强制卖出，仅禁止再买入。"""
+    """叠加指数成分限制：调出的持仓默认不强制卖出，仅禁止再买入。
 
-    def __init__(self, inner: Strategy, membership: IndexMembership) -> None:
+    ``force_sell=True`` 时调出成分在下一根 K 线直接市价清仓（模拟"调出即卖出"）。
+    """
+
+    def __init__(
+        self, inner: Strategy, membership: IndexMembership, force_sell: bool = False
+    ) -> None:
         super().__init__(inner.params)
         self.inner = inner
         self.name = inner.name
         self.membership = membership
+        self.force_sell = force_sell
         # 调出后仍持有的持仓日累计（用于报告展示）
         self.leftover_days = 0
 
@@ -74,6 +80,11 @@ class MembershipFilterStrategy(Strategy):
         held = {s for s, pos in ctx.account.positions.items() if pos.quantity > 0}
         leftovers = held - members
         self.leftover_days += len(leftovers)
+        if self.force_sell and leftovers:
+            for symbol in leftovers:
+                position = ctx.account.get_position(symbol)
+                if position is not None and position.quantity > 0:
+                    ctx.sell(symbol, position.quantity)
         # 已调出但仍在持仓的股票保留行情，让策略按自身逻辑卖出
         visible = members | leftovers
 

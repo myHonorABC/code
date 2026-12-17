@@ -307,6 +307,16 @@
                 </div>
                 <small class="field-hint">选中动态模式后，标的列表由时间轴并集自动生成；成分调出当日清仓、次日开盘卖出，调入成分当日进入选股池。</small>
               </div>
+              <div class="field span-2">
+                <span>调出处理 <em>动态模式专用</em></span>
+                <div class="inline-actions">
+                  <label class="inline-check">
+                    <input type="checkbox" id="cfgMembershipForceSell">
+                    调出成分次日强制清仓
+                  </label>
+                  <small class="field-hint">不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</small>
+                </div>
+              </div>
               <label class="field span-2">
                 <span>策略</span>
                 <select id="cfgStrategy"></select>
@@ -338,6 +348,86 @@
             </div>
             <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
             <pre class="console" id="membershipConsole"></pre>
+          </div>
+
+          <div class="card span-2">
+            <div class="card-head">
+              <div>
+                <h2>行业龙头池 <em>申万一级 · 综合打分</em></h2>
+                <p class="sub">行业内按「总市值 / 净利润 / ROE / 净利润增速」百分位打分选龙头，并按设定频率重新检测</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>股票数量</span>
+                <input type="number" id="lpSize" min="5" max="500" step="5" value="20">
+              </label>
+              <label class="field">
+                <span>龙头定义</span>
+                <select id="lpScheme">
+                  <option value="1">S1 市值主导</option>
+                  <option value="2">S2 偏市值</option>
+                  <option value="3" selected>S3 均衡</option>
+                  <option value="4">S4 偏盈利</option>
+                  <option value="5">S5 质量主导</option>
+                  <option value="0">自定义权重</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>龙头重检频率</span>
+                <select id="lpDetect">
+                  <option value="annual">年度（每年首个交易日）</option>
+                  <option value="semi">半年度（1 月 / 7 月）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>开始日期</span>
+                <input type="date" id="lpStart">
+              </label>
+              <label class="field">
+                <span>结束日期</span>
+                <input type="date" id="lpEnd">
+              </label>
+              <label class="field">
+                <span>输出文件名 <em>可选，留空自动命名</em></span>
+                <input type="text" id="lpOutput" placeholder="leader_dyn_20_3_membership.json">
+              </label>
+              <div class="field span-2" id="lpWeightsWrap">
+                <span>自定义权重 <em>总市值 / 净利润 / ROE / 净利润增速</em></span>
+                <div class="inline-actions">
+                  <input type="number" id="lpWeightCap" min="0" max="1" step="0.05" value="0.45" title="总市值">
+                  <input type="number" id="lpWeightProfit" min="0" max="1" step="0.05" value="0.25" title="净利润">
+                  <input type="number" id="lpWeightRoe" min="0" max="1" step="0.05" value="0.2" title="ROE">
+                  <input type="number" id="lpWeightGrowth" min="0" max="1" step="0.05" value="0.1" title="净利润增速">
+                  <small class="field-hint">四项按比例自动归一化，仅「自定义权重」时生效</small>
+                </div>
+              </div>
+              <div class="field span-2">
+                <div class="inline-actions">
+                  <button class="btn ghost" type="button" id="lpBuildBtn">生成 / 更新龙头池</button>
+                  <small class="field-hint" id="lpHint">按最新数据重新检测龙头：有调整才改写成分时间轴，无调整则文件保持不变</small>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card task-card hidden" id="leaderPoolTaskCard">
+            <div class="card-head">
+              <div>
+                <h2>龙头池生成进度</h2>
+                <p class="sub" id="leaderPoolTaskMessage">等待执行</p>
+              </div>
+              <span class="task-badge" id="leaderPoolTaskBadge">排队中</span>
+            </div>
+            <div class="progress"><div class="progress-bar" id="leaderPoolProgress"></div></div>
+            <pre class="console" id="leaderPoolConsole"></pre>
+          </div>
+
+          <div class="card span-2">
+            <div class="card-head">
+              <div><h2>已生成的龙头池</h2><p class="sub">点「用于回测」即可把标的池切换到该时间轴</p></div>
+            </div>
+            <div class="table-wrap" id="leaderPoolsWrap"><p class="note">尚未生成龙头池</p></div>
           </div>
 
           <div class="card">
