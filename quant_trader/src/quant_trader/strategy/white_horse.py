@@ -88,7 +88,7 @@ class WhiteHorseStrategy(Strategy):
         self.num_stock_bull = int(p.get("num_stock_bull", 8))
         self.num_stock_bear = int(p.get("num_stock_bear", 4))
         self.pool_depth = int(p.get("pool_depth", 50))
-        self.momentum_days = int(p.get("momentum_days", 25))
+        self.momentum_days = int(p.get("momentum_days", 40))
         self.momentum_cap = float(p.get("momentum_cap", 0.15))
         self.momentum_cap_bear = float(p.get("momentum_cap_bear", 0.105))
         self.min_r_sq = float(p.get("min_r_sq", 0.4))

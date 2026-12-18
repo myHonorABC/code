@@ -1,4 +1,4 @@
-# 白马攻防 · 创业板50 动态成分（策略默认参数：多头 8 只 / 空头 4 只、池深 50、动量 25 日）
+# 白马攻防 · 创业板50 动态成分（策略默认参数：多头 8 只 / 空头 4 只、池深 50、动量 40 日）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -15,7 +15,7 @@ strategy_params:
   num_stock_bull: 8
   num_stock_bear: 4
   pool_depth: 50
-  momentum_days: 25
+  momentum_days: 40
   momentum_cap: 0.15
   momentum_cap_bear: 0.105
   min_r_sq: 0.4

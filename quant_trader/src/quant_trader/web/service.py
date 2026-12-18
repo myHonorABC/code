@@ -300,7 +300,7 @@ STRATEGY_META: list[dict[str, Any]] = [
         "label": "双均线",
         "description": "短期均线上穿长期均线时买入，下穿时卖出；多标的时等权分散持有，并可选择指数趋势过滤。",
         "params": [
-            {"name": "short", "label": "短均线周期", "default": 5, "min": 2, "max": 120, "step": 1},
+            {"name": "short", "label": "短均线周期", "default": 10, "min": 2, "max": 120, "step": 1},
             {"name": "long", "label": "长均线周期", "default": 20, "min": 3, "max": 250, "step": 1},
             {
                 "name": "max_positions",
@@ -377,7 +377,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "entry_z",
                 "label": "买入 Z 值阈值",
-                "default": 1.5,
+                "default": 2.0,
                 "min": 0.2,
                 "max": 5.0,
                 "step": 0.1,
@@ -385,7 +385,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "exit_z",
                 "label": "卖出 Z 值阈值",
-                "default": -0.3,
+                "default": -0.5,
                 "min": -2.0,
                 "max": 2.0,
                 "step": 0.1,
@@ -474,7 +474,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "momentum_days",
                 "label": "动量窗口",
-                "default": 20,
+                "default": 40,
                 "min": 5,
                 "max": 120,
                 "step": 1,
@@ -624,7 +624,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "entry_days",
                 "label": "突破周期",
-                "default": 55,
+                "default": 20,
                 "min": 5,
                 "max": 120,
                 "step": 1,
@@ -723,7 +723,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "rebalance_days",
                 "label": "调仓间隔（交易日）",
-                "default": 20,
+                "default": 40,
                 "min": 1,
                 "max": 60,
                 "step": 1,
@@ -820,7 +820,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "w_value",
                 "label": "价值因子权重",
-                "default": 0.25,
+                "default": 0.15,
                 "min": 0.0,
                 "max": 1.0,
                 "step": 0.05,
@@ -844,7 +844,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "w_momentum",
                 "label": "动量因子权重",
-                "default": 0.20,
+                "default": 0.35,
                 "min": 0.0,
                 "max": 1.0,
                 "step": 0.05,
@@ -992,7 +992,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "entry_days",
                 "label": "突破周期（日）",
-                "default": 55,
+                "default": 20,
                 "min": 5,
                 "max": 120,
                 "step": 5,

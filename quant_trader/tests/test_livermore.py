@@ -10,7 +10,7 @@ def test_livermore_registered() -> None:
 
 def test_livermore_defaults() -> None:
     strategy = get_strategy("livermore", {})
-    assert strategy.entry_days == 55
+    assert strategy.entry_days == 20
     assert strategy.exit_days == 20
     assert strategy.trend_ma == 200
     assert strategy.stop_loss_pct == 0.10

@@ -1,4 +1,4 @@
-# 个股趋势突破 · 创业板50 动态成分（策略默认参数 55/20/ATR3.0）
+# 个股趋势突破 · 创业板50 动态成分（策略默认参数 20/20/ATR3.0）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -11,7 +11,7 @@ frequency: 1d
 strategy: stock_trend
 strategy_params:
   index_symbol: 399673.SZ
-  entry_days: 55
+  entry_days: 20
   exit_days: 20
   atr_days: 14
   atr_stop: 3.0

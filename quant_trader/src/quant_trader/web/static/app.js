@@ -365,6 +365,14 @@ function bindEvents() {
   $('lpBuildBtn').addEventListener('click', buildLeaderPool);
   $('lpScheme').addEventListener('change', applyLeaderWeightState);
   $('leaderPoolsWrap').addEventListener('click', handleLeaderPoolClick);
+  ['leaderFilterKeyword'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('input', () => renderLeaderPools(state.leaderPools));
+  });
+  ['leaderFilterSize', 'leaderFilterDetect', 'leaderFilterScheme'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => renderLeaderPools(state.leaderPools));
+  });
   $('cfgUniverseFile').addEventListener('change', () => syncStrategyIndexSymbol());
   $('cfgStrategy').addEventListener('change', () => {
     renderStrategyParams($('cfgStrategy').value, {});
@@ -1116,14 +1124,54 @@ async function loadLeaderPools() {
   }
 }
 
+function leaderPoolFilterValues() {
+  const read = (id) => {
+    const el = $(id);
+    return el ? String(el.value || '').trim() : '';
+  };
+  return {
+    keyword: read('leaderFilterKeyword').toLowerCase(),
+    size: read('leaderFilterSize'),
+    detect: read('leaderFilterDetect'),
+    scheme: read('leaderFilterScheme'),
+  };
+}
+
+function filterLeaderPools(items) {
+  const filters = leaderPoolFilterValues();
+  return items.filter((item) => {
+    if (filters.size && String(item.size) !== filters.size) return false;
+    if (filters.detect && String(item.detect || '') !== filters.detect) return false;
+    if (filters.scheme && String(item.scheme || '') !== filters.scheme) return false;
+    if (filters.keyword) {
+      const text = `${item.label || ''} ${item.name || ''} ${item.scheme_label || ''}`.toLowerCase();
+      if (!text.includes(filters.keyword)) return false;
+    }
+    return true;
+  });
+}
+
 function renderLeaderPools(items) {
   const wrap = $('leaderPoolsWrap');
   if (!wrap) return;
+  const counter = $('leaderPoolCount');
   if (!items || !items.length) {
     wrap.innerHTML = '<p class="note">尚未生成龙头池</p>';
+    if (counter) counter.textContent = '';
     return;
   }
-  const rows = items
+  const visible = filterLeaderPools(items);
+  if (counter) {
+    counter.textContent =
+      visible.length === items.length
+        ? `共 ${items.length} 套`
+        : `筛出 ${visible.length} / ${items.length} 套`;
+  }
+  if (!visible.length) {
+    wrap.innerHTML = '<p class="note">没有匹配的龙头池，试试调整筛选条件</p>';
+    return;
+  }
+  const rows = visible
     .map(
       (item) => `<tr>
         <td>${escapeHtml(item.label || item.name)}</td>

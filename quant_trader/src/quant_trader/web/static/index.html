@@ -427,6 +427,42 @@
             <div class="card-head">
               <div><h2>已生成的龙头池</h2><p class="sub">点「用于回测」即可把标的池切换到该时间轴</p></div>
             </div>
+            <div class="toolbar leader-filters" id="leaderPoolFilters">
+              <label class="field inline">
+                <span>搜索</span>
+                <input type="search" id="leaderFilterKeyword" placeholder="名称 / 龙头定义" />
+              </label>
+              <label class="field inline">
+                <span>规模</span>
+                <select id="leaderFilterSize">
+                  <option value="">全部</option>
+                  <option value="20">20 只</option>
+                  <option value="50">50 只</option>
+                  <option value="100">100 只</option>
+                  <option value="200">200 只</option>
+                </select>
+              </label>
+              <label class="field inline">
+                <span>重检</span>
+                <select id="leaderFilterDetect">
+                  <option value="">全部</option>
+                  <option value="annual">年度重检</option>
+                  <option value="semi">半年度重检</option>
+                </select>
+              </label>
+              <label class="field inline">
+                <span>龙头定义</span>
+                <select id="leaderFilterScheme">
+                  <option value="">全部</option>
+                  <option value="1">S1 市值主导</option>
+                  <option value="2">S2 偏市值</option>
+                  <option value="3">S3 均衡</option>
+                  <option value="4">S4 偏盈利</option>
+                  <option value="5">S5 质量主导</option>
+                </select>
+              </label>
+              <span class="field-hint" id="leaderPoolCount"></span>
+            </div>
             <div class="table-wrap" id="leaderPoolsWrap"><p class="note">尚未生成龙头池</p></div>
           </div>
 

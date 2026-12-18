@@ -1,4 +1,4 @@
-# 双均线 · 创业板50 动态成分（策略默认参数 5/20）
+# 双均线 · 创业板50 动态成分（策略默认参数 10/20）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -10,7 +10,7 @@ membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: dual_ma
 strategy_params:
-  short: 5
+  short: 10
   long: 20
   weight: 0.9
   max_positions: 10

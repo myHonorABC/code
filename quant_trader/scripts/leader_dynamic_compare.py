@@ -51,6 +51,8 @@ from quant_trader.analysis.metrics import compute_metrics  # noqa: E402
 from quant_trader.config import BacktestConfig  # noqa: E402
 from quant_trader.engine.engine import BacktestEngine  # noqa: E402
 from quant_trader.leader.pool import (  # noqa: E402
+    POOL_LISTED_BY,
+    POOL_MIN_BARS,
     SCHEMES,
     SIZES,
     LeaderPoolSpec,
@@ -65,6 +67,8 @@ SAMPLE_FILE = CACHE_DIR / "leader_dynamic_samples.json"
 RESULT_FILE = ROOT / "reports" / "行业龙头动态股票池多策略对比.json"
 REPORT = ROOT / "reports" / "行业龙头动态股票池多策略对比.html"
 RANDOM_RESULT = ROOT / "reports" / "随机股票池多策略对比.json"
+#: 基准（沪深300）实际覆盖起始日，报告里用于标注
+BENCH_FIRST = ""
 
 START = date(2017, 1, 1)
 END = date(2026, 12, 10)
@@ -76,6 +80,12 @@ SEED_BASE = 20261216
 DETECT = "annual"
 #: 调出龙头是否强制清仓
 FORCE_SELL = False
+#: 自定义标签（写入样本/结果/报告文件名与成分时间轴文件名）
+TAG = ""
+#: 长周期模式：不限制上市年份、按检测日动态分配行业配额
+LONG_HISTORY = False
+#: 长周期模式下的最少历史交易日（约 1 年）
+LONG_MIN_BARS = 250
 
 STRATEGIES: list[tuple[str, dict]] = [
     ("dual_ma", {"index_symbol": INDEX}),
@@ -147,6 +157,9 @@ def stage_samples(detect: str = "annual", force: bool = False) -> dict:
                 end=END,
                 anchor=ANCHOR,
                 seed=SEED_BASE,
+                listed_by=None if LONG_HISTORY else POOL_LISTED_BY,
+                min_bars=LONG_MIN_BARS if LONG_HISTORY else POOL_MIN_BARS,
+                dynamic_slots=LONG_HISTORY,
             )
             result = build_pool(spec, root=ROOT, pool_data=pool_data)
             rebalance_days = result["rebalance_days"]
@@ -196,11 +209,19 @@ def stage_samples(detect: str = "annual", force: bool = False) -> dict:
 
 # ---------------------------------------------------------------- 回测
 def _config(
-    union: list[str], strategy: str, params: dict, membership: str, force_sell: bool
+    union: list[str],
+    strategy: str,
+    params: dict,
+    membership: str,
+    force_sell: bool,
+    start: date,
+    end: date,
 ) -> BacktestConfig:
+    # start/end 必须由任务显式传入：Windows 下多进程 spawn 后子进程的模块级
+    # START/END 会回到默认值（2017 起点），否则长周期回测会悄悄退化为短区间。
     return BacktestConfig(
-        start_date=START,
-        end_date=END,
+        start_date=start,
+        end_date=end,
         initial_capital=INITIAL_CAPITAL,
         benchmark=INDEX,
         benchmarks=[INDEX],
@@ -230,11 +251,11 @@ def _config(
 
 
 def _run_task(task: tuple) -> dict:
-    size, sample, strategy, params, union, membership, force_sell = task
+    size, sample, strategy, params, union, membership, force_sell, start, end = task
     logging.getLogger("quant_trader").setLevel(logging.ERROR)
     started = time.perf_counter()
     try:
-        config = _config(union, strategy, params, membership, force_sell)
+        config = _config(union, strategy, params, membership, force_sell, start, end)
         result = BacktestEngine(config, cache_read_only=True).run()
         metrics = compute_metrics(result.equity_curve, result.trades, INITIAL_CAPITAL)
         return {
@@ -260,6 +281,9 @@ def _run_task(task: tuple) -> dict:
 
 
 def _benchmark_return() -> float:
+    """基准区间收益；指数数据覆盖不足时按实际可用区间计算（报告里会标注）。"""
+
+    global BENCH_FIRST
     path = CACHE_DIR / "000300_SH_qfq_xueqiu.parquet"
     if not path.exists():
         return 0.0
@@ -267,7 +291,10 @@ def _benchmark_return() -> float:
     stamps = pd.to_datetime(frame["datetime"])
     mask = (stamps >= pd.Timestamp(START)) & (stamps <= pd.Timestamp(END))
     close = frame.loc[mask, "close"]
-    return float(close.iloc[-1] / close.iloc[0] - 1.0) if len(close) else 0.0
+    if len(close):
+        BENCH_FIRST = stamps[mask].iloc[0].date().isoformat()
+        return float(close.iloc[-1] / close.iloc[0] - 1.0)
+    return 0.0
 
 
 def stage_backtest(
@@ -293,6 +320,8 @@ def stage_backtest(
                         entry["union"],
                         str(ROOT / entry["membership"]),
                         FORCE_SELL,
+                        START,
+                        END,
                     )
                 )
 
@@ -394,6 +423,12 @@ def _random_baseline() -> dict[str, float]:
 def _report(payload: dict, results: list[dict], sizes: list[int]) -> None:
     summary = _aggregate(results, sizes)
     bench = _benchmark_return()
+    bench_note = f"（基准自 {BENCH_FIRST} 起）" if BENCH_FIRST and BENCH_FIRST > START.isoformat() else ""
+    data_notes: list[str] = []
+    if START < date(2014, 6, 30):
+        data_notes.append("2014 年之前无 PIT 年报数据，早期龙头打分退化为市值单因子（S1~S5 等价）")
+    data_notes.append("行情缓存只含当前仍上市的股票，早期年份存在幸存者偏差，收益偏乐观")
+    data_note = "<br />注：" + "；".join(data_notes) if data_notes else ""
     random_base = _random_baseline()
     strategies = [name for name, _ in STRATEGIES]
     schemes = [name for name, _ in SCHEMES]
@@ -506,11 +541,11 @@ def _report(payload: dict, results: list[dict], sizes: list[int]) -> None:
  code{{background:#f1f3f5;padding:1px 4px;border-radius:3px;font-size:12px}}
 </style></head><body>
 <h1>行业龙头动态股票池 · 10 策略对比</h1>
-<div class="sub">区间 {START} ~ {END}｜基准 沪深300 买入持有 {bench:+.2%}｜初始资金 {INITIAL_CAPITAL:,.0f}｜统一成本与风控<br />
+<div class="sub">区间 {START} ~ {END}｜基准 沪深300 买入持有 {bench:+.2%}{bench_note}｜初始资金 {INITIAL_CAPITAL:,.0f}｜统一成本与风控<br />
 行业分类：申万一级（31 个）；龙头定义：行业内对「总市值 / 净利润 / ROE / 净利润增速」做百分位打分后加权，
 S1 市值主导 → S5 质量主导；<br />
-每年首个交易日按当期可见数据（PIT 基本面 + 当日市值）重新检测龙头，共 {len(payload['meta']['rebalance_days'])} 次；
-调出龙头的持仓不强制清仓，但禁止新开仓（与指数动态成分同口径）。</div>
+{'每年' if payload['meta']['detect'] == 'annual' else '每半年'}首个交易日按当期可见数据（历史每日总市值 + PIT 年报基本面）重新检测龙头，
+共 {len(payload['meta']['rebalance_days'])} 次；调出龙头的持仓不强制清仓，但禁止新开仓（与指数动态成分同口径）。{data_note}</div>
 <div class="card"><table><thead><tr><th>#</th><th>策略</th>
 {''.join(f'<th>{size} 只</th>' for size in sizes)}<th>四档平均</th><th>平均夏普</th><th>平均回撤</th><th>随机池均值</th></tr></thead>
 <tbody>{''.join(summary_rows)}</tbody></table>
@@ -569,6 +604,7 @@ def stage_report(detect: str = "annual") -> None:
 
 def main() -> None:
     global DETECT, FORCE_SELL, SAMPLE_FILE, RESULT_FILE, REPORT
+    global START, END, ANCHOR, TAG, LONG_HISTORY
 
     parser = argparse.ArgumentParser(description="行业龙头动态股票池 · 10 策略对比")
     parser.add_argument(
@@ -586,6 +622,15 @@ def main() -> None:
     parser.add_argument(
         "--force-sell", action="store_true", help="调出龙头次日强制清仓"
     )
+    parser.add_argument("--start", default="", help="回测开始日期，如 2000-01-01")
+    parser.add_argument("--end", default="", help="回测结束日期，如 2026-12-10")
+    parser.add_argument("--anchor", default="", help="首个龙头检测日（默认开始日前一天）")
+    parser.add_argument("--tag", default="", help="输出标签，如 2000（文件名后缀）")
+    parser.add_argument(
+        "--long-history",
+        action="store_true",
+        help="长周期模式：不限上市年份、按检测日动态分配行业配额、上市满 1 年即可参选",
+    )
     args = parser.parse_args()
 
     sizes = [int(item) for item in args.sizes.split(",") if item.strip()]
@@ -595,11 +640,21 @@ def main() -> None:
 
     DETECT = args.detect
     FORCE_SELL = bool(args.force_sell)
+    TAG = args.tag.strip()
+    LONG_HISTORY = bool(args.long_history)
+    if args.start:
+        START = date.fromisoformat(args.start)
+    if args.end:
+        END = date.fromisoformat(args.end)
+    if args.anchor:
+        ANCHOR = date.fromisoformat(args.anchor)
     suffix = ""
     if args.detect == "semi":
         suffix += "_semi"
     if args.force_sell:
         suffix += "_fs"
+    if TAG:
+        suffix += f"_{TAG}"
     if suffix:
         SAMPLE_FILE = CACHE_DIR / f"leader_dynamic_samples{suffix}.json"
         RESULT_FILE = ROOT / "reports" / f"行业龙头动态股票池多策略对比{suffix}.json"

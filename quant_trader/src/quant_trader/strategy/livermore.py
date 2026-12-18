@@ -36,7 +36,7 @@ class LivermoreStrategy(Strategy):
         super().__init__(params)
         p = self.params
         self.index_symbol = str(p.get("index_symbol", "000300.SH"))
-        self.entry_days = max(int(p.get("entry_days", 55)), 5)
+        self.entry_days = max(int(p.get("entry_days", 20)), 5)
         self.exit_days = max(int(p.get("exit_days", 20)), 3)
         self.trend_ma = max(int(p.get("trend_ma", 200)), 20)
         self.stop_loss_pct = float(p.get("stop_loss_pct", 0.10))

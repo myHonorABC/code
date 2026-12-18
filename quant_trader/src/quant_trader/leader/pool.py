@@ -52,9 +52,13 @@ SCHEMES: list[tuple[str, tuple[float, float, float, float]]] = [
 DETECT_LABELS = {"annual": "年度重检", "semi": "半年度重检"}
 DETECT_CHOICES = ("annual", "semi")
 
-#: 入池过滤：上市够早、最新行情够新、K 线够多，避免幸存者偏差与次新股噪声
+#: 入池过滤：上市够早、最新行情够新、K 线够多，避免次新股噪声
 POOL_MIN_LAST_BAR = date(2026, 9, 1)
 POOL_MIN_BARS = 800
+POOL_LISTED_BY = date(2023, 6, 30)
+
+#: 历史每日总市值缓存目录（``marketcap_hist/{code}_{market}.parquet``）
+HIST_CAP_DIR = "marketcap_hist"
 
 _NAME_RE = re.compile(r"^(\d{6})_(SH|SZ|BJ)_qfq_xueqiu\.parquet$")
 
@@ -74,6 +78,12 @@ class LeaderPoolSpec:
     anchor: date | None = None
     seed: int = 20261216
     output: str = ""
+    #: 只允许在该日期之前上市的股票入池（None 表示不限制，适合长周期回测）
+    listed_by: date | None = POOL_LISTED_BY
+    #: 检测时点前至少需要的交易日数量（决定"不算次新股"的门槛）
+    min_bars: int = POOL_MIN_BARS
+    #: 行业配额是否按每个检测日的实际可用股票动态分配（长周期与早期样本必需）
+    dynamic_slots: bool = False
 
     # -------------------------------------------------------------- 派生属性
     def resolved_weights(self) -> tuple[float, float, float, float]:
@@ -172,6 +182,38 @@ def load_marketcap(cache: Path = CACHE_DIR) -> dict[str, float]:
     return caps
 
 
+def load_marketcap_history(cache: Path = CACHE_DIR) -> dict[str, pd.Series]:
+    """逐只历史每日总市值（元），symbol -> 按日期升序的 Series。
+
+    数据来自 ``data_cache/marketcap_hist/{code}_{market}.parquet``
+    （百度估值接口抓取，抓取脚本 ``scripts/fetch_history_marketcap.py``）。
+    缺失时返回空字典，调用方回退到"当前市值 / 当前价 × 历史价"的近似口径。
+    """
+
+    result: dict[str, pd.Series] = {}
+    hist_dir = Path(cache) / HIST_CAP_DIR
+    if not hist_dir.is_dir():
+        return result
+    for path in hist_dir.glob("*.parquet"):
+        parts = path.stem.split("_")
+        if len(parts) != 2:
+            continue
+        try:
+            frame = pd.read_parquet(path)
+        except Exception:  # noqa: BLE001 - 单只损坏不影响整体
+            continue
+        if frame.empty or "datetime" not in frame.columns or "total_mv" not in frame.columns:
+            continue
+        values = pd.Series(
+            frame["total_mv"].to_numpy(dtype=float),
+            index=pd.to_datetime(frame["datetime"]),
+        )
+        result[f"{parts[0]}.{parts[1]}"] = values[
+            ~values.index.duplicated(keep="last")
+        ].sort_index()
+    return result
+
+
 def cached_symbols(cache: Path = CACHE_DIR) -> list[str]:
     """本地已缓存日线的 A 股普通股票列表。"""
 
@@ -190,6 +232,9 @@ def load_pool(
     cache: Path = CACHE_DIR,
     sw_members: Path | None = None,
     *,
+    listed_by: date | None = POOL_LISTED_BY,
+    min_bars: int = POOL_MIN_BARS,
+    min_last_bar: date = POOL_MIN_LAST_BAR,
     log: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, float]]:
     """申万行业映射 + 按行业归集的可用股票池 + 当前总市值。"""
@@ -223,10 +268,13 @@ def load_pool(
             dropped += 1
             continue
         stamps = pd.to_datetime(frame["datetime"])
-        if stamps.min().date() > date(2023, 6, 30) or stamps.max().date() < POOL_MIN_LAST_BAR:
+        if listed_by is not None and stamps.min().date() > listed_by:
             dropped += 1
             continue
-        if len(stamps) < POOL_MIN_BARS:
+        if stamps.max().date() < min_last_bar:
+            dropped += 1
+            continue
+        if len(stamps) < min_bars:
             dropped += 1
             continue
         by_industry.setdefault(industry, []).append(symbol)
@@ -373,37 +421,54 @@ def _rebalance_days(
 
 def _industry_rankings(
     day: pd.Timestamp,
+    day_pos: int,
     by_industry: dict[str, list[str]],
     panel: pd.DataFrame,
     records: dict,
     caps: dict[str, float],
+    caps_hist: dict[str, pd.Series],
     weights: tuple[float, float, float, float],
+    first_pos: dict[str, int],
+    min_bars: int,
 ) -> dict[str, list[str]]:
-    """当日各行业按综合得分排序的龙头名单（第一名在前）。"""
+    """当日各行业按综合得分排序的龙头名单（第一名在前）。
+
+    总市值优先用历史每日市值序列 as-of 当日；缺失（如北交所无历史市值）
+    时回退为"当前市值 / 当前价 × 历史价"的近似。检测时点前不足
+    ``min_bars`` 个交易日的股票视为次新股，不参与龙头评选。
+    """
 
     row = panel.loc[day]
     last = panel.iloc[-1]
     snapshot = _snapshot(records, day)
-    cap_now: dict[str, float] = {}
+    cap_day: dict[str, float] = {}
     for symbol in row.index:
-        price = row[symbol]
-        close_now = last[symbol]
-        mktcap_now = caps.get(symbol, 0.0)
-        if not math.isfinite(price) or not math.isfinite(close_now) or close_now <= 0:
+        price = float(row[symbol])
+        if not math.isfinite(price):
             continue
-        if mktcap_now <= 0:
+        if day_pos - first_pos.get(symbol, day_pos) < min_bars:
             continue
-        # 股本近似恒定：当前市值 / 当前价 × 历史价 = 历史市值
-        cap_now[symbol] = mktcap_now / close_now * float(price)
+        series = caps_hist.get(symbol)
+        value = float("nan")
+        if series is not None and len(series):
+            value = float(series.asof(day))
+        if not math.isfinite(value) or value <= 0:
+            close_now = float(last[symbol])
+            mktcap_now = caps.get(symbol, 0.0)
+            if mktcap_now > 0 and math.isfinite(close_now) and close_now > 0:
+                # 股本近似恒定：当前市值 / 当前价 × 历史价 = 历史市值
+                value = mktcap_now / close_now * price
+        if math.isfinite(value) and value > 0:
+            cap_day[symbol] = value
 
     w_cap, w_profit, w_roe, w_growth = weights
     nan3 = (float("nan"),) * 3
     rankings: dict[str, list[str]] = {}
     for industry, members in by_industry.items():
-        pool = [s for s in members if s in cap_now]
+        pool = [s for s in members if s in cap_day]
         if not pool:
             continue
-        cap_rank = _pct_rank({s: cap_now[s] for s in pool})
+        cap_rank = _pct_rank({s: cap_day[s] for s in pool})
         profit_rank = _pct_rank({s: snapshot.get(s.split(".")[0], nan3)[1] for s in pool})
         roe_rank = _pct_rank({s: snapshot.get(s.split(".")[0], nan3)[0] for s in pool})
         growth_rank = _pct_rank({s: snapshot.get(s.split(".")[0], nan3)[2] for s in pool})
@@ -416,16 +481,16 @@ def _industry_rankings(
             )
             for s in pool
         }
-        rankings[industry] = sorted(pool, key=lambda s: (-score[s], -cap_now[s]))
+        rankings[industry] = sorted(pool, key=lambda s: (-score[s], -cap_day[s]))
     return rankings
 
 
-def _slot_allocation(size: int, by_industry: dict[str, list[str]], seed: int) -> dict[str, int]:
-    """行业配额：按行业容量均分，剩余名额继续轮转分配，凑满规模且行业分散。"""
+def _slots_from_capacity(size: int, capacity: dict[str, int], seed: int) -> dict[str, int]:
+    """按行业容量均分配额，剩余名额继续轮转，凑满规模且行业分散。"""
 
     rng = random.Random(seed)
-    industries = sorted(by_industry)
-    capacity = {industry: len(by_industry[industry]) for industry in industries}
+    industries = sorted(capacity)
+    capacity = {industry: max(int(capacity[industry]), 0) for industry in industries}
     size = min(size, sum(capacity.values()))
     slots = {industry: 0 for industry in industries}
     remaining = size
@@ -444,6 +509,14 @@ def _slot_allocation(size: int, by_industry: dict[str, list[str]], seed: int) ->
     return slots
 
 
+def _slot_allocation(size: int, by_industry: dict[str, list[str]], seed: int) -> dict[str, int]:
+    """行业配额：按行业容量均分，剩余名额继续轮转分配，凑满规模且行业分散。"""
+
+    return _slots_from_capacity(
+        size, {industry: len(members) for industry, members in by_industry.items()}, seed
+    )
+
+
 # ------------------------------------------------------------------ 生成与登记
 def pool_label(size: int, scheme_label: str, detect: str) -> str:
     """下拉框展示名。"""
@@ -454,19 +527,35 @@ def pool_label(size: int, scheme_label: str, detect: str) -> str:
 def load_pool_data(
     cache: Path = CACHE_DIR,
     *,
+    listed_by: date | None = POOL_LISTED_BY,
+    min_bars: int = POOL_MIN_BARS,
     log: Callable[[str], None] | None = None,
-) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, float], pd.DataFrame, dict]:
+) -> tuple[
+    dict[str, dict],
+    dict[str, list[str]],
+    dict[str, float],
+    pd.DataFrame,
+    dict,
+    dict[str, pd.Series],
+]:
     """一次性载入选池所需的全部数据（股票池、市值、价格面板、PIT 基本面）。
 
     批量生成多套参数时复用同一份数据，避免重复读盘。
+    返回的最后一个元素是历史每日总市值序列（可能为空，缺该数据时回退近似）。
     """
 
-    meta, by_industry, caps = load_pool(cache, log=log)
+    meta, by_industry, caps = load_pool(
+        cache, listed_by=listed_by, min_bars=min_bars, log=log
+    )
     if not meta:
         raise ValueError("本地没有可用的行情缓存，请先下载 A 股日线数据")
     panel = load_prices(sorted(meta), cache)
     records = load_fundamentals(Path(cache).parent / "data_fundamentals_pit", log=log)
-    return meta, by_industry, caps, panel, records
+    caps_hist = load_marketcap_history(cache)
+    hit = sum(1 for symbol in meta if symbol in caps_hist)
+    if log:
+        log(f"历史市值：{hit}/{len(meta)} 只命中，其余回退为价格×股本近似")
+    return meta, by_industry, caps, panel, records, caps_hist
 
 
 def build_pool(
@@ -499,9 +588,11 @@ def build_pool(
 
     if pool_data is None:
         set_progress(0.02, "扫描本地行情与行业分类")
-        meta, by_industry, caps, panel, records = load_pool_data(cache, log=log)
+        meta, by_industry, caps, panel, records, caps_hist = load_pool_data(
+            cache, listed_by=spec.listed_by, min_bars=spec.min_bars, log=log
+        )
     else:
-        meta, by_industry, caps, panel, records = pool_data
+        meta, by_industry, caps, panel, records, caps_hist = pool_data
 
     set_progress(0.46, "确定龙头检测日")
     days = _rebalance_days(panel, spec.start, spec.end, anchor, spec.detect)
@@ -519,13 +610,44 @@ def build_pool(
         size = capacity
     slots = _slot_allocation(size, by_industry, spec.seed + size * 31 + int(spec.scheme))
 
+    # 检测日之前需要满足的最少交易日数（用于剔除次新股）
+    first_pos: dict[str, int] = {}
+    for symbol in panel.columns:
+        valid = panel[symbol].notna().to_numpy()
+        if valid.any():
+            first_pos[symbol] = int(valid.argmax())
+    positions = {day: int(panel.index.get_loc(day)) for day in days}
+
     membership: dict[str, list[str]] = {}
     total = len(days)
     for index, day in enumerate(days, 1):
-        rankings = _industry_rankings(day, by_industry, panel, records, caps, weights)
+        # 长周期模式：本地行情恰好从回测起点开始，"上市满一年"无从判断，
+        # 此时门槛不超过当日可用历史长度，避免起始一两年出现空池
+        bars_required = spec.min_bars
+        if spec.listed_by is None:
+            bars_required = min(spec.min_bars, positions[day])
+        rankings = _industry_rankings(
+            day,
+            positions[day],
+            by_industry,
+            panel,
+            records,
+            caps,
+            caps_hist,
+            weights,
+            first_pos,
+            bars_required,
+        )
+        day_slots = slots
+        if spec.dynamic_slots:
+            day_slots = _slots_from_capacity(
+                size,
+                {industry: len(symbols) for industry, symbols in rankings.items()},
+                spec.seed + size * 31 + int(spec.scheme),
+            )
         picked: list[str] = []
-        for industry in sorted(slots):
-            need = slots[industry]
+        for industry in sorted(day_slots):
+            need = day_slots[industry]
             if need <= 0:
                 continue
             picked.extend(rankings.get(industry, [])[:need])
@@ -572,6 +694,9 @@ def build_pool(
         "detect_label": DETECT_LABELS[spec.detect],
         "start": spec.start.isoformat(),
         "end": spec.end.isoformat(),
+        "listed_by": spec.listed_by.isoformat() if spec.listed_by else "",
+        "min_bars": int(spec.min_bars),
+        "dynamic_slots": bool(spec.dynamic_slots),
         "periods": len(membership),
         "start_period": ordered[0] if ordered else "",
         "end_period": ordered[-1] if ordered else "",

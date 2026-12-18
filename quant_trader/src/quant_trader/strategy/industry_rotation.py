@@ -32,7 +32,7 @@ class IndustryRotationStrategy(Strategy):
         p = self.params
         self.index_symbol = str(p.get("index_symbol", "000300.SH"))
         self.momentum_days = int(p.get("momentum_days", 20))
-        self.rebalance_days = max(int(p.get("rebalance_days", 20)), 1)
+        self.rebalance_days = max(int(p.get("rebalance_days", 40)), 1)
         self.top_n = max(int(p.get("top_n", 3)), 1)
         self.weight = float(p.get("weight", 0.95))
         self.ma_days = int(p.get("ma_days", 200))

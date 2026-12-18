@@ -43,7 +43,7 @@ class DualMAStrategy(Strategy):
 
     def __init__(self, params: dict | None = None) -> None:
         super().__init__(params)
-        self.short = int(self.params.get("short", 5))
+        self.short = int(self.params.get("short", 10))
         self.long = int(self.params.get("long", 20))
         self.weight = float(self.params.get("weight", 0.9))
         self.max_positions = int(self.params.get("max_positions", 10))
@@ -226,8 +226,8 @@ class MeanReversionStrategy(Strategy):
     def __init__(self, params: dict | None = None) -> None:
         super().__init__(params)
         self.window = int(self.params.get("window", 10))
-        self.entry_z = float(self.params.get("entry_z", 1.5))
-        self.exit_z = float(self.params.get("exit_z", -0.3))
+        self.entry_z = float(self.params.get("entry_z", 2.0))
+        self.exit_z = float(self.params.get("exit_z", -0.5))
         self.trend_ma = int(self.params.get("trend_ma", 60))
         self.weight = float(self.params.get("weight", 0.9))
         self.max_positions = int(self.params.get("max_positions", 10))

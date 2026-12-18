@@ -1,4 +1,4 @@
-# 行业动量轮动（ETF）· 策略默认参数（20 日动量、前 3 只等权、MA200 过滤）
+# 行业动量轮动（ETF）· 策略默认参数（20 日动量、40 日调仓、前 3 只等权、MA200 过滤）
 # 注意：历史测算显示 20 日动量版本年化仅约 5.2%，60 日动量更优；
 # 此处按“策略默认值”统一，若追求收益可在页面把 momentum_days 改为 60 再回测。
 start_date: '2017-09-18'
@@ -31,7 +31,7 @@ strategy: industry_rotation
 strategy_params:
   index_symbol: 000300.SH
   momentum_days: 20
-  rebalance_days: 20
+  rebalance_days: 40
   top_n: 3
   weight: 0.95
   ma_days: 200

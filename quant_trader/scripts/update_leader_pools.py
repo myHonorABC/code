@@ -37,7 +37,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="按更新模式重建行业龙头池")
     parser.add_argument("--detect", choices=["annual", "semi", "both"], default="both")
     parser.add_argument("--sizes", default=",".join(str(size) for size in SIZES))
-    parser.add_argument("--start", default="2017-01-01")
+    parser.add_argument("--start", default="2000-01-01")
     parser.add_argument("--end", default="", help="默认今天")
     parser.add_argument(
         "--force",
@@ -63,7 +63,7 @@ def main() -> int:
         f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 龙头池更新开始 | "
         f"区间 {start} ~ {end} | {', '.join(detects)}"
     )
-    pool_data = load_pool_data(log=print)
+    pool_data = load_pool_data(log=print, listed_by=None, min_bars=250)
 
     changed: list[dict] = []
     unchanged = 0
@@ -76,6 +76,9 @@ def main() -> int:
                     detect=detect,
                     start=start,
                     end=end,
+                    listed_by=None,
+                    min_bars=250,
+                    dynamic_slots=True,
                 )
                 result = build_pool(spec, root=ROOT, pool_data=pool_data)
                 if result["changed"]:

@@ -1,4 +1,4 @@
-# 均值回归 · 创业板50 动态成分（策略默认参数 10/1.5/-0.3、趋势 60 日）
+# 均值回归 · 创业板50 动态成分（策略默认参数 10/2.0/-0.5、趋势 60 日）
 # 价格低于均线 entry_z 倍标准差时买入，回升到 exit_z 上方卖出；
 # 仅在上行趋势（个股站上 trend_ma 日均线）中买回调。
 start_date: '2017-09-18'
@@ -13,8 +13,8 @@ frequency: 1d
 strategy: mean_reversion
 strategy_params:
   window: 10
-  entry_z: 1.5
-  exit_z: -0.3
+  entry_z: 2.0
+  exit_z: -0.5
   trend_ma: 60
   weight: 0.9
   max_positions: 10
