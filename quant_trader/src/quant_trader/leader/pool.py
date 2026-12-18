@@ -757,6 +757,203 @@ def build_pool(
     return result
 
 
+def extend_pool(
+    spec: LeaderPoolSpec,
+    output: str | Path,
+    *,
+    root: Path | str | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict:
+    """在既有成分时间轴上追加缺失的检测期，历史期别不重算。
+
+    与 ``build_pool`` 使用同一套行业内打分与配额规则，但只计算
+    ``最后期别 + 1 天 ~ spec.end`` 之间的新检测日，避免重算历史导致名单漂移。
+    """
+
+    log = log or (lambda message: None)
+    cache = _cache_dir(root)
+    path = Path(output)
+    if not path.is_absolute():
+        path = cache / path.name
+    existing = _read_membership(path)
+    if not existing:
+        return {"added": [], "file": str(path), "reason": "无历史时间轴"}
+    last_day = date.fromisoformat(max(existing))
+    if spec.end <= last_day:
+        return {"added": [], "file": str(path), "reason": "已是最新"}
+
+    meta, by_industry, caps, panel, records, caps_hist = load_pool_data(
+        cache, listed_by=spec.listed_by, min_bars=spec.min_bars, log=log
+    )
+    days = [
+        day
+        for day in _rebalance_days(
+            panel, last_day + timedelta(days=1), spec.end, last_day, spec.detect
+        )
+        if day.date() > last_day
+    ]
+    if not days:
+        return {"added": [], "file": str(path), "reason": "区间内无新检测日"}
+
+    weights = spec.resolved_weights()
+    size = int(spec.size)
+    capacity = sum(len(members) for members in by_industry.values())
+    if size > capacity:
+        log(f"股票池容量不足：需求 {size} 只，实际按 {capacity} 只生成")
+        size = capacity
+    slots = _slot_allocation(size, by_industry, spec.seed + size * 31 + int(spec.scheme))
+
+    first_pos: dict[str, int] = {}
+    for symbol in panel.columns:
+        valid = panel[symbol].notna().to_numpy()
+        if valid.any():
+            first_pos[symbol] = int(valid.argmax())
+    positions = {day: int(panel.index.get_loc(day)) for day in days}
+
+    added: dict[str, list[str]] = {}
+    for day in days:
+        bars_required = spec.min_bars
+        if spec.listed_by is None:
+            bars_required = min(spec.min_bars, positions[day])
+        rankings = _industry_rankings(
+            day,
+            positions[day],
+            by_industry,
+            panel,
+            records,
+            caps,
+            caps_hist,
+            weights,
+            first_pos,
+            bars_required,
+        )
+        day_slots = slots
+        if spec.dynamic_slots:
+            day_slots = _slots_from_capacity(
+                size,
+                {industry: len(symbols) for industry, symbols in rankings.items()},
+                spec.seed + size * 31 + int(spec.scheme),
+            )
+        picked: list[str] = []
+        for industry in sorted(day_slots):
+            need = day_slots[industry]
+            if need <= 0:
+                continue
+            picked.extend(rankings.get(industry, [])[:need])
+        added[day.date().isoformat()] = sorted(picked)
+
+    merged = dict(existing)
+    merged.update(added)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    _refresh_registry(path.name, merged, meta, spec, cache)
+    log(
+        f"龙头池补检完成：{path.name} 新增 {len(added)} 期（{', '.join(sorted(added))}），"
+        f"最后期别 {max(merged)}"
+    )
+    return {"added": sorted(added), "file": str(path), "last": max(merged)}
+
+
+def _refresh_registry(
+    name: str,
+    membership: dict[str, list[str]],
+    meta: dict[str, dict],
+    spec: LeaderPoolSpec,
+    cache: Path,
+) -> None:
+    """把补检后的期数、覆盖范围写回 ``leader_pools.json`` 的同名条目。"""
+
+    entry = _registry_entry(name, cache)
+    if entry is None:
+        return
+    ordered = sorted(membership)
+    union = sorted({s for members in membership.values() for s in members})
+    industries = sorted(
+        {meta[s]["industry"] for s in union if s in meta and meta[s].get("industry")}
+    )
+    churn: list[dict] = []
+    for prev, cur in zip(ordered, ordered[1:]):
+        before, after = set(membership[prev]), set(membership[cur])
+        churn.append(
+            {
+                "date": cur,
+                "added": sorted(after - before),
+                "removed": sorted(before - after),
+                "count": len(after),
+            }
+        )
+    avg_members = sum(len(membership[day]) for day in ordered) / max(len(ordered), 1)
+    removed_total = sum(len(item["removed"]) for item in churn)
+    churn_avg = removed_total / max(len(churn), 1)
+    entry.update(
+        {
+            "periods": len(ordered),
+            "start_period": ordered[0],
+            "end_period": ordered[-1],
+            "union_count": len(union),
+            "industries": industries,
+            "industry_count": len(industries),
+            "avg_members": round(avg_members, 1),
+            "churn_avg": round(churn_avg, 1),
+            "churn_rate": round(churn_avg / max(avg_members, 1), 4),
+            "churn": churn,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    )
+    _upsert_registry(entry, cache)
+
+
+def ensure_pool_current(
+    membership_file: str | Path,
+    *,
+    root: Path | str | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict:
+    """确保龙头池已覆盖当前年份：过期则按原参数补检新年份的期别。
+
+    非龙头池（无登记信息）或已是最新时直接返回，不做任何写入。
+    """
+
+    log = log or (lambda message: None)
+    cache = _cache_dir(root)
+    path = Path(membership_file)
+    if not path.is_absolute():
+        candidate = PROJECT_ROOT / path
+        path = candidate if candidate.exists() else cache / path.name
+    if not path.exists():
+        return {"skipped": "文件不存在", "file": str(path)}
+    entry = _registry_entry(path.name, cache)
+    if not entry or not entry.get("size"):
+        return {"skipped": "非龙头池", "file": str(path)}
+    existing = _read_membership(path)
+    if not existing:
+        return {"skipped": "无期别", "file": str(path)}
+
+    last_day = date.fromisoformat(max(existing))
+    today = date.today()
+    detect = str(entry.get("detect") or "annual")
+    boundary = date(today.year, 7 if detect == "semi" and today.month >= 7 else 1, 1)
+    if last_day >= boundary:
+        return {"skipped": "已是最新", "file": str(path), "last": last_day.isoformat()}
+
+    spec = LeaderPoolSpec(
+        size=int(entry["size"]),
+        scheme=int(entry.get("scheme") or 1),
+        detect=detect,
+        start=last_day + timedelta(days=1),
+        end=today,
+        anchor=last_day,
+        listed_by=date.fromisoformat(str(entry["listed_by"])) if entry.get("listed_by") else None,
+        min_bars=int(entry.get("min_bars") or POOL_MIN_BARS),
+        dynamic_slots=bool(entry.get("dynamic_slots")),
+        output=path.name,
+    )
+    log(f"龙头池 {path.name} 最后期别 {last_day}，早于本期边界 {boundary}，开始补检…")
+    return extend_pool(spec, path, root=root, log=log)
+
+
 # ------------------------------------------------------------------ 已生成的池
 def _read_membership(path: Path) -> dict[str, list[str]]:
     """读取现有成分时间轴；不存在或损坏时返回空字典。"""

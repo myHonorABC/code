@@ -22,6 +22,12 @@ _AFTERNOON = (clock_time(13, 0), clock_time(15, 0))
 #: 交易日历缓存文件名
 CACHE_FILENAME = "trade_calendar.json"
 
+#: 缓存超过该天数即视为可能过期（节假日调休安排通常在年初公布）
+CACHE_TTL_DAYS = 30
+
+#: 覆盖终点距今天不足该天数时，提前拉取下一年日历
+COVER_LOOKAHEAD_DAYS = 15
+
 Fetcher = Callable[[], "set[date] | None"]
 
 
@@ -70,6 +76,7 @@ class TradeCalendar:
         self._days: set[date] | None = None
         self._loaded = False
         self._updated_at: str | None = None
+        self._last_check_at: datetime | None = None
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ 缓存
@@ -119,6 +126,93 @@ class TradeCalendar:
             self._write_cache(fetched)
             return True
 
+    # ------------------------------------------------------------------ 自动更新
+    def _cache_age_days(self) -> float | None:
+        """缓存距今的天数；缺少更新时间时退化为文件修改时间。"""
+
+        raw = self._updated_at
+        stamp: datetime | None = None
+        if raw:
+            try:
+                stamp = datetime.fromisoformat(str(raw))
+            except ValueError:
+                stamp = None
+        if stamp is None:
+            try:
+                stamp = datetime.fromtimestamp(self._cache_path.stat().st_mtime)
+            except OSError:
+                return None
+        return (datetime.now() - stamp).total_seconds() / 86400
+
+    def _needs_refresh(self, days: set[date] | None, today: date) -> bool:
+        """缓存缺失、覆盖不到今天或放置过久时，视为需要重新拉取。"""
+
+        if not days:
+            return True
+        if max(days) < today:
+            return True
+        # 年末前提前拉取次年日历：仅在缓存已覆盖到年末（12/28 之后）时触发
+        last = max(days)
+        if (
+            last.month == 12
+            and last.day >= 28
+            and (last - today).days <= COVER_LOOKAHEAD_DAYS
+        ):
+            return True
+        age = self._cache_age_days()
+        return age is None or age > CACHE_TTL_DAYS
+
+    def auto_refresh(
+        self,
+        *,
+        today: date | None = None,
+        min_interval_hours: float = 0.0,
+    ) -> dict[str, object]:
+        """自动检测日历是否需要更新；需要且取数成功时写回缓存。
+
+        返回差值信息（新增/移除的交易日数量），便于调用方打日志。
+        ``min_interval_hours`` 用于限制检测频率（长时间运行的会话）。
+        """
+
+        now = datetime.now()
+        with self._lock:
+            if (
+                min_interval_hours > 0
+                and self._last_check_at is not None
+                and (now - self._last_check_at).total_seconds() < min_interval_hours * 3600
+            ):
+                return {"refreshed": False, "reason": "未到检测间隔"}
+            self._last_check_at = now
+
+            # 直接读缓存，避免 _load 先联网导致这里重复取数
+            days = self._days if self._loaded else self._read_cache()
+            target = today or date.today()
+            if not self._needs_refresh(days, target):
+                self._days = days
+                self._loaded = True
+                return {
+                    "refreshed": False,
+                    "reason": "缓存有效",
+                    "end": max(days).isoformat() if days else None,
+                }
+
+            fetched = (self._fetcher or _fetch_akshare)()
+            if not fetched:
+                return {"refreshed": False, "reason": "取数失败"}
+            old = days or set()
+            added = fetched - old
+            removed = old - fetched
+            self._days = fetched
+            self._loaded = True
+            self._write_cache(fetched)
+            return {
+                "refreshed": True,
+                "changed": bool(added or removed),
+                "added": len(added),
+                "removed": len(removed),
+                "end": max(fetched).isoformat(),
+            }
+
     def info(self) -> dict[str, object]:
         """返回日历覆盖范围、数量与缓存更新时间。"""
 
@@ -144,8 +238,8 @@ class TradeCalendar:
             if self._loaded:
                 return self._days
             days = self._read_cache()
-            # 缓存未覆盖今天（或不存在）时尝试更新；失败则沿用旧缓存
-            if days is None or max(days) < date.today():
+            # 缓存缺失、覆盖不足或放置过久时尝试更新；失败则沿用旧缓存
+            if self._needs_refresh(days, date.today()):
                 fetched = (self._fetcher or _fetch_akshare)()
                 if fetched:
                     days = fetched

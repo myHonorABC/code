@@ -39,9 +39,12 @@ class LiveFeed:
     def get_history(self, symbol: str, dt: datetime, window: int) -> pd.DataFrame:
         base = self._feed.get_history(symbol, dt, window + 5)
         if not base.empty:
-            base = base[base.index.date < dt.date()]
+            base = base[base.index.date < dt.date()].copy()
         bar = self._bars.get(symbol)
         if bar is not None:
+            # 历史是前复权序列、实时报价是未复权价：按“昨收”比例把历史折算到
+            # 当日价格口径，避免除权除息日指标跳变（比例≈1 时不改动）
+            self._rescale_to_quote_scale(base, bar)
             row = pd.DataFrame(
                 [
                     {
@@ -59,6 +62,21 @@ class LiveFeed:
             )
             base = row if base.empty else pd.concat([base, row])
         return base.tail(window)
+
+    @staticmethod
+    def _rescale_to_quote_scale(base: pd.DataFrame, bar) -> None:
+        ref = getattr(bar, "prev_close", None)
+        if not ref or ref <= 0 or base.empty or "close" not in base.columns:
+            return
+        last_close = float(base["close"].iloc[-1])
+        if last_close <= 0:
+            return
+        ratio = float(ref) / last_close
+        if not 0.2 < ratio < 5 or abs(ratio - 1.0) <= 1e-4:
+            return
+        for column in ("open", "high", "low", "close"):
+            if column in base.columns:
+                base[column] = base[column] * ratio
 
 
 def _index_symbols(config: BacktestConfig) -> list[str]:
@@ -129,6 +147,17 @@ def run_live(
 
     session.mark_running()
     session.log("实时行情会话启动" if not resume else "实时会话已恢复，继续轮询")
+    try:
+        first = calendar.auto_refresh(min_interval_hours=6)
+        if first.get("changed"):
+            session.log(
+                f"交易日历已更新：新增 {first['added']} 天、移除 {first['removed']} 天，"
+                f"覆盖至 {first['end']}"
+            )
+        elif first.get("refreshed"):
+            session.log(f"交易日历已刷新，覆盖至 {first['end']}")
+    except Exception as exc:  # noqa: BLE001 - 日历更新失败不影响交易
+        session.log(f"交易日历自动更新失败：{type(exc).__name__}: {exc}")
     session.log(
         f"标的 {len(config.universe)} 个 | 策略 {config.strategy} | "
         f"数据源 {config.data.source} | 复权 {config.data.adjust} | "
@@ -157,11 +186,22 @@ def run_live(
     live_feed = LiveFeed(feed)
     core = PaperTradingCore(config, log=session.log)
     if config.membership_file:
-        # 与回测一致：调出成分即清仓，选股限定在当日成分内
+        # 与回测一致：调出成分不强制清仓，仅禁止新开仓
+        from quant_trader.leader.pool import ensure_pool_current
         from quant_trader.strategy.membership import (
             IndexMembership,
             MembershipFilterStrategy,
         )
+
+        try:
+            info = ensure_pool_current(config.membership_file, log=session.log)
+            if info.get("added"):
+                session.log(
+                    f"龙头池已补检新年份：新增 {len(info['added'])} 期"
+                    f"（最后期别 {info['last']}）"
+                )
+        except Exception as exc:  # noqa: BLE001 - 补检失败不应阻断交易
+            session.log(f"龙头池补检跳过：{type(exc).__name__}: {exc}")
 
         core.strategy = MembershipFilterStrategy(
             core.strategy, IndexMembership.from_file(config.membership_file)
@@ -192,11 +232,23 @@ def run_live(
     in_trading: bool | None = None
     calendar_logged = False
     next_run = 0.0
+    next_calendar_check = time.time() + 6 * 3600
     last_failure_log = 0.0
     last_quote_log = 0.0
     try:
         while not session.stop_event.is_set():
             now_ts = time.time()
+            if now_ts >= next_calendar_check:
+                next_calendar_check = now_ts + 6 * 3600
+                try:
+                    change = calendar.auto_refresh(min_interval_hours=6)
+                    if change.get("changed"):
+                        session.log(
+                            f"交易日历已更新：新增 {change['added']} 天、移除 {change['removed']} 天，"
+                            f"覆盖至 {change['end']}"
+                        )
+                except Exception as exc:  # noqa: BLE001 - 日历更新失败不影响交易
+                    session.log(f"交易日历自动更新失败：{type(exc).__name__}: {exc}")
             if now_ts < next_run:
                 session.stop_event.wait(min(0.5, next_run - now_ts))
                 continue

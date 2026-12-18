@@ -1285,6 +1285,12 @@ class WebService:
         """返回交易日历月视图与当前交易状态。"""
 
         calendar = self._trade_calendar("data_cache")
+        # 打开日历时顺带检测更新（6 小时内只检查一次，失败不影响展示）
+        try:
+            with self._calendar_refresh_lock:
+                calendar.auto_refresh(min_interval_hours=6)
+        except Exception:  # noqa: BLE001 - 自动更新失败不阻塞日历视图
+            pass
         today = date.today()
         raw = (month or "").strip()
         if raw:
