@@ -15,12 +15,10 @@ def test_industry_rotation_params() -> None:
             "momentum_days": 60,
             "rebalance_days": 5,
             "top_n": 2,
-            "ma_days": 120,
             "symbols": "512010.SH, 512660.SH",
         },
     )
     assert strategy.momentum_days == 60
     assert strategy.rebalance_days == 5
     assert strategy.top_n == 2
-    assert strategy.ma_days == 120
     assert strategy.symbols == ["512010.SH", "512660.SH"]

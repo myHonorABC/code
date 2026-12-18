@@ -475,12 +475,17 @@ function populateConfig(config) {
   $('cfgUniverse').value = (config.universe || []).join('\n');
   setValue('cfgUniverseMode', config.membership_file ? 'index' : 'static');
   if (config.membership_file && $('cfgMembership')) {
-    $('cfgMembership').value = config.membership_file;
+    const wanted = String(config.membership_file);
+    const item = (state.membershipFiles || []).find(
+      (entry) => entry.path === wanted || wanted.endsWith(entry.name)
+    );
+    $('cfgMembership').value = item ? item.path : wanted;
   }
   if ($('cfgMembershipForceSell')) {
     $('cfgMembershipForceSell').checked = Boolean(config.membership_force_sell);
   }
   applyCfgUniverseMode();
+
   setValue('cfgStrategy', config.strategy);
   renderStrategyParams(config.strategy, config.strategy_params || {});
   syncStrategyIndexSymbol();
@@ -575,6 +580,7 @@ function collectConfig() {
       : false,
     strategy: valueOf('cfgStrategy'),
     strategy_params: params,
+
     data: {
       ...((state.currentConfig || state.defaultConfig || {}).data || {}),
       source: valueOf('cfgSource'),
@@ -596,6 +602,7 @@ function collectConfig() {
       drawdown_cooldown_days: numberValue('cfgDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('cfgStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('cfgTakeProfit', { optional: true, label: '个股止盈' }),
+      
     },
     report_dir: valueOf('cfgReportDir') || 'reports',
   };
@@ -1989,6 +1996,7 @@ function populatePaperFromConfig(config) {
     $('paperMembership').value = config.membership_file;
   }
   applyPaperUniverseMode();
+
   const strategy = config.strategy || 'dual_ma';
   setValue('paperStrategy', strategy);
   renderStrategyParams(strategy, config.strategy_params || {}, 'paperStrategyParams');
@@ -2087,6 +2095,7 @@ function collectPaperConfig() {
     membership_file,
     strategy: valueOf('paperStrategy'),
     strategy_params: params,
+
     data: {
       source: valueOf('paperSource'),
       cache_dir: valueOf('paperCacheDir') || 'data_cache',
@@ -2107,6 +2116,7 @@ function collectPaperConfig() {
       drawdown_cooldown_days: numberValue('paperDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('paperStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('paperTakeProfit', { optional: true, label: '个股止盈' }),
+      
     },
     paper: {
       mode,

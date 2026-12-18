@@ -93,6 +93,14 @@ class BacktestConfig(BaseSettings):
     membership_file: str | None = None
     # 成分调出后是否强制清仓（默认不清仓，仅禁止新开仓）
     membership_force_sell: bool = False
+
+
+
+
+
+
+
+
     frequency: Literal["1d", "1m"] = "1d"
     strategy: str = "dual_ma"
     strategy_params: dict[str, Any] = Field(default_factory=dict)

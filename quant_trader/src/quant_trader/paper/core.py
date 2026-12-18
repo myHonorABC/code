@@ -28,6 +28,30 @@ class PaperTradingCore:
         self.broker = Broker(config.cost)
         self.risk = RiskManager(config.risk)
         self.strategy: Strategy = get_strategy(config.strategy, config.strategy_params)
+        # 包装顺序与回测引擎完全一致（由内到外）：Membership，空配置即跳过。
+        if config.membership_file:
+            from quant_trader.strategy.membership import (
+                IndexMembership,
+                MembershipFilterStrategy,
+            )
+
+            self.strategy = MembershipFilterStrategy(
+                self.strategy,
+                IndexMembership.from_file(config.membership_file),
+                force_sell=config.membership_force_sell,
+            )
+
+
+
+
+
+
+
+
+
+
+
+
         self.pending: list[Order] = []
         self.orders: list[Order] = []
         self._ctx: StrategyContext | None = None

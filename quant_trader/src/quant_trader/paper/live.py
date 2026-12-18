@@ -188,11 +188,6 @@ def run_live(
     if config.membership_file:
         # 与回测一致：调出成分不强制清仓，仅禁止新开仓
         from quant_trader.leader.pool import ensure_pool_current
-        from quant_trader.strategy.membership import (
-            IndexMembership,
-            MembershipFilterStrategy,
-        )
-
         try:
             info = ensure_pool_current(config.membership_file, log=session.log)
             if info.get("added"):
@@ -203,9 +198,6 @@ def run_live(
         except Exception as exc:  # noqa: BLE001 - 补检失败不应阻断交易
             session.log(f"龙头池补检跳过：{type(exc).__name__}: {exc}")
 
-        core.strategy = MembershipFilterStrategy(
-            core.strategy, IndexMembership.from_file(config.membership_file)
-        )
         session.log(f"标的池：按指数历史成分动态切换（{config.membership_file}）")
     ctx = core.bind(live_feed)
     if resume:

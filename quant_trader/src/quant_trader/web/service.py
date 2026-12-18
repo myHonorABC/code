@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import threading
@@ -39,7 +40,7 @@ from quant_trader.data.fundamentals_fetch import (
 )
 from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
-from quant_trader.engine.engine import BacktestEngine
+from quant_trader.engine.engine import BacktestEngine, validate_backtest_window
 from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
@@ -103,6 +104,9 @@ MEMBERSHIP_PREFIX_CODES: dict[str, str] = {
     "zz500": "000905",
     "bj50": "899050",
 }
+
+#: 龙头池生成的最早可用日期：财报与市值数据在此之前的覆盖不完整，过早生成会产生空成分
+LEADER_POOL_DATA_FLOOR = date(2015, 1, 1)
 
 #: 成分时间轴文件名前缀 → 指数中文名（离线兜底，优先于在线查询）。
 MEMBERSHIP_PREFIX_NAMES: dict[str, str] = {
@@ -1076,8 +1080,7 @@ def _fill_strategy_param_defaults(payload: dict[str, Any]) -> None:
     """补齐 strategy_params 中已在策略元数据声明、但请求未提供的参数默认值。
 
     前端表单只渲染/采集元数据声明的参数；若某参数未声明或未渲染，会被静默丢弃，
-    导致策略走内部默认值（多因子 use_market_filter 默认关闭即属此类风控静默失效）。
-    这里按元数据回填，保证写入会话的配置显式、可复现。
+    导致策略走内部默认值。这里按元数据回填，保证写入会话的配置显式、可复现。
     """
     strategy = payload.get("strategy")
     if not strategy:
@@ -1101,6 +1104,20 @@ _STATUS_TEXT = {"pending": "排队中", "running": "执行中", "success": "已�
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+class _TaskLogHandler(logging.Handler):
+    """把 WARNING 及以上日志转发进任务日志，避免关键提示只留在终端。"""
+
+    def __init__(self, log: Callable[[str], None]) -> None:
+        super().__init__(level=logging.WARNING)
+        self._log = log
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._log(f"{record.levelname} {record.getMessage()}")
+        except Exception:  # noqa: BLE001 - 日志转发失败不应影响回测
+            pass
 
 
 @dataclass
@@ -1270,6 +1287,19 @@ class WebService:
         p = Path(path)
         return p if p.is_absolute() else (self.root / p)
 
+    def _web_path(self, path: str | Path | None) -> str | None:
+        """把配置里的路径转成相对工作目录的 POSIX 形式，便于前端下拉框匹配。"""
+
+        if not path:
+            return path
+        candidate = Path(str(path))
+        if not candidate.is_absolute():
+            candidate = self.configs_dir / candidate
+        try:
+            return str(candidate.resolve().relative_to(self.root)).replace("\\", "/")
+        except (ValueError, OSError):
+            return str(path).replace("\\", "/")
+
     def _trade_calendar(self, cache_dir: str) -> TradeCalendar:
         """按缓存目录复用交易日历实例，避免重复联网。"""
 
@@ -1366,6 +1396,9 @@ class WebService:
             "universe": ["000001.SZ", "600000.SH"],
             "strategy": "dual_ma",
             "strategy_params": {"short": 5, "long": 20, "weight": 0.4},
+
+
+
             "data": {
                 "source": "xueqiu",
                 "cache_dir": "data_cache",
@@ -1377,7 +1410,7 @@ class WebService:
                 "min_commission": 5.0,
                 "stamp_tax_rate": 0.0005,
                 "transfer_fee_rate": 0.00001,
-                "slippage_bps": 2.0,
+                "slippage_bps": 5.0,
             },
             "risk": {
                 "max_position_pct": 0.5,
@@ -1388,6 +1421,11 @@ class WebService:
             },
             "report_dir": "reports",
         }
+        pool = self.root / "data_cache" / "leader_dyn_100_3_membership.json"
+        if pool.exists():
+            # 有龙头池动态成分时默认用它，避免默认配置里成分时间轴为空
+            raw["universe"] = []
+            raw["membership_file"] = "data_cache/leader_dyn_100_3_membership.json"
         return BacktestConfig(**raw).model_dump(mode="json")
 
     def list_strategies(self) -> list[dict[str, Any]]:
@@ -1488,7 +1526,10 @@ class WebService:
                 path = alt
         if not path.exists():
             raise FileNotFoundError(f"配置文件不存在: {safe_name}")
-        return load_config(path).model_dump(mode="json")
+        data = load_config(path).model_dump(mode="json")
+        if data.get("membership_file"):
+            data["membership_file"] = self._web_path(data["membership_file"])
+        return data
 
     def _safe_config_name(self, name: str) -> str:
         name = (name or "").strip()
@@ -2044,13 +2085,20 @@ class WebService:
     def _leader_pool_options(self, payload: dict[str, Any]) -> dict[str, Any]:
         """校验并规整前端提交的龙头池参数。"""
 
-        from quant_trader.leader.pool import DETECT_CHOICES
+        from quant_trader.leader.pool import DETECT_CHOICES, LeaderPoolSpec
 
         today = date.today()
         start = self._parse_day(payload.get("start"), "开始日期", date(today.year - 9, 1, 1))
         end = self._parse_day(payload.get("end"), "结束日期", today)
         if end < start:
             raise ValueError("结束日期不能早于开始日期")
+        if start < LEADER_POOL_DATA_FLOOR:
+            raise ValueError(
+                f"开始日期不能早于 {LEADER_POOL_DATA_FLOOR}："
+                "该时间点之前的财报与市值数据不完整，生成的成分时间轴无法用于回测"
+            )
+        if end > today:
+            raise ValueError(f"结束日期不能晚于今天（{today}）")
 
         try:
             size = int(payload.get("size") or 20)
@@ -2075,6 +2123,23 @@ class WebService:
                 raise ValueError("自定义权重需为 4 个非负数，且总和大于 0")
             weights = values
             scheme = 0
+
+        out_spec = LeaderPoolSpec(
+            size=size,
+            scheme=scheme,
+            weights=tuple(weights) if weights else None,
+            detect=detect,
+            start=start,
+            end=end,
+            seed=int(payload.get("seed") or 20261216),
+            output=str(payload.get("output") or "").strip(),
+        )
+        out_path = self.root / "data_cache" / out_spec.resolved_output()
+        if out_path.exists():
+            raise ValueError(
+                f"成分时间轴 {out_path.name} 已存在；重新生成会覆盖已有期别，"
+                "请改用新的输出文件名，避免历史成分被改写"
+            )
 
         return {
             "size": size,
@@ -2367,6 +2432,7 @@ class WebService:
 
     def _run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         cfg = BacktestConfig(**payload)
+        validate_backtest_window(cfg)
         task.set_progress(0.05, "加载行情数据…")
         task.log(f"开始回测: {cfg.strategy} | {cfg.start_date} ~ {cfg.end_date}")
         universe_preview = ", ".join(cfg.universe[:10])
@@ -2407,7 +2473,14 @@ class WebService:
         engine = BacktestEngine(
             cfg, progress=task.set_progress, log=task.log, calendar=calendar
         )
-        result = engine.run()
+        # 策略内部（如指数均线过滤缺数据）的警告一并展示到任务日志
+        log_handler = _TaskLogHandler(task.log)
+        qt_logger = logging.getLogger("quant_trader")
+        qt_logger.addHandler(log_handler)
+        try:
+            result = engine.run()
+        finally:
+            qt_logger.removeHandler(log_handler)
         if not result.snapshots:
             raise RuntimeError("回测区间内没有可用行情，请先在「数据下载」页更新数据或调整回测日期")
 

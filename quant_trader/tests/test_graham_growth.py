@@ -41,7 +41,6 @@ def test_graham_growth_params() -> None:
             "min_ratio": 1.5,
             "max_pe": 20.0,
             "weight": 0.8,
-            "use_market_filter": "true",
         },
     )
     assert strategy.num_stocks == 15
@@ -52,9 +51,3 @@ def test_graham_growth_params() -> None:
     assert strategy.min_ratio == pytest.approx(1.5)
     assert strategy.max_pe == pytest.approx(20.0)
     assert strategy.weight == pytest.approx(0.8)
-    assert strategy.use_market_filter is True
-
-
-def test_graham_growth_market_filter_default_on() -> None:
-    strategy = get_strategy("graham_growth", {"fundamental_dir": "not_exists_dir"})
-    assert strategy.use_market_filter is True

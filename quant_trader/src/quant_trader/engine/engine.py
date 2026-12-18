@@ -10,10 +10,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Callable
 
 import pandas as pd
@@ -29,6 +31,61 @@ from quant_trader.risk.manager import RiskManager
 from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy, is_index_symbol
 
 logger = logging.getLogger(__name__)
+
+#: 依赖基本面快照的策略：财报数据覆盖不到的区间会全程空仓，因此需要校验起始日期
+FUNDAMENTAL_STRATEGIES = {"multi_factor", "graham_growth", "white_horse"}
+
+
+def earliest_fundamental_date(directory: str | Path) -> date | None:
+    """返回基本面快照的最早可用日（最早报告期文件里的最小公告日）。"""
+
+    base = Path(directory)
+    files = sorted(base.glob("fundamentals_*.csv"))
+    if not files:
+        return None
+    try:
+        frame = pd.read_csv(files[0], usecols=["announce_date"])
+    except (OSError, ValueError):
+        return None
+    stamps = pd.to_datetime(frame["announce_date"], errors="coerce").dropna()
+    if stamps.empty:
+        return None
+    return stamps.min().date()
+
+
+def validate_backtest_window(config: BacktestConfig) -> None:
+    """校验回测起始日期是否落在数据可用区间内，避免前段静默空仓。
+
+    - 动态成分：起始日期不能早于成分时间轴的首个期别；
+    - 基本面策略：起始日期不能早于基本面快照的最早可用日。
+    """
+
+    if config.membership_file:
+        path = Path(config.membership_file)
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        if raw:
+            first_period = date.fromisoformat(min(raw))
+            if config.start_date < first_period:
+                raise ValueError(
+                    f"起始日期 {config.start_date} 早于成分时间轴首个期别 {first_period}"
+                    f"（{path.name}），该日期之前没有任何可交易成分。"
+                    f"请把起始日期改到 {first_period} 之后。"
+                )
+
+    if config.strategy in FUNDAMENTAL_STRATEGIES:
+        params = config.strategy_params or {}
+        directory = str(params.get("fundamental_dir") or "data_fundamentals_pit")
+        earliest = earliest_fundamental_date(directory)
+        if earliest is not None and config.start_date < earliest:
+            raise ValueError(
+                f"{config.strategy} 依赖基本面数据，最早可用日为 {earliest}"
+                f"（目录 {directory}）；起始日期 {config.start_date} 早于此日期时"
+                f"策略将全程空仓。请把起始日期改到 {earliest} 之后。"
+            )
+
 
 
 @dataclass
@@ -88,7 +145,23 @@ class BacktestEngine:
                 IndexMembership.from_file(config.membership_file),
                 force_sell=config.membership_force_sell,
             )
+        # 行业择时、风格择时、市场择时闸门已删除，市场过滤回到各策略内置参数
         self.account = Account(config.initial_capital)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
         self.broker = Broker(config.cost)
         self.risk = RiskManager(config.risk)
         self.calendar = calendar
@@ -269,6 +342,8 @@ class BacktestEngine:
         - ``fast_forward_until``：该日期及之前只静默重建账户状态，不回调、
           不等待，用于服务重启后恢复回放会话。
         """
+
+        validate_backtest_window(self.config)
 
         source = get_data_source(
             self.config.data.source,

@@ -93,7 +93,10 @@ class MembershipFilterStrategy(Strategy):
         original_allowed = ctx.allowed_buy_symbols
         ctx.feed.symbols = [s for s in original_symbols if s in members]
         ctx.current_bars = {s: b for s, b in bars.items() if s in visible}
-        ctx.allowed_buy_symbols = members
+        # 与外层限制取交集，避免覆盖外层的禁止开仓（如市场择时闸门）
+        ctx.allowed_buy_symbols = (
+            members if original_allowed is None else (members & original_allowed)
+        )
         try:
             self.inner.on_bar(dt, ctx.current_bars)
         finally:

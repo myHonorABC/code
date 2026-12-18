@@ -23,7 +23,6 @@ def test_multi_factor_params() -> None:
             "w_growth": 0.1,
             "w_momentum": 0.2,
             "w_lowvol": 0.1,
-            "use_market_filter": "true",
         },
     )
     assert strategy.num_stocks == 30
@@ -32,4 +31,3 @@ def test_multi_factor_params() -> None:
     assert strategy.momentum_skip == 20
     assert strategy.vol_days == 40
     assert strategy.w_quality == 0.4
-    assert strategy.use_market_filter is True

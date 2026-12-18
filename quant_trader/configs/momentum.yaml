@@ -1,12 +1,12 @@
-# 动量 · 创业板50 动态成分（策略默认参数：20 日动量、20 日调仓）
-start_date: '2017-09-18'
+# 动量 · 龙头池 100 只 S3（均衡，union 266 只）动态成分（20 日动量、20 日调仓、MA200 过滤）
+start_date: '2017-01-03'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 399673.SZ
+benchmark: 000300.SH
 benchmarks:
-- 399673.SZ
+- 000300.SH
 universe: []
-membership_file: ../data_cache/cyb50_membership.json
+membership_file: ../data_cache/leader_dyn_100_3_membership.json
 frequency: 1d
 strategy: momentum
 strategy_params:
@@ -14,7 +14,7 @@ strategy_params:
   weight: 0.9
   max_positions: 10
   rebalance_days: 20
-  index_symbol: 399673.SZ
+  index_symbol: 000300.SH
   index_ma: 200
   use_index_filter: true
 data:
@@ -28,7 +28,7 @@ cost:
   min_commission: 5.0
   stamp_tax_rate: 0.0005
   transfer_fee_rate: 1.0e-05
-  slippage_bps: 2.0
+  slippage_bps: 5.0
 risk:
   max_position_pct: 0.3
   max_total_position_pct: 1.0
