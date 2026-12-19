@@ -26,3 +26,4 @@ paper_sessions/
 
 # 环境变量
 .env
+.tushare_token

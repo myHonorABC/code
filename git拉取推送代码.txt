@@ -1,0 +1,6 @@
+git add -A && git commit -m "说明"
+git push                 # 一次推两边（Gitee + GitHub）
+git push github          # 只推 GitHub
+git push https://gitee.com/liu-kun992/code.git   # 只推 Gitee
+git pull                 # 从 Gitee 拉
+git fetch --all          # 两边都拉取
