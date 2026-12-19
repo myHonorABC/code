@@ -1,24 +1,23 @@
-# 多因子指数增强 · 创业板50 动态成分（策略默认参数）
-# 参数为策略默认值（动量 60 日、偏动量权重 0.15/0.30/0.15/0.35/0.10），
-# 已在创业板50 动态成分上验证；旧版沪深300 调优参数（动量 120、价值 0.40）
-# 在该池上明显失效，已废弃，避免误载入。
+# 多因子指数增强 · 龙头池 100 只 S3（均衡，union 266 只）动态成分
+# 参数经龙头池 100·S3 网格优化：动量 20 日、波动 60 日、偏动量权重
+# （0.15/0.30/0.15/0.35/0.10）、20 只持股、20 日调仓、MA200 大盘过滤
 # 标的池走成分时间轴：调出成分不清仓、禁止再买入，调入当日进入选股池。
-start_date: '2017-09-18'
+start_date: '2017-01-03'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 399673.SZ
+benchmark: 000300.SH
 benchmarks:
-- 399673.SZ
+- 000300.SH
 universe: []
-membership_file: ../data_cache/cyb50_membership.json
+membership_file: ../data_cache/leader_dyn_100_3_membership.json
 frequency: 1d
 strategy: multi_factor
 strategy_params:
-  index_symbol: 399673.SZ
+  index_symbol: 000300.SH
   fundamental_dir: data_fundamentals_pit
   num_stocks: 20
   rebalance_days: 20
-  momentum_days: 60
+  momentum_days: 20
   momentum_skip: 0
   vol_days: 60
   w_value: 0.15

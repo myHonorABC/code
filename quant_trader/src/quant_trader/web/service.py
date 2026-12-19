@@ -112,6 +112,7 @@ LEADER_POOL_DATA_FLOOR = date(2015, 1, 1)
 MEMBERSHIP_PREFIX_NAMES: dict[str, str] = {
     "cyb50": "创业板50",
     "sh50": "上证50",
+    "sh180_proxy": "上证180近似（沪深300沪市成分）",
     "star50": "科创50",
     "hs300": "沪深300",
     "zz500": "中证500",
