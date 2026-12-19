@@ -2457,11 +2457,16 @@ class WebService:
         take_profit = (
             "未启用" if cfg.risk.take_profit_pct is None else f"{cfg.risk.take_profit_pct:.0%}"
         )
+        vol_target = (
+            "未启用"
+            if not cfg.portfolio_vol_target
+            else f"{cfg.portfolio_vol_target:.0%}/{cfg.vol_window}日"
+        )
         task.log(
             f"风控: 单票 {cfg.risk.max_position_pct:.0%} | "
             f"总仓位 {cfg.risk.max_total_position_pct:.0%} | "
             f"回撤熔断 {cfg.risk.max_drawdown_stop:.0%} | "
-            f"止损 {stop_loss} | 止盈 {take_profit}"
+            f"止损 {stop_loss} | 止盈 {take_profit} | 波动目标 {vol_target}"
         )
         if cfg.strategy_params:
             params = ", ".join(f"{key}={value}" for key, value in cfg.strategy_params.items())

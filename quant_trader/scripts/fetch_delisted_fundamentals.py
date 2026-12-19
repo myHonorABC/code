@@ -1,4 +1,4 @@
-"""退市股基本面补全：先走 Tushare Pro，取不到再回退巨潮资讯（cninfo）。
+"""退市股基本面补全：巨潮资讯抓取财务 + 百度估值补 PB。
 
 背景
 ----
@@ -6,22 +6,18 @@
 但东财业绩报表不覆盖已退市公司，导致成分时间轴里出现约 3% 的“结构性缺失”
 （这些公司当年在指数里，却永远进不了基本面策略的候选池）。
 
-本脚本只处理“退市股”这一块，按优先级两段式补齐：
+数据来源（不使用 Tushare）
+--------------------------
+- 财务：巨潮资讯（cninfo）定期报告 PDF，解析“主要会计数据和财务指标”表；
+- 市净率：akshare 的百度估值接口 ``stock_zh_valuation_baidu``，退市股有完整
+  历史；取不到时退化为“未复权收盘价 ÷ 每股净资产”。
 
-1. ``--tushare``  用 Tushare Pro 的 ``fina_indicator`` + ``income`` 取财务、
-   ``daily_basic`` 取 PB。token 从 ``.tushare_token``（单行）或环境变量
-   ``TUSHARE_TOKEN`` 读取，脚本本身不保存、不打印 token。
-2. ``--cninfo``   回退方案：从巨潮资讯按报告期下载定期报告 PDF 并解析主要
-   会计数据；PB 用 akshare 的百度估值接口（退市股有完整历史）。
-
-两个渠道的产出都会按 ``code`` 覆盖合并进 ``data_fundamentals_pit``，不删除
-任何已有的在市股票数据。
+产出按 ``code`` 覆盖合并进 ``data_fundamentals_pit``，不删除已有在市股票数据。
+PDF 与 PB 缓存落在 ``data_cache/delisted_fetch/``（随 data_cache 一并被 git 忽略）。
 
 用法
 ----
-    python scripts/fetch_delisted_fundamentals.py                 # 自动识别缺口，先 Tushare 后巨潮
-    python scripts/fetch_delisted_fundamentals.py --stage tushare  # 只跑 Tushare
-    python scripts/fetch_delisted_fundamentals.py --stage cninfo   # 只跑巨潮
+    python scripts/fetch_delisted_fundamentals.py                 # 自动识别成分时间轴里的退市缺口
     python scripts/fetch_delisted_fundamentals.py --codes 600485,000413
 """
 
@@ -31,10 +27,8 @@ import argparse
 import hashlib
 import io
 import json
-import os
 import re
 import sys
-import time
 import urllib.parse
 import urllib.request
 from datetime import date
@@ -47,10 +41,9 @@ import pandas as pd  # noqa: E402
 
 FUND_DIR = ROOT / "data_fundamentals_pit"
 CACHE = ROOT / "data_cache"
-WORK = ROOT / "data_cache" / "delisted_fetch"
+WORK = CACHE / "delisted_fetch"
 PB_CACHE = WORK / "pb"
 PDF_CACHE = WORK / "pdf"
-TOKEN_FILE = ROOT / ".tushare_token"
 
 #: 成分时间轴文件：用于自动识别“曾是指数成分但已退市”的缺口
 MEMBERSHIPS = (
@@ -75,7 +68,7 @@ COLUMNS = [
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 
-#: 巨潮定期报告分类
+#: 巨潮定期报告分类 → 报告期日
 CNINFO_CATEGORIES = {
     "annual": ("category_ndbg_szsh", "12-31"),
     "h1": ("category_bndbg_szsh", "06-30"),
@@ -101,7 +94,7 @@ def covered_codes() -> set[str]:
 
 
 def listed_codes() -> set[str]:
-    """当前仍在市交易的代码（baostock 快照）；取不到时返回空集（不阻断流程）。"""
+    """当前仍在市交易的代码（baostock 快照）；取不到时返回空集，不阻断流程。"""
 
     try:
         import baostock as bs
@@ -117,11 +110,13 @@ def listed_codes() -> set[str]:
             return out
         finally:
             bs.logout()
-    except Exception:  # noqa: BLE001 - 离线环境退化为“全部当退市处理”
+    except Exception:  # noqa: BLE001 - 离线环境退化为按缺口全部处理
         return set()
 
 
 def discover(codes: list[str] | None) -> list[str]:
+    """显式指定代码时直接用；否则取“成分并集里 PIT 没记录且已退市”的代码。"""
+
     if codes:
         return sorted({code.strip().zfill(6) for code in codes if code.strip()})
     have = covered_codes()
@@ -140,150 +135,7 @@ def discover(codes: list[str] | None) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# 渠道一：Tushare Pro
-# ---------------------------------------------------------------------------
-def _token() -> str:
-    token = os.environ.get("TUSHARE_TOKEN", "").strip()
-    if token:
-        return token
-    if TOKEN_FILE.exists():
-        return TOKEN_FILE.read_text(encoding="utf-8").strip()
-    raise RuntimeError(
-        "未找到 Tushare token：请把 token 单行写入 .tushare_token，或设置环境变量 TUSHARE_TOKEN"
-    )
-
-
-def _ts_code(code: str) -> str:
-    return f"{code}.SH" if code.startswith("6") else f"{code}.SZ"
-
-
-def _retry(call, *args, attempts: int = 3, sleep: float = 60.0, **kwargs):
-    """限频重试：命中“频率/超限”类报错时等待重试，其余错误直接抛出。"""
-
-    last: Exception | None = None
-    for _ in range(attempts):
-        try:
-            return call(*args, **kwargs)
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            text = str(exc)
-            if "频率" not in text and "超限" not in text and "每分钟" not in text:
-                raise
-            time.sleep(sleep)
-    raise RuntimeError(f"接口持续限频：{last}")
-
-
-def fetch_tushare(codes: list[str], sleep: float = 60.0) -> pd.DataFrame:
-    """用 fina_indicator + income 取财务指标，daily_basic 取 PB。"""
-
-    import tushare as ts
-
-    pro = ts.pro_api(_token())
-    rows: list[dict] = []
-    for index, code in enumerate(codes, 1):
-        ts_code = _ts_code(code)
-        try:
-            indicator = _retry(
-                pro.fina_indicator,
-                ts_code=ts_code,
-                start_date="20050101",
-                end_date="20261231",
-                fields="ts_code,ann_date,end_date,roa,or_yoy,netprofit_yoy,bps",
-                sleep=sleep,
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[tushare {index}/{len(codes)}] {code} 指标失败：{str(exc)[:90]}")
-            continue
-        if indicator is None or indicator.empty:
-            print(f"[tushare {index}/{len(codes)}] {code} 无财务指标")
-            continue
-        try:
-            income = _retry(
-                pro.income,
-                ts_code=ts_code,
-                start_date="20050101",
-                end_date="20261231",
-                fields="ts_code,ann_date,end_date,n_income_attr_p",
-                sleep=sleep,
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[tushare {index}/{len(codes)}] {code} 利润表失败：{str(exc)[:90]}")
-            income = None
-
-        profit_map: dict[str, float] = {}
-        if income is not None and not income.empty:
-            for item in income.itertuples(index=False):
-                if pd.notna(item.n_income_attr_p):
-                    profit_map[str(item.end_date)[:10]] = float(item.n_income_attr_p)
-
-        for item in indicator.itertuples(index=False):
-            report_end = str(item.end_date)[:10]
-            rows.append(
-                {
-                    "code": code,
-                    "report_end": report_end,
-                    "announce_date": str(item.ann_date)[:10],
-                    "roa": item.roa,
-                    "inc_return": item.or_yoy,
-                    "profit_yoy": item.netprofit_yoy,
-                    "net_profit": profit_map.get(report_end),
-                    "bps": item.bps,
-                    "pb_ratio": None,
-                    "cash_flow_ratio": None,
-                }
-            )
-        print(f"[tushare {index}/{len(codes)}] {code} 财务 {len(indicator)} 期")
-
-    frame = pd.DataFrame(rows)
-    if frame.empty:
-        return frame
-    return fill_pb_tushare(frame, sleep)
-
-
-def fill_pb_tushare(frame: pd.DataFrame, sleep: float = 60.0) -> pd.DataFrame:
-    """按公告日用 daily_basic 的 pb 对齐（缺失再用 bps 推算）。"""
-
-    import tushare as ts
-
-    pro = ts.pro_api(_token())
-    PB_CACHE.mkdir(parents=True, exist_ok=True)
-    for code, group in frame.groupby("code"):
-        cache_file = PB_CACHE / f"{code}.parquet"
-        if cache_file.exists():
-            basic = pd.read_parquet(cache_file)
-        else:
-            try:
-                basic = _retry(
-                    pro.daily_basic,
-                    ts_code=_ts_code(code),
-                    start_date="20050101",
-                    end_date="20261231",
-                    fields="trade_date,close,pb",
-                    sleep=sleep,
-                )
-            except Exception as exc:  # noqa: BLE001
-                print(f"[tushare pb] {code} 失败：{str(exc)[:90]}")
-                continue
-            if basic is None or basic.empty:
-                continue
-            basic["trade_date"] = pd.to_datetime(basic["trade_date"])
-            basic.to_parquet(cache_file, index=False)
-        basic = basic.sort_values("trade_date")
-        for row in group.itertuples():
-            day = pd.Timestamp(row.announce_date)
-            window = basic[basic["trade_date"] <= day]
-            if len(window) and pd.notna(window["pb"].iloc[-1]):
-                frame.loc[row.Index, "pb_ratio"] = float(window["pb"].iloc[-1])
-            elif pd.notna(getattr(row, "bps", None)) and row.bps:
-                close = float(window["close"].iloc[-1]) if len(window) else None
-                if close:
-                    frame.loc[row.Index, "pb_ratio"] = close / float(row.bps)
-        time.sleep(sleep)
-    return frame
-
-
-# ---------------------------------------------------------------------------
-# 渠道二：巨潮资讯
+# 巨潮资讯：公告目录与 PDF 解析
 # ---------------------------------------------------------------------------
 def _get(url: str, timeout: int = 60) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -306,11 +158,13 @@ def _post(url: str, payload: dict) -> dict:
 
 
 def cninfo_org_ids(codes: list[str]) -> dict[str, str]:
-    """深市从股票清单取 orgId；沪市用 ``gssh0+代码`` 规则。"""
+    """深市 orgId 取自股票清单（含退市股）；沪市用 ``gssh0+代码`` 规则。"""
 
     mapping: dict[str, str] = {}
     try:
-        raw = json.loads(_get("http://www.cninfo.com.cn/new/data/szse_stock.json").decode("utf-8"))
+        raw = json.loads(
+            _get("http://www.cninfo.com.cn/new/data/szse_stock.json").decode("utf-8")
+        )
         items = raw.get("stockList") or raw
         mapping = {str(i.get("code")): str(i.get("orgId")) for i in items if i.get("code")}
     except Exception:  # noqa: BLE001
@@ -341,7 +195,7 @@ def cninfo_reports(code: str, org: str) -> list[dict]:
                     "isHLtitle": "true",
                 },
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - 单类失败继续其他报告类型
             continue
         for item in data.get("announcements") or []:
             title = str(item.get("announcementTitle", ""))
@@ -363,6 +217,8 @@ _NUM = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
 def _flatten(text: str) -> str:
+    """去掉所有空白并统一全半角，便于跨板块匹配表头。"""
+
     flat = re.sub(r"\s+", "", text)
     return flat.replace("（", "(").replace("）", ")").replace("：", ":").replace("，", ",")
 
@@ -385,7 +241,7 @@ def _nums(flat: str, labels: tuple[str, ...], count: int = 6) -> list[float]:
 
 
 def parse_report(path: Path) -> dict:
-    """解析一份定期报告 PDF 的主要会计数据（元）。"""
+    """解析一份定期报告 PDF 的主要会计数据（单位：元，与万元表头自动换算）。"""
 
     import pypdf
 
@@ -393,16 +249,35 @@ def parse_report(path: Path) -> dict:
     text = "\n".join((page.extract_text() or "") for page in reader.pages[:20])
     flat = _flatten(text)
     return {
-        "revenue": _nums(flat, ("营业收入(元)", "营业总收入(元)", "营业收入", "营业总收入")),
-        "profit": _nums(flat, ("归属于上市公司股东的净利润(元)", "归属于上市公司股东的净利润", "净利润(元)", "净利润")),
+        "revenue": _nums(
+            flat, ("营业收入(元)", "营业总收入(元)", "营业收入", "营业总收入")
+        ),
+        "profit": _nums(
+            flat,
+            (
+                "归属于上市公司股东的净利润(元)",
+                "归属于上市公司股东的净利润",
+                "净利润(元)",
+                "净利润",
+            ),
+        ),
         "cash": _nums(flat, ("经营活动产生的现金流量净额(元)", "经营活动产生的现金流量净额")),
         "assets": _nums(flat, ("总资产(元)", "资产总额(元)", "总资产", "资产总额")),
-        "bvps": _nums(flat, ("归属于上市公司股东的每股净资产(元/股)", "每股净资产(元/股)", "每股净资产")),
+        "bvps": _nums(
+            flat,
+            (
+                "归属于上市公司股东的每股净资产(元/股)",
+                "每股净资产(元/股)",
+                "每股净资产",
+            ),
+        ),
         "wan": "单位:万元" in flat[:6000],
     }
 
 
 def _pick(values: list[float], kind: str, scale: float) -> float | None:
+    """取累计口径：季报首列是本报告期，三季报的“年初至报告期末”在第 4 列。"""
+
     if not values:
         return None
     if kind == "q3" and len(values) >= 4 and values[3] >= values[0]:
@@ -410,19 +285,20 @@ def _pick(values: list[float], kind: str, scale: float) -> float | None:
     return values[0] * scale
 
 
+# ---------------------------------------------------------------------------
+# 财务抓取
+# ---------------------------------------------------------------------------
 def fetch_cninfo(codes: list[str]) -> pd.DataFrame:
-    """巨潮抓取 + 解析；PB 由百度估值补齐。"""
-
     PDF_CACHE.mkdir(parents=True, exist_ok=True)
     orgs = cninfo_org_ids(codes)
     rows: list[dict] = []
     for index, code in enumerate(codes, 1):
         org = orgs.get(code)
         if not org:
-            print(f"[cninfo {index}/{len(codes)}] {code} 无 orgId，跳过")
+            print(f"[{index}/{len(codes)}] {code} 无 orgId，跳过")
             continue
         entries = cninfo_reports(code, org)
-        print(f"[cninfo {index}/{len(codes)}] {code} 报告 {len(entries)} 份")
+        print(f"[{index}/{len(codes)}] {code} 报告 {len(entries)} 份")
         for entry in entries:
             digest = hashlib.md5(entry["url"].encode()).hexdigest()[:16]
             path = PDF_CACHE / f"{digest}.pdf"
@@ -430,7 +306,7 @@ def fetch_cninfo(codes: list[str]) -> pd.DataFrame:
                 if not path.exists():
                     path.write_bytes(_get(entry["url"]))
                 parsed = parse_report(path)
-            except Exception:  # noqa: BLE001 - 单份失败继续
+            except Exception:  # noqa: BLE001 - 单份失败不影响其他报告
                 continue
             match = re.search(r"(\d{4})\s*年", entry["title"])
             if not match:
@@ -451,6 +327,7 @@ def fetch_cninfo(codes: list[str]) -> pd.DataFrame:
                     "bvps": parsed["bvps"][0] if parsed["bvps"] else None,
                 }
             )
+
     if not rows:
         return pd.DataFrame(columns=COLUMNS)
 
@@ -462,32 +339,37 @@ def fetch_cninfo(codes: list[str]) -> pd.DataFrame:
         (frame["revenue"].abs() >= 1e6) & (frame["net_profit"].abs() >= 1e4)
     ].copy()
 
-    prior_keys = frame.set_index(["code", "report_end"])
+    priors = frame.set_index(["code", "report_end"])
     frame["roa"] = (frame["net_profit"] / frame["assets"] * 100).where(frame["assets"] > 0)
-    frame["cash_flow_ratio"] = (frame["cash"] / frame["net_profit"]).where(frame["net_profit"] != 0)
+    frame["cash_flow_ratio"] = (frame["cash"] / frame["net_profit"]).where(
+        frame["net_profit"] != 0
+    )
     frame["inc_return"] = [
-        (
-            row.revenue / prior_keys["revenue"].get((row.code, f"{int(row.report_end[:4]) - 1}{row.report_end[4:]}")) - 1
-        )
-        * 100
-        if prior_keys["revenue"].get((row.code, f"{int(row.report_end[:4]) - 1}{row.report_end[4:]}"))
-        else None
+        _yoy(row.revenue, row.code, row.report_end, priors["revenue"])
         for row in frame.itertuples(index=False)
     ]
     frame["profit_yoy"] = [
-        (
-            row.net_profit / prior_keys["net_profit"].get((row.code, f"{int(row.report_end[:4]) - 1}{row.report_end[4:]}")) - 1
-        )
-        * 100
-        if prior_keys["net_profit"].get((row.code, f"{int(row.report_end[:4]) - 1}{row.report_end[4:]}"))
-        else None
+        _yoy(row.net_profit, row.code, row.report_end, priors["net_profit"])
         for row in frame.itertuples(index=False)
     ]
-    return fill_pb_baidu(frame)
+    return fill_pb(frame)
 
 
-def fill_pb_baidu(frame: pd.DataFrame) -> pd.DataFrame:
-    """用百度估值（akshare）的历史市净率按公告日对齐；缺失时用未复权价/每股净资产。"""
+def _yoy(value: float, code: str, report_end: str, series: pd.Series) -> float | None:
+    """与自身上年同期比较，避免直接解析“增减”列带来的口径错误。"""
+
+    prior_key = (code, f"{int(report_end[:4]) - 1}{report_end[4:]}")
+    base = series.get(prior_key)
+    if base is None or pd.isna(base) or base == 0:
+        return None
+    return (value / base - 1) * 100
+
+
+# ---------------------------------------------------------------------------
+# 市净率
+# ---------------------------------------------------------------------------
+def fill_pb(frame: pd.DataFrame) -> pd.DataFrame:
+    """按公告日对齐百度估值的历史市净率；缺失时用未复权价 ÷ 每股净资产。"""
 
     import akshare as ak
 
@@ -521,12 +403,15 @@ def fill_pb_baidu(frame: pd.DataFrame) -> pd.DataFrame:
             if pd.notna(row.bvps) and row.bvps and row.bvps > 0:
                 market = "SH" if code.startswith("6") else "SZ"
                 price_file = CACHE / f"{code}_{market}_none_xueqiu.parquet"
-                if price_file.exists():
-                    prices = pd.read_parquet(price_file)
-                    prices = prices.set_index(pd.to_datetime(prices["datetime"])).sort_index()
-                    window = prices[prices.index <= day]
-                    if len(window):
-                        frame.loc[row.Index, "pb_ratio"] = float(window["close"].iloc[-1]) / float(row.bvps)
+                if not price_file.exists():
+                    continue
+                prices = pd.read_parquet(price_file)
+                prices = prices.set_index(pd.to_datetime(prices["datetime"])).sort_index()
+                window = prices[prices.index <= day]
+                if len(window):
+                    frame.loc[row.Index, "pb_ratio"] = (
+                        float(window["close"].iloc[-1]) / float(row.bvps)
+                    )
     return frame
 
 
@@ -560,10 +445,8 @@ def merge(frame: pd.DataFrame) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="退市股基本面补全（Tushare 优先，巨潮回退）")
-    parser.add_argument("--stage", choices=["auto", "tushare", "cninfo"], default="auto")
-    parser.add_argument("--codes", default="", help="逗号分隔的股票代码；留空则按成分时间轴自动识别")
-    parser.add_argument("--sleep", type=float, default=60.0, help="Tushare 限频等待秒数")
+    parser = argparse.ArgumentParser(description="退市股基本面补全（巨潮财务 + 百度估值 PB）")
+    parser.add_argument("--codes", default="", help="逗号分隔的股票代码；留空则自动识别")
     args = parser.parse_args()
 
     codes = [item for item in args.codes.replace("，", ",").split(",") if item.strip()]
@@ -571,28 +454,15 @@ def main() -> None:
     if not targets:
         print("没有需要补全的退市股（成分时间轴均已覆盖）")
         return
-    print(f"待补全 {len(targets)} 只：{', '.join(targets[:10])}{' …' if len(targets) > 10 else ''}")
+    preview = ", ".join(targets[:10]) + (" …" if len(targets) > 10 else "")
+    print(f"待补全 {len(targets)} 只：{preview}")
 
-    frame = pd.DataFrame(columns=COLUMNS)
-    if args.stage in {"auto", "tushare"}:
-        try:
-            frame = fetch_tushare(targets, sleep=args.sleep)
-            print(f"Tushare 产出 {len(frame)} 行")
-        except Exception as exc:  # noqa: BLE001 - 失败后按约定回退巨潮
-            print(f"Tushare 不可用（{str(exc)[:100]}），回退巨潮")
-
-    got = set(frame["code"]) if not frame.empty else set()
-    remaining = [code for code in targets if code not in got]
-    if args.stage == "auto" and remaining:
-        print(f"巨潮补齐剩余 {len(remaining)} 只")
-        fallback = fetch_cninfo(remaining)
-        frame = pd.concat([frame, fallback], ignore_index=True)
-    elif args.stage == "cninfo":
-        frame = fetch_cninfo(targets)
-
+    frame = fetch_cninfo(targets)
     if frame.empty:
-        print("两个渠道都没有取到数据")
+        print("巨潮未取到可用数据")
         return
+    hit = frame["pb_ratio"].notna().sum()
+    print(f"解析 {len(frame)} 行，PB 命中 {hit}/{len(frame)}")
     written = merge(frame)
     print(f"已写入 {written} 行，覆盖 {frame['report_end'].nunique()} 个报告期")
 

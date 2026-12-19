@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -11,7 +11,7 @@ import pytest
 from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import build_next_trade_plan
 from quant_trader.config import BacktestConfig
-from quant_trader.data.models import Bar, OrderSide
+from quant_trader.data.models import AccountSnapshot, Bar, OrderSide
 from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import BacktestEngine
 from quant_trader.strategy.base import Strategy
@@ -143,3 +143,106 @@ def test_metrics_on_flat_equity() -> None:
     metrics = compute_metrics(equity, [], 100_000)
     assert metrics.total_return == 0.0
     assert metrics.max_drawdown == 0.0
+
+
+class _BuyLotOnLastDay(Strategy):
+    """测试策略：只在指定日期买入固定股数，用于验证波动率目标的买入缩放。"""
+
+    name = "test_buy_lot_on_last"
+
+    def on_bar(self, dt: datetime, bars: dict) -> None:
+        if dt.date() != self.params["last_day"]:
+            return
+        self.ctx.buy(next(iter(bars)), self.params["quantity"])
+
+
+def test_vol_target_scales_buy_quantity(
+    tmp_path: Path, sample_bars: pd.DataFrame
+) -> None:
+    symbol = "000001.SZ"
+    _write_csv(tmp_path, symbol, sample_bars)
+    last_day = sample_bars["datetime"].iloc[-1].date()
+    cfg = _config(tmp_path, symbol)
+    engine = BacktestEngine(
+        cfg,
+        strategy=_BuyLotOnLastDay({"last_day": last_day, "quantity": 1000}),
+    )
+    engine._vol_scaler = 0.33
+    result = engine.run()
+
+    assert len(result.pending_orders) == 1
+    # 1000 × 0.33 = 330，按 100 股整手向下取整
+    assert result.pending_orders[0].quantity == 300
+
+
+def test_vol_target_scaler_from_equity_volatility() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        portfolio_vol_target=0.2,
+        vol_window=20,
+    )
+    engine = BacktestEngine(config)
+    # 日收益 ±3%（年化约 48%），暴露系数应压到 20%/48% ≈ 0.42
+    value = 1_000_000.0
+    base = datetime(2023, 1, 3, 15, 0)
+    for i in range(25):
+        value *= 1.03 if i % 2 == 0 else 0.97
+        engine.account.snapshots.append(
+            AccountSnapshot(
+                datetime=base + timedelta(days=i),
+                cash=value,
+                market_value=0.0,
+                total_value=value,
+            )
+        )
+    engine._update_vol_scaler()
+    assert 0.3 < engine._vol_scaler < 0.5
+
+
+def test_vol_target_trims_overweight_position() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        portfolio_vol_target=0.2,
+    )
+    engine = BacktestEngine(config)
+    engine.account.cash = 200_000.0
+    position = engine.account.get_position("000001.SZ")
+    position.quantity = 10_000
+    position.available = 10_000
+    position.avg_price = 10.0
+    position.last_price = 10.0
+    now = datetime(2023, 3, 1, 15, 0)
+    bars = {
+        "000001.SZ": Bar(
+            symbol="000001.SZ",
+            datetime=now,
+            open=10.0,
+            high=10.1,
+            low=9.9,
+            close=10.0,
+            volume=1_000_000,
+            amount=10_000_000,
+        )
+    }
+    # 仓位 33%，未超出目标 30% + 10% 死区时不调仓
+    engine._vol_scaler = 0.3
+    engine._apply_vol_target(now, bars)
+    assert not engine._pending
+
+    # 目标暴露降到 10% 时按比例减仓到约 10%
+    engine._vol_scaler = 0.1
+    engine._apply_vol_target(now, bars)
+    assert len(engine._pending) == 1
+    order = engine._pending[0]
+    assert order.side == OrderSide.SELL
+    assert order.quantity == 7_000
+
+    # 同一持仓已有待卖委托时不重复挂单
+    engine._apply_vol_target(now, bars)
+    assert len(engine._pending) == 1

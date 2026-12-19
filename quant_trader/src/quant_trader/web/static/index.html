@@ -557,6 +557,14 @@
                 <span>个股止盈（可空）</span>
                 <input type="number" id="cfgTakeProfit" step="0.01" min="0" max="1" placeholder="不启用">
               </label>
+              <label class="field">
+                <span>波动率目标（可空）</span>
+                <input type="number" id="cfgVolTarget" step="0.01" min="0" max="1" placeholder="不启用">
+              </label>
+              <label class="field">
+                <span>波动窗口（交易日）</span>
+                <input type="number" id="cfgVolWindow" step="1" min="2" max="250">
+              </label>
             </div>
           </div>
         </div>
@@ -826,6 +834,14 @@
                 <label class="field">
                   <span>个股止盈（可空）</span>
                   <input type="number" id="paperTakeProfit" step="0.01" min="0" max="1" placeholder="不启用">
+                </label>
+                <label class="field">
+                  <span>波动率目标（可空）</span>
+                  <input type="number" id="paperVolTarget" step="0.01" min="0" max="1" placeholder="不启用">
+                </label>
+                <label class="field">
+                  <span>波动窗口（交易日）</span>
+                  <input type="number" id="paperVolWindow" step="1" min="2" max="250">
                 </label>
               </div>
             </details>

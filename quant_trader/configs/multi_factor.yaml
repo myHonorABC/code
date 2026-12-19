@@ -1,6 +1,6 @@
 # 多因子指数增强 · 龙头池 100 只 S3（均衡，union 266 只）动态成分
 # 参数经龙头池 100·S3 网格优化：动量 20 日、波动 60 日、偏动量权重
-# （0.15/0.30/0.15/0.35/0.10）、20 只持股、20 日调仓、MA200 大盘过滤
+# （0.15/0.30/0.15/0.35/0.10）、20 只持股、40 日调仓、MA200 大盘过滤
 # 标的池走成分时间轴：调出成分不清仓、禁止再买入，调入当日进入选股池。
 start_date: '2017-01-03'
 end_date: '2026-12-10'
@@ -16,7 +16,7 @@ strategy_params:
   index_symbol: 000300.SH
   fundamental_dir: data_fundamentals_pit
   num_stocks: 20
-  rebalance_days: 20
+  rebalance_days: 40
   momentum_days: 20
   momentum_skip: 0
   vol_days: 60
@@ -28,6 +28,9 @@ strategy_params:
   ma_days: 200
   use_market_filter: 'true'
   weight: 0.95
+# 组合波动率目标：按组合已实现波动缩放仓位（18% 目标 / 20 日窗口，龙头池实测卡玛 0.84→1.03）
+portfolio_vol_target: 0.18
+vol_window: 20
 data:
   source: xueqiu
   cache_dir: data_cache

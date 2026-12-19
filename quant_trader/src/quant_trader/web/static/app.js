@@ -510,6 +510,8 @@ function populateConfig(config) {
   setValue('cfgDrawdownCooldown', risk.drawdown_cooldown_days);
   setValue('cfgStopLoss', risk.stop_loss_pct);
   setValue('cfgTakeProfit', risk.take_profit_pct);
+  setValue('cfgVolTarget', config.portfolio_vol_target);
+  setValue('cfgVolWindow', config.vol_window ?? 20);
 }
 
 function syncDownloadFromConfig(config) {
@@ -604,6 +606,8 @@ function collectConfig() {
       take_profit_pct: numberValue('cfgTakeProfit', { optional: true, label: '个股止盈' }),
       
     },
+    portfolio_vol_target: numberValue('cfgVolTarget', { optional: true, label: '波动率目标' }),
+    vol_window: numberValue('cfgVolWindow', { label: '波动窗口' }),
     report_dir: valueOf('cfgReportDir') || 'reports',
   };
 }
@@ -2022,6 +2026,8 @@ function populatePaperFromConfig(config) {
   setValue('paperDrawdownCooldown', risk.drawdown_cooldown_days);
   setValue('paperStopLoss', risk.stop_loss_pct);
   setValue('paperTakeProfit', risk.take_profit_pct);
+  setValue('paperVolTarget', config.portfolio_vol_target);
+  setValue('paperVolWindow', config.vol_window ?? 20);
 
   setValue('paperStart', config.start_date || todayString());
   setValue('paperEnd', config.end_date || config.start_date || todayString());
@@ -2125,6 +2131,8 @@ function collectPaperConfig() {
       poll_seconds: Number(valueOf('paperPoll') || 30),
       warmup_days: Number(valueOf('paperWarmup') || 400),
     },
+    portfolio_vol_target: numberValue('paperVolTarget', { optional: true, label: '波动率目标' }),
+    vol_window: numberValue('paperVolWindow', { label: '波动窗口' }),
   };
 }
 

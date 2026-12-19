@@ -93,6 +93,13 @@ class BacktestConfig(BaseSettings):
     membership_file: str | None = None
     # 成分调出后是否强制清仓（默认不清仓，仅禁止新开仓）
     membership_force_sell: bool = False
+    # 组合波动率目标：目标年化波动率（0.20 表示 20%），None 或 0 表示关闭。
+    # 开启后暴露系数 = 目标波动 / 组合已实现波动（截断到 [0, 1]），买入按系数缩减，
+    # 实际仓位明显高于目标时按比例降仓
+    portfolio_vol_target: float | None = Field(
+        None, ge=0.0, description="组合目标年化波动率，None/0 关闭波动率目标"
+    )
+    vol_window: int = Field(20, ge=2, description="计算组合已实现波动的交易日窗口")
 
 
 

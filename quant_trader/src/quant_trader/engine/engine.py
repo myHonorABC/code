@@ -5,7 +5,8 @@
 2. 撮合上一根 K 线产生的订单（市价单按本根开盘价成交）
 3. 调用策略 ``on_bar``（策略可下单，订单进入下一根 K 线撮合）
 4. 风控止损止盈检查（基于本根收盘，生成平仓单，次日开盘撮合）
-5. 日终结算（T+1）与净值快照
+5. 波动率目标仓位调整（可选：实际仓位明显高于目标暴露时按比例降仓）
+6. 日终结算（T+1）与净值快照，并更新下一日的暴露系数
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -26,7 +28,7 @@ from quant_trader.data.models import AccountSnapshot, Bar, Order, OrderSide, Ord
 from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.account import Account
-from quant_trader.engine.broker import Broker
+from quant_trader.engine.broker import LOT_SIZE, Broker
 from quant_trader.risk.manager import RiskManager
 from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy, is_index_symbol
 
@@ -34,6 +36,13 @@ logger = logging.getLogger(__name__)
 
 #: 依赖基本面快照的策略：财报数据覆盖不到的区间会全程空仓，因此需要校验起始日期
 FUNDAMENTAL_STRATEGIES = {"multi_factor", "graham_growth", "white_horse"}
+
+#: 波动率目标：暴露系数的日滑均线长度，避免单日波动跳变带来频繁调仓
+VOL_SMOOTH_DAYS = 5
+#: 波动率目标：实际仓位高于目标暴露多少以上才触发降仓（死区，避免频繁微调）
+VOL_TRIM_BUFFER = 0.10
+#: 年化波动率换算所用的交易日数
+TRADING_DAYS = 252
 
 
 def earliest_fundamental_date(directory: str | Path) -> date | None:
@@ -179,6 +188,9 @@ class BacktestEngine:
         self._log_label = log_label
         # 快速重建（模拟交易恢复）期间静默，避免重复输出历史订单与进度
         self._quiet = False
+        # 波动率目标：下一日买入下单使用的暴露系数与平滑历史
+        self._vol_scaler = 1.0
+        self._vol_history: deque[float] = deque(maxlen=VOL_SMOOTH_DAYS)
 
     def _log_msg(self, message: str) -> None:
         """输出运行日志（CLI/测试未注入日志回调或快速重建时忽略）。"""
@@ -212,6 +224,24 @@ class BacktestEngine:
             return
 
         pos = self.account.get_position(order.symbol)
+        # 波动率目标：暴露系数小于 1 时按比例缩减买入数量（卖出不受影响）
+        if order.side == OrderSide.BUY and self._vol_scaler < 1.0:
+            scaled = int(order.quantity * self._vol_scaler // LOT_SIZE) * LOT_SIZE
+            if scaled <= 0:
+                order.reason = "波动率目标降仓"
+                self.orders.append(order)
+                self.strategy.on_order(order)
+                self._log_msg(
+                    f"委托被拒：{side_text} {order.symbol} {requested} 股 | "
+                    f"目标暴露 {self._vol_scaler:.0%}，折算不足 {LOT_SIZE} 股"
+                )
+                return
+            if scaled < order.quantity:
+                self._log_msg(
+                    f"波动率目标缩减：{order.symbol} {side_text} {order.quantity} → "
+                    f"{scaled} 股（目标暴露 {self._vol_scaler:.0%}）"
+                )
+                order.quantity = scaled
         decision = self.risk.check_order(
             order,
             total_value=self.account.total_value,
@@ -323,6 +353,74 @@ class BacktestEngine:
                     f"风控触发：{symbol} {reason} | 浮动盈亏 {pos.pnl_pct:.2%} | "
                     f"卖出 {pos.available} 股"
                 )
+
+    # ---------- 波动率目标仓位 ----------
+    def _update_vol_scaler(self) -> None:
+        """按组合已实现波动更新下一交易日的暴露系数。
+
+        已实现波动取最近 ``vol_window`` 个交易日组合净值的收益率标准差年化，
+        暴露系数 = 目标波动 / 已实现波动（截断到 [0, 1]），再做 5 日均滑。
+        数据不足一个窗口时保持 1.0（满仓）。
+        """
+
+        target = self.config.portfolio_vol_target
+        if not target or target <= 0:
+            return
+        window = max(2, int(self.config.vol_window))
+        values = [snap.total_value for snap in self.account.snapshots[-(window + 1):]]
+        if len(values) < window + 1:
+            return
+        returns = pd.Series(values).pct_change().dropna()
+        realized = float(returns.std(ddof=1) * TRADING_DAYS**0.5)
+        if not pd.notna(realized) or realized <= 1e-8:
+            return
+        self._vol_history.append(min(1.0, target / realized))
+        self._vol_scaler = sum(self._vol_history) / len(self._vol_history)
+
+    def _apply_vol_target(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        """波动率目标降仓：实际仓位明显高于目标暴露时按比例卖出。
+
+        仅当实际仓位比例超过 ``暴露系数 + 10%`` 死区时才调仓，卖出数量受
+        T+1 可卖数量限制，并与止损单去重，避免同一持仓重复挂卖单。
+        """
+
+        target = self.config.portfolio_vol_target
+        if not target or target <= 0:
+            return
+        total = self.account.total_value
+        if total <= 0:
+            return
+        exposure = self.account.market_value / total
+        if exposure <= self._vol_scaler + VOL_TRIM_BUFFER:
+            return
+        trim_ratio = min(1.0, max(0.0, 1.0 - self._vol_scaler / exposure))
+        if trim_ratio <= 0:
+            return
+        trimmed = False
+        for symbol, pos in list(self.account.positions.items()):
+            if pos.quantity <= 0 or pos.available <= 0 or symbol not in bars:
+                continue
+            if self._has_pending_sell(symbol):
+                continue
+            quantity = int(pos.available * trim_ratio // LOT_SIZE) * LOT_SIZE
+            if quantity <= 0:
+                continue
+            order = Order(
+                order_id=f"voltrim-{symbol}-{dt.timestamp()}",
+                symbol=symbol,
+                side=OrderSide.SELL,
+                quantity=quantity,
+                created_at=dt,
+            )
+            order.reason = "波动率目标降仓"
+            self._pending.append(order)
+            self.orders.append(order)
+            trimmed = True
+        if trimmed:
+            self._log_msg(
+                f"波动率目标降仓：实际仓位 {exposure:.0%} 高于目标暴露 "
+                f"{self._vol_scaler:.0%}，按 {trim_ratio:.0%} 比例减仓"
+            )
 
     # ---------- 主循环 ----------
     def run(
@@ -438,10 +536,14 @@ class BacktestEngine:
             # 4. 风控止损止盈（本根收盘触发，次日开盘撮合）
             self._check_stops(dt, bars)
 
-            # 5. 日终结算与快照
+            # 5. 波动率目标降仓（实际仓位明显高于目标暴露时，次日开盘撮合）
+            self._apply_vol_target(dt, bars)
+
+            # 6. 日终结算与快照，并更新下一日的暴露系数
             self.account.settle()
             snap = self.account.snapshot(dt)
             self.risk.update_equity(snap.total_value, dt.date())
+            self._update_vol_scaler()
             done_days += 1
 
             fast_forwarding = (
