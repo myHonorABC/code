@@ -17,6 +17,9 @@ membership_file: ../data_cache/leader_dyn_100_3_membership.json
 frequency: 1d
 strategy: multi_factor
 strategy_params:
+  # 可选 auto：按标的池自动选择时指数（指数池/板块池用该池指数，龙头池/静态池用上证）。
+  # 全池实测 auto 普遍劣于统一沪深300：龙头池收益 -8~-35pp、创业板池 -62pp，
+  # 故默认仍用沪深300；需要对比时可临时改为 auto。
   index_symbol: 000300.SH
   fundamental_dir: data_fundamentals_pit
   num_stocks: 20

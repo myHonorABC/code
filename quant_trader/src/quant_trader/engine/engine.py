@@ -126,6 +126,54 @@ class BacktestResult:
         return series / self.config.initial_capital
 
 
+#: 池文件前缀 → 市场择时指数。指数池/板块池取该池对应指数，
+#: 龙头池与静态随机池取上证指数（跨行业均衡组合与大盘同步度高）。
+_POOL_TIMING_INDEX: tuple[tuple[str, str], ...] = (
+    ("leader_", "000001.SH"),
+    ("static_", "000001.SH"),
+    ("board_cyb", "399006.SZ"),
+    ("board_star", "000688.SH"),
+    ("board_bj", "899050.BJ"),
+    ("board_sz_main", "399001.SZ"),
+    ("board_sh_main", "000001.SH"),
+    ("board_csi", "000300.SH"),
+    ("cyb50", "399673.SZ"),
+    ("hs300", "000300.SH"),
+    ("zz500", "000905.SH"),
+    ("zz800", "000906.SH"),
+    ("zz1000", "000852.SH"),
+    ("sh180", "000010.SH"),
+    ("sh50", "000016.SH"),
+    ("star50", "000688.SH"),
+    ("bj50", "899050.BJ"),
+)
+
+
+def infer_pool_timing_index(pool_file: str | None) -> str:
+    """按标的池文件推断市场择时指数；无法识别时回退沪深300。"""
+
+    if not pool_file:
+        return "000300.SH"
+    stem = Path(pool_file).stem
+    for prefix, symbol in _POOL_TIMING_INDEX:
+        if stem.startswith(prefix):
+            return symbol
+    return "000300.SH"
+
+
+def resolve_timing_index(config: BacktestConfig) -> None:
+    """把策略参数里的 ``index_symbol: auto`` 解析为与标的池匹配的择时指数。"""
+
+    params = config.strategy_params or {}
+    if str(params.get("index_symbol", "")).strip().lower() != "auto":
+        return
+    if config.strategy_params is None:
+        config.strategy_params = params
+    params["index_symbol"] = infer_pool_timing_index(
+        config.membership_file or config.universe_file
+    )
+
+
 class BacktestEngine:
     """回测引擎。"""
 
@@ -141,6 +189,7 @@ class BacktestEngine:
         cache_read_only: bool = False,
     ) -> None:
         self.config = config
+        resolve_timing_index(config)
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
         if config.membership_file:
             # 指数历史成分：调出即清仓，且只对当日成分股开放选股
