@@ -60,6 +60,7 @@ const state = {
   universeFiles: [],
   membershipFiles: [],
   leaderPools: [],
+  poolDetail: null,
   configLabels: {},
   activeTab: 'download',
   paper: { session: null, timer: null, selected: new Set(), history: [], quoteSignature: '' },
@@ -347,8 +348,7 @@ function bindEvents() {
   $('saveConfigBtn2').addEventListener('click', saveConfig);
   $('resetConfigBtn').addEventListener('click', resetConfig);
   $('cfgLoadUniverseBtn').addEventListener('click', loadUniverseIntoConfig);
-  $('cfgUpdateConstituentsBtn').addEventListener('click', updateConstituents);
-  $('cfgUpdateMembershipBtn').addEventListener('click', updateMembership);
+  $('cfgSavePoolBtn').addEventListener('click', saveCustomPool);
   $('cfgSyncDownloadBtn').addEventListener('click', syncConfigUniverseToDownload);
   $('cfgUniverseMode').addEventListener('change', () => {
     applyCfgUniverseMode();
@@ -372,6 +372,30 @@ function bindEvents() {
   ['leaderFilterSize', 'leaderFilterDetect', 'leaderFilterScheme'].forEach((id) => {
     const el = $(id);
     if (el) el.addEventListener('change', () => renderLeaderPools(state.leaderPools));
+  });
+  $('poolTabs').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-pool-tab]');
+    if (button) switchPoolTab(button.dataset.poolTab);
+  });
+  document.querySelectorAll('[data-batch-update]').forEach((button) => {
+    button.addEventListener('click', () =>
+      updateAllPools(button.dataset.batchUpdate, button)
+    );
+  });
+  $('poolDetailPeriod').addEventListener('change', renderPoolDetailSymbols);
+  $('poolDetailClose').addEventListener('click', closePoolDetail);
+  $('poolDetailMask').addEventListener('click', (event) => {
+    if (event.target === $('poolDetailMask')) closePoolDetail();
+  });
+  ['indexPoolsWrap', 'staticPoolsWrap'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('click', handleMembershipPoolClick);
+  });
+  Object.entries(MEMBERSHIP_GROUPS).forEach(([name, group]) => {
+    const keywordEl = $(group.keyword);
+    if (keywordEl) keywordEl.addEventListener('input', () => renderMembershipGroup(name));
+    const kindEl = group.kindFilter ? $(group.kindFilter) : null;
+    if (kindEl) kindEl.addEventListener('change', () => renderMembershipGroup(name));
   });
   $('cfgUniverseFile').addEventListener('change', () => syncStrategyIndexSymbol());
   $('cfgStrategy').addEventListener('change', () => {
@@ -484,6 +508,12 @@ function populateConfig(config) {
   if ($('cfgMembershipForceSell')) {
     $('cfgMembershipForceSell').checked = Boolean(config.membership_force_sell);
   }
+  if ($('cfgDeferBuy')) {
+    $('cfgDeferBuy').checked = Boolean(config.defer_buy_until_sold);
+  }
+  if ($('cfgRiskAfterSell')) {
+    $('cfgRiskAfterSell').checked = Boolean(config.risk_check_after_sell);
+  }
   applyCfgUniverseMode();
 
   setValue('cfgStrategy', config.strategy);
@@ -570,10 +600,7 @@ function collectConfig() {
     end_date: end,
     initial_capital: numberValue('cfgCapital', { label: '初始资金' }),
     benchmark: valueOf('cfgBenchmark') || '000300.SH',
-    benchmarks: (state.currentConfig && state.currentConfig.benchmarks) || [
-      '000300.SH',
-      '000016.SH',
-    ],
+    benchmarks: (state.currentConfig && state.currentConfig.benchmarks) || ['000300.SH'],
     frequency: '1d',
     universe,
     membership_file,
@@ -608,6 +635,8 @@ function collectConfig() {
     },
     portfolio_vol_target: numberValue('cfgVolTarget', { optional: true, label: '波动率目标' }),
     vol_window: numberValue('cfgVolWindow', { label: '波动窗口' }),
+    defer_buy_until_sold: Boolean($('cfgDeferBuy') && $('cfgDeferBuy').checked),
+    risk_check_after_sell: Boolean($('cfgRiskAfterSell') && $('cfgRiskAfterSell').checked),
     report_dir: valueOf('cfgReportDir') || 'reports',
   };
 }
@@ -752,6 +781,9 @@ async function loadMembershipFiles() {
     const payload = await api('/api/membership-files?dir=data_cache');
     state.membershipFiles = payload.items || [];
     renderMembershipFiles(state.membershipFiles);
+    refreshMembershipGroups();
+    // 龙头池的「查看成分」依赖池文件路径，成分列表晚到时需要补渲染
+    if (state.leaderPools.length) renderLeaderPools(state.leaderPools);
   } catch (error) {
     console.warn('成分时间轴加载失败', error);
   }
@@ -791,6 +823,351 @@ function renderMembershipFiles(items) {
 
 function membershipItem(path) {
   return (state.membershipFiles || []).find((item) => item.path === path);
+}
+
+/* -------------------------------------------------------------- 股票池标签页 */
+
+const MEMBERSHIP_GROUPS = {
+  index: {
+    kinds: ['index'],
+    wrap: 'indexPoolsWrap',
+    count: 'indexPoolCount',
+    keyword: 'indexFilterKeyword',
+    kindFilter: '',
+    badge: 'poolTabCountIndex',
+    empty: '暂无真实指数成分时间轴',
+  },
+  static: {
+    kinds: ['board', 'static', 'custom'],
+    wrap: 'staticPoolsWrap',
+    count: 'staticPoolCount',
+    keyword: 'staticFilterKeyword',
+    kindFilter: 'staticFilterKind',
+    badge: 'poolTabCountStatic',
+    empty: '暂无板块池 / 静态抽样池 / 自建池',
+  },
+};
+
+function switchPoolTab(name) {
+  $$('#poolTabs .pool-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.poolTab === name);
+  });
+  $$('.pool-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.dataset.poolPanel === name);
+  });
+}
+
+function refreshMembershipGroups() {
+  Object.keys(MEMBERSHIP_GROUPS).forEach((name) => renderMembershipGroup(name));
+}
+
+function renderMembershipGroup(name) {
+  const group = MEMBERSHIP_GROUPS[name];
+  const wrap = group && $(group.wrap);
+  if (!group || !wrap) return;
+  const items = (state.membershipFiles || []).filter((item) => group.kinds.includes(item.kind));
+  const badge = $(group.badge);
+  if (badge) badge.textContent = String(items.length);
+  const counter = $(group.count);
+  if (!items.length) {
+    wrap.innerHTML = `<p class="note">${group.empty}</p>`;
+    if (counter) counter.textContent = '';
+    return;
+  }
+  const keywordEl = $(group.keyword);
+  const keyword = keywordEl ? String(keywordEl.value || '').trim().toLowerCase() : '';
+  const kindEl = group.kindFilter ? $(group.kindFilter) : null;
+  const kind = kindEl ? String(kindEl.value || '') : '';
+  const visible = items
+    .filter((item) => {
+      if (kind && String(item.kind || '') !== kind) return false;
+      if (!keyword) return true;
+      const text = `${item.label || ''} ${item.name || ''} ${item.index_code || ''}`.toLowerCase();
+      return text.includes(keyword);
+    })
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+  if (counter) {
+    counter.textContent =
+      visible.length === items.length
+        ? `共 ${items.length} 套`
+        : `筛出 ${visible.length} / ${items.length} 套`;
+  }
+  if (!visible.length) {
+    wrap.innerHTML = '<p class="note">没有匹配的池，试试调整筛选条件</p>';
+    return;
+  }
+  const rows = visible
+    .map((item) => {
+      const canUpdate = Boolean(item.index_code && item.kind === 'index');
+      const canRebuild = item.kind === 'board' || item.kind === 'static';
+      const canRefreshLeader = item.kind === 'leader';
+      const deleteBtn =
+        item.kind === 'custom'
+          ? `<button class="btn ghost" type="button" data-membership-delete="${escapeHtml(item.path)}">删除</button>`
+          : '';
+      let updateBtn = '<button class="btn ghost" type="button" disabled title="该池需按生成脚本重建">更新成分</button>';
+      if (canUpdate) {
+        updateBtn = `<button class="btn ghost" type="button" data-membership-update="${escapeHtml(item.path)}">更新成分</button>`;
+      } else if (canRebuild) {
+        updateBtn = `<button class="btn ghost" type="button" data-membership-rebuild="${escapeHtml(item.path)}">重建</button>`;
+      } else if (canRefreshLeader) {
+        updateBtn = `<button class="btn ghost" type="button" data-membership-rebuild="${escapeHtml(item.path)}">更新成分</button>`;
+      }
+      return `<tr>
+        <td title="${escapeHtml(item.name)}">${escapeHtml(item.label || item.name)}</td>
+        <td>${escapeHtml(item.kind_label || '—')}</td>
+        <td>${escapeHtml(item.index_code || '—')}</td>
+        <td>${escapeHtml(String(item.periods || 0))}</td>
+        <td>${escapeHtml(item.start || '')} ~ ${escapeHtml(item.end || '')}</td>
+        <td>${escapeHtml(String(item.union_count ?? '—'))}</td>
+        <td>${escapeHtml(item.updated_at || '')}</td>
+        <td><button class="btn ghost" type="button" data-membership-view="${escapeHtml(item.path)}">查看成分</button>${updateBtn}${deleteBtn}
+          <button class="btn ghost" type="button" data-membership-use="${escapeHtml(item.path)}">用于回测</button></td>
+      </tr>`;
+    })
+    .join('');
+  wrap.innerHTML =
+    '<table><thead><tr><th>名称</th><th>类型</th><th>指数代码</th><th>期数</th><th>成分区间</th>' +
+    '<th>并集只数</th><th>更新时间</th><th>操作</th></tr></thead>' +
+    `<tbody>${rows}</tbody></table>`;
+}
+
+function handleMembershipPoolClick(event) {
+  const viewBtn = event.target.closest('[data-membership-view]');
+  if (viewBtn) {
+    viewPoolDetail(viewBtn.dataset.membershipView);
+    return;
+  }
+  const updateBtn = event.target.closest('[data-membership-update]');
+  if (updateBtn) {
+    updateMembershipFile(updateBtn.dataset.membershipUpdate, updateBtn);
+    return;
+  }
+  const rebuildBtn = event.target.closest('[data-membership-rebuild]');
+  if (rebuildBtn) {
+    rebuildPoolFile(rebuildBtn.dataset.membershipRebuild, rebuildBtn);
+    return;
+  }
+  const deleteBtn = event.target.closest('[data-membership-delete]');
+  if (deleteBtn) {
+    deletePoolFile(deleteBtn.dataset.membershipDelete);
+    return;
+  }
+  const useBtn = event.target.closest('[data-membership-use]');
+  if (useBtn) applyMembershipToBacktest(useBtn.dataset.membershipUse);
+}
+
+async function rebuildPoolFile(path, button) {
+  if (!path) return;
+  const item = membershipItem(path);
+  const isStatic = Boolean(item && item.kind === 'static');
+  if (isStatic) {
+    const ok = window.confirm(
+      `「${(item && item.label) || path}」是固定样本池：` +
+        '可用市值全集变化后，同一种子也无法复原原抽样，重抽会换掉大部分成分。\n\n' +
+        '确定要重抽吗？'
+    );
+    if (!ok) return;
+  }
+  try {
+    const task = await runTask({
+      url: '/api/rebuild-pool',
+      payload: { membership_file: path, confirm: isStatic },
+      card: $('membershipTaskCard'),
+      badge: $('membershipTaskBadge'),
+      messageEl: $('membershipTaskMessage'),
+      progressEl: $('membershipProgress'),
+      consoleEl: $('membershipConsole'),
+      button,
+    });
+    const result = task.result || {};
+    await loadMembershipFiles();
+    if (path.includes('leader_')) loadLeaderPools();
+    if (result.changed) {
+      const added = (result.added || []).length;
+      const removed = (result.removed || []).length;
+      toast(
+        `已更新「${result.label || path}」：${result.periods} 期，` +
+          `最新期别 ${result.new_date || result.end_period || '—'}（${result.count || result.size || 0} 只，调入 ${added}、调出 ${removed}）`,
+        'success'
+      );
+    } else {
+      toast(`「${result.label || path}」成分未变，文件未改动`, 'success');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function updateAllPools(group, button) {
+  const labels = { leader: '龙头池', index: '动态指数池', static: '静态池' };
+  const label = labels[group] || group;
+  if (group === 'static') {
+    const ok = window.confirm(
+      '一键更新会重建该标签下的全部板块池；静态抽样池（固定样本）与自建池不参与，需逐个操作。\n\n确定继续吗？'
+    );
+    if (!ok) return;
+  }
+  try {
+    const task = await runTask({
+      url: '/api/rebuild-pools',
+      payload: { group },
+      card: $('membershipTaskCard'),
+      badge: $('membershipTaskBadge'),
+      messageEl: $('membershipTaskMessage'),
+      progressEl: $('membershipProgress'),
+      consoleEl: $('membershipConsole'),
+      button,
+    });
+    const result = task.result || {};
+    await loadMembershipFiles();
+    loadLeaderPools();
+    const failed = result.failed || [];
+    const summary =
+      `「${label}」一键更新完成：变更 ${result.changed || 0} 个、` +
+      `未变 ${result.unchanged || 0} 个、跳过 ${result.skipped || 0} 个` +
+      (failed.length ? `、失败 ${failed.length} 个` : '');
+    toast(summary, failed.length ? 'error' : 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function deletePoolFile(path) {
+  if (!path) return;
+  const item = membershipItem(path);
+  const label = (item && item.label) || path;
+  if (!window.confirm(`确定删除自建池「${label}」？删除后无法恢复。`)) return;
+  try {
+    const result = await api('/api/pools/delete', {
+      method: 'POST',
+      body: JSON.stringify({ membership_file: path }),
+    });
+    await loadMembershipFiles();
+    toast(`已删除自建池「${result.label || label}」`, 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function viewPoolDetail(path) {
+  if (!path) return;
+  try {
+    const payload = await api(`/api/membership-detail?file=${encodeURIComponent(path)}`);
+    state.poolDetail = payload;
+    $('poolDetailTitle').textContent = `成分股 · ${payload.name}`;
+    $('poolDetailMeta').textContent = `${payload.periods.length} 期 · 并集 ${payload.union_count} 只`;
+    const select = $('poolDetailPeriod');
+    select.innerHTML =
+      payload.periods
+        .map(
+          (period, index) =>
+            `<option value="${index}">${escapeHtml(period.date)}（${period.count} 只）</option>`
+        )
+        .join('') + `<option value="union">并集（${payload.union_count} 只）</option>`;
+    select.value = String(Math.max(payload.periods.length - 1, 0));
+    renderPoolDetailSymbols();
+    $('poolDetailMask').classList.remove('hidden');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function renderPoolDetailSymbols() {
+  const payload = state.poolDetail;
+  const wrap = $('poolDetailSymbols');
+  if (!payload || !wrap) return;
+  const value = valueOf('poolDetailPeriod');
+  const symbols =
+    value === 'union'
+      ? payload.union
+      : ((payload.periods[Number(value)] || {}).symbols || []);
+  wrap.innerHTML = symbols.length
+    ? symbols
+        .map((symbol) => `<span class="symbol-chip">${escapeHtml(symbol)}</span>`)
+        .join('')
+    : '<p class="note">该期别没有成分</p>';
+}
+
+function closePoolDetail() {
+  state.poolDetail = null;
+  $('poolDetailMask').classList.add('hidden');
+}
+
+function applyMembershipToBacktest(path) {
+  setValue('cfgUniverseMode', 'index');
+  applyCfgUniverseMode();
+  $('cfgMembership').value = path;
+  $('cfgUniverse').value = '';
+  syncStrategyIndexSymbol();
+  switchTab('config');
+  const item = membershipItem(path);
+  toast(`已切换到「${(item && item.label) || path}」，可直接运行回测`, 'success');
+}
+
+async function updateMembershipFile(path, button) {
+  if (!path) return;
+  try {
+    const task = await runTask({
+      url: '/api/update-membership',
+      payload: { membership_file: path },
+      card: $('membershipTaskCard'),
+      badge: $('membershipTaskBadge'),
+      messageEl: $('membershipTaskMessage'),
+      progressEl: $('membershipProgress'),
+      consoleEl: $('membershipConsole'),
+      button,
+    });
+    const result = task.result || {};
+    await loadMembershipFiles();
+    if (result.changed) {
+      toast(
+        `已更新：新增期别 ${result.new_date}（调入 ${(result.added || []).length} 只、` +
+          `调出 ${(result.removed || []).length} 只），共 ${result.periods} 期`,
+        'success'
+      );
+    } else {
+      toast(
+        `成分无调整（当前 ${result.count} 只，共 ${result.periods} 期），文件未改动`,
+        'success'
+      );
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function saveCustomPool() {
+  const name = valueOf('cfgSavePoolName');
+  const raw = valueOf('cfgUniverse');
+  if (!name) {
+    toast('请填写自建池名称', 'error');
+    $('cfgSavePoolName').focus();
+    return;
+  }
+  if (!raw) {
+    toast('请先在标的列表填写代码', 'error');
+    $('cfgUniverse').focus();
+    return;
+  }
+  const button = $('cfgSavePoolBtn');
+  button.disabled = true;
+  try {
+    const result = await api('/api/create-pool', {
+      method: 'POST',
+      body: JSON.stringify({ name, symbols: raw }),
+    });
+    setValue('cfgSavePoolName', '');
+    await loadMembershipFiles();
+    toast(
+      `已创建自建池「${result.label}」：${result.count} 只，可在「静态池（可更新）」标签查看`,
+      'success'
+    );
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function resolveUniverseByMode(modeId, membershipId, universeId) {
@@ -835,9 +1212,9 @@ function applyUniverseMode(modeId, group) {
 function applyCfgUniverseMode() {
   applyUniverseMode('cfgUniverseMode', {
     fieldsStatic: ['cfgUniverse', 'cfgUniverseFile'],
-    buttonsStatic: ['cfgLoadUniverseBtn', 'cfgUpdateConstituentsBtn'],
+    buttonsStatic: ['cfgLoadUniverseBtn'],
     fieldsDynamic: ['cfgMembership'],
-    buttonsDynamic: ['cfgUpdateMembershipBtn'],
+    buttonsDynamic: [],
   });
 }
 
@@ -953,80 +1330,6 @@ function syncConfigUniverseToDownload() {
   toast(`已同步到数据下载与基本面下载${hint}`, 'success');
 }
 
-async function updateConstituents() {
-  const path = valueOf('cfgUniverseFile');
-  const item = state.universeFiles.find((entry) => entry.path === path);
-  if (!item) {
-    toast('请先选择成分股文件', 'warn');
-    return;
-  }
-  try {
-    const task = await runTask({
-      url: '/api/update-constituents',
-      payload: { universe_file: path },
-      card: $('constituentsTaskCard'),
-      badge: $('constituentsTaskBadge'),
-      messageEl: $('constituentsTaskMessage'),
-      progressEl: $('constituentsProgress'),
-      consoleEl: $('constituentsConsole'),
-      button: $('cfgUpdateConstituentsBtn'),
-    });
-    const result = task.result || {};
-    loadUniverseFiles();
-    if (result.changed) {
-      const added = (result.added || []).length;
-      const removed = (result.removed || []).length;
-      toast(
-        `成分股已更新：新增 ${added} 只，调出 ${removed} 只，当前 ${result.count} 只。` +
-          '可点「载入」→「同步到数据下载」后下载行情',
-        'success'
-      );
-    } else {
-      toast(`成分股无调整（${result.count} 只），文件未改动`, 'success');
-    }
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-}
-
-async function updateMembership() {
-  const path = valueOf('cfgMembership');
-  const item = (state.membershipFiles || []).find((entry) => entry.path === path);
-  if (!item) {
-    toast('请先选择成分时间轴（按指数成分股·动态模式）', 'warn');
-    return;
-  }
-  try {
-    const task = await runTask({
-      url: '/api/update-membership',
-      payload: { membership_file: path },
-      card: $('membershipTaskCard'),
-      badge: $('membershipTaskBadge'),
-      messageEl: $('membershipTaskMessage'),
-      progressEl: $('membershipProgress'),
-      consoleEl: $('membershipConsole'),
-      button: $('cfgUpdateMembershipBtn'),
-    });
-    const result = task.result || {};
-    loadMembershipFiles();
-    if (result.changed) {
-      const added = (result.added || []).length;
-      const removed = (result.removed || []).length;
-      toast(
-        `动态成分已更新：新增期别 ${result.new_date}（新增 ${added} 只，调出 ${removed} 只），共 ${result.periods} 期。` +
-          '可点「同步到数据下载」后下载行情',
-        'success'
-      );
-    } else {
-      toast(
-        `动态成分无调整（当前 ${result.count} 只，共 ${result.periods} 期），文件未改动`,
-        'success'
-      );
-    }
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-}
 
 /* ------------------------------------------------------------------ 行业龙头池 */
 function initLeaderPoolForm() {
@@ -1166,6 +1469,8 @@ function renderLeaderPools(items) {
   const wrap = $('leaderPoolsWrap');
   if (!wrap) return;
   const counter = $('leaderPoolCount');
+  const badge = $('poolTabCountLeader');
+  if (badge) badge.textContent = String((items || []).length);
   if (!items || !items.length) {
     wrap.innerHTML = '<p class="note">尚未生成龙头池</p>';
     if (counter) counter.textContent = '';
@@ -1183,8 +1488,15 @@ function renderLeaderPools(items) {
     return;
   }
   const rows = visible
-    .map(
-      (item) => `<tr>
+    .map((item) => {
+      const entry = (state.membershipFiles || []).find((file) => file.name === item.name);
+      const viewBtn = entry
+        ? `<button class="btn ghost" type="button" data-membership-view="${escapeHtml(entry.path)}">查看成分</button>`
+        : '';
+      const refreshBtn = entry
+        ? `<button class="btn ghost" type="button" data-leader-refresh="${escapeHtml(entry.path)}">更新成分</button>`
+        : '';
+      return `<tr>
         <td>${escapeHtml(item.label || item.name)}</td>
         <td>${escapeHtml(item.size)}</td>
         <td>${escapeHtml(item.scheme_label || '')}</td>
@@ -1195,9 +1507,10 @@ function renderLeaderPools(items) {
         <td>${item.union_count || '—'}</td>
         <td>${fmtPct(item.churn_rate || 0, 1)}</td>
         <td>${escapeHtml(item.updated_at || item.created_at || '')}</td>
-        <td><button class="btn ghost" type="button" data-leader-pool="${escapeHtml(item.name)}">用于回测</button></td>
-      </tr>`
-    )
+        <td>${viewBtn}${refreshBtn}
+          <button class="btn ghost" type="button" data-leader-pool="${escapeHtml(item.name)}">用于回测</button></td>
+      </tr>`;
+    })
     .join('');
   wrap.innerHTML =
     '<table><thead><tr><th>名称</th><th>规模</th><th>龙头定义</th><th>重检</th>' +
@@ -1206,6 +1519,16 @@ function renderLeaderPools(items) {
 }
 
 function handleLeaderPoolClick(event) {
+  const viewBtn = event.target.closest('[data-membership-view]');
+  if (viewBtn) {
+    viewPoolDetail(viewBtn.dataset.membershipView);
+    return;
+  }
+  const refreshBtn = event.target.closest('[data-leader-refresh]');
+  if (refreshBtn) {
+    rebuildPoolFile(refreshBtn.dataset.leaderRefresh, refreshBtn);
+    return;
+  }
   const button = event.target.closest('[data-leader-pool]');
   if (!button) return;
   selectLeaderPool(button.dataset.leaderPool);
@@ -2028,6 +2351,12 @@ function populatePaperFromConfig(config) {
   setValue('paperTakeProfit', risk.take_profit_pct);
   setValue('paperVolTarget', config.portfolio_vol_target);
   setValue('paperVolWindow', config.vol_window ?? 20);
+  if ($('paperDeferBuy')) {
+    $('paperDeferBuy').checked = Boolean(config.defer_buy_until_sold);
+  }
+  if ($('paperRiskAfterSell')) {
+    $('paperRiskAfterSell').checked = Boolean(config.risk_check_after_sell);
+  }
 
   setValue('paperStart', config.start_date || todayString());
   setValue('paperEnd', config.end_date || config.start_date || todayString());
@@ -2133,6 +2462,8 @@ function collectPaperConfig() {
     },
     portfolio_vol_target: numberValue('paperVolTarget', { optional: true, label: '波动率目标' }),
     vol_window: numberValue('paperVolWindow', { label: '波动窗口' }),
+    defer_buy_until_sold: Boolean($('paperDeferBuy') && $('paperDeferBuy').checked),
+    risk_check_after_sell: Boolean($('paperRiskAfterSell') && $('paperRiskAfterSell').checked),
   };
 }
 

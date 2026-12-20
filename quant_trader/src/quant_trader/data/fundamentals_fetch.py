@@ -24,15 +24,18 @@
 from __future__ import annotations
 
 import argparse
+import calendar as calendar_mod
 import json
 import re
 import socket
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable
 
 import pandas as pd
+
+from quant_trader.data.trade_calendar import TradeCalendar
 
 DEFAULT_INDEX_CODE = "000300"
 PIT_FILE_PREFIX = "fundamentals_"
@@ -220,9 +223,11 @@ def _fetch_index_cons_with_date(ak, index_code: str) -> tuple[list[str], str]:
     """
 
     code_cols = ("品种代码", "成分券代码", "证券代码", "成分股代码")
-    date_keywords = ("纳入日期", "生效日期", "调整日期", "日期")
+    #: 仅采纳真正的调样生效日；中证接口的「日期」是数据快照日，不能当生效日
+    date_keywords = ("纳入日期", "生效日期", "调整日期")
     date_re = re.compile(r"\d{4}-\d{2}-\d{2}")
-    for func_name in ("index_stock_cons", "index_stock_cons_csindex"):
+    candidates: list[tuple[list[str], str]] = []
+    for func_name in ("index_stock_cons_csindex", "index_stock_cons"):
         func = getattr(ak, func_name, None)
         if func is None:
             continue
@@ -248,7 +253,11 @@ def _fetch_index_cons_with_date(ak, index_code: str) -> tuple[list[str], str]:
             ]
             if parsed:
                 effective = max(parsed)
-        return codes, effective
+        candidates.append((codes, effective))
+    if candidates:
+        # 成分越全越可信；数量相同时优先带官方纳入日期的来源
+        candidates.sort(key=lambda item: (len(item[0]), bool(item[1])), reverse=True)
+        return candidates[0]
     return get_constituents(ak, index_code), ""
 
 
@@ -263,6 +272,77 @@ def _resolve_membership_union(
     return membership_path.parent.parent / "configs" / f"{prefix}_dynamic_{index_code}.txt"
 
 
+#: 按季度调样的指数（其余按半年调样）
+_QUARTERLY_INDEX_CODES = {"899050"}
+
+
+def _adjust_months(index_code: str) -> tuple[int, ...]:
+    return (3, 6, 9, 12) if index_code in _QUARTERLY_INDEX_CODES else (6, 12)
+
+
+def _second_friday(year: int, month: int) -> date:
+    fridays = [
+        date(year, month, day)
+        for day in range(1, calendar_mod.monthrange(year, month)[1] + 1)
+        if date(year, month, day).weekday() == 4
+    ]
+    return fridays[1]
+
+
+def _effective_after(trade_calendar: TradeCalendar, anchor: date) -> date:
+    """Friday 之后的下一交易日；日历未覆盖时回退到下一个工作日。"""
+
+    nxt = trade_calendar.next_trading_day(anchor)
+    if nxt:
+        return nxt
+    candidate = anchor + timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+    return candidate
+
+
+def _official_days(
+    trade_calendar: TradeCalendar, year: int, months: tuple[int, ...]
+) -> list[date]:
+    """某年的官方调样生效日：调样月第二个星期五的下一交易日。"""
+
+    return [_effective_after(trade_calendar, _second_friday(year, month)) for month in months]
+
+
+def _latest_official_day(
+    trade_calendar: TradeCalendar, index_code: str, today: date
+) -> date | None:
+    months = _adjust_months(index_code)
+    days = [
+        day
+        for year in (today.year - 1, today.year)
+        for day in _official_days(trade_calendar, year, months)
+        if day <= today
+    ]
+    return max(days) if days else None
+
+
+def _next_official_day(
+    trade_calendar: TradeCalendar, index_code: str, today: date
+) -> date | None:
+    """今天之后最近一个官方调样生效日。"""
+
+    months = _adjust_months(index_code)
+    days = [
+        day
+        for year in (today.year, today.year + 1)
+        for day in _official_days(trade_calendar, year, months)
+        if day > today
+    ]
+    return min(days) if days else None
+
+
+def _is_official_day(
+    trade_calendar: TradeCalendar, index_code: str, day: date
+) -> bool:
+    return day in _official_days(trade_calendar, day.year, _adjust_months(index_code))
+
+
 def refresh_membership(
     membership_file: str | Path,
     index_code: str,
@@ -271,11 +351,13 @@ def refresh_membership(
     log: LogFunc | None = None,
     progress: ProgressFunc | None = None,
 ) -> dict:
-    """拉取指数最新成分与纳入日期，追加成分时间轴；无调整则不改动。
+    """拉取指数最新成分，按官方调样日追写期别；无调整则不改动。
 
-    与静态快照不同，这里保留历史期别：仅当当前成分与时间轴最新一期不同时，
-    才以权威的最新``纳入日期``作为生效日追加一期，并同步重建并集文件。
-    不重写、不删除任何历史期别。
+    期别日期一律取官方调样生效日：调样月（多数指数 6/12 月，北证50 为 3/6/9/12 月）
+    第二个星期五的下一交易日，并优先采用接口给出的最新``纳入日期``。
+    若数据源已换上下一期成分、但官方生效日未到（例如调样公告发布当晚），
+    不会把新成分写进上一期，而是中止并提示可更新的日期。
+    旧版本曾用“今天”追加期别，更新时会把最新一期的非官方日期改写为对应官方日期。
     """
 
     log = log or (lambda _: None)
@@ -288,14 +370,87 @@ def refresh_membership(
 
     ak = _import_akshare()
     progress(0.2, f"获取指数 {index_code} 当前成分与纳入日期…")
-    codes, effective_date = _fetch_index_cons_with_date(ak, index_code)
+    codes, api_date = _fetch_index_cons_with_date(ak, index_code)
     progress(0.6, "对比成分时间轴最新一期…")
 
     latest_day = max(raw) if raw else ""
     latest_set = set(raw.get(latest_day, [])) if latest_day else set()
     current = {f"{c}.{_exchange_suffix(c)}" for c in codes}
+    if not current:
+        raise RuntimeError(f"未获取到指数 {index_code} 的成分股，无法更新时间轴")
 
-    if current and current == latest_set and latest_day:
+    today = date.today()
+    trade_calendar = TradeCalendar(membership_path.parent)
+    official_latest = _latest_official_day(trade_calendar, index_code, today)
+    next_official = _next_official_day(trade_calendar, index_code, today)
+    api_day: date | None = None
+    pending_day: date | None = None
+    if api_date:
+        try:
+            parsed_api = date.fromisoformat(api_date)
+        except ValueError:
+            parsed_api = None
+        if parsed_api and parsed_api > today:
+            # 数据源已公布、但生效日还没到
+            pending_day = parsed_api
+        elif parsed_api:
+            api_day = parsed_api
+    candidates = [day for day in (official_latest, api_day) if day]
+    if not candidates:
+        raise RuntimeError("无法确定官方调样生效日，请先下载交易日历")
+    effective_date = max(candidates).isoformat()
+
+    # 旧逻辑可能用“今天”追加了非官方期别：把它并回官方调样日
+    migrated_from = ""
+    will_migrate = bool(
+        latest_day
+        and latest_day > effective_date
+        and not _is_official_day(
+            trade_calendar, index_code, date.fromisoformat(latest_day)
+        )
+    )
+    if will_migrate:
+        migrated_from = latest_day
+        if effective_date not in raw:
+            raw[effective_date] = raw[latest_day]
+        raw.pop(latest_day, None)
+        latest_day = max(raw) if raw else ""
+        latest_set = set(raw.get(latest_day, [])) if latest_day else set()
+    elif (
+        current != latest_set
+        and latest_day
+        and effective_date <= latest_day
+        and api_day is None
+    ):
+        if pending_day and pending_day > today:
+            # 公告已发布、生效日还没到：不能把下一期成分写进上一期
+            wait_day = (pending_day or next_official).isoformat()
+            raise RuntimeError(
+                f"数据源已公布 {wait_day} 生效的新成分，但该日尚未到；"
+                f"时间轴保持最新一期 {latest_day} 不变，请在 {wait_day} 当天或之后再次更新"
+            )
+        diff_add = sorted(current - latest_set)
+        diff_remove = sorted(latest_set - current)
+        warning = (
+            f"数据源与本地最新一期 {latest_day} 存在差异"
+            f"（数据源多 {len(diff_add)} 只、少 {len(diff_remove)} 只），"
+            "未到下一调样日，时间轴保持不变"
+        )
+        log(f"指数 {index_code}：{warning}")
+        progress(1.0, warning)
+        return {
+            "changed": False,
+            "warning": warning,
+            "count": len(current),
+            "periods": len(raw),
+            "added": diff_add,
+            "removed": diff_remove,
+            "new_date": "",
+            "membership_file": str(membership_path),
+            "index_code": index_code,
+        }
+
+    if not migrated_from and current == latest_set and latest_day:
         progress(1.0, f"指数 {index_code} 成分无调整（最新期 {latest_day}），保持不变")
         log(f"指数 {index_code} 成分无调整（最新期 {latest_day}，{len(current)} 只），时间轴未改动")
         return {
@@ -309,14 +464,15 @@ def refresh_membership(
             "index_code": index_code,
         }
 
-    if not current:
-        raise RuntimeError(f"未获取到指数 {index_code} 的成分股，无法更新时间轴")
+    if latest_set and len(current) < len(latest_set):
+        raise RuntimeError(
+            f"接口返回 {len(current)} 只，少于时间轴最新一期 {len(latest_set)} 只，"
+            "疑似数据源返回不全，已中止更新"
+        )
 
-    # 生效日优先用接口给出的最新纳入日期；缺失或与现有期别重复时用今天
-    if not effective_date or effective_date in raw:
-        effective_date = date.today().isoformat()
     added = sorted(current - latest_set)
     removed = sorted(latest_set - current)
+    existed = effective_date in raw
     raw[effective_date] = sorted(current)
     membership_path.parent.mkdir(parents=True, exist_ok=True)
     membership_path.write_text(
@@ -327,11 +483,12 @@ def refresh_membership(
     union_symbols = sorted({s for vals in raw.values() for s in vals})
     union_path.parent.mkdir(parents=True, exist_ok=True)
     union_path.write_text("\n".join(union_symbols) + "\n", encoding="utf-8")
-    progress(1.0, f"已追加期别 {effective_date}")
+    progress(1.0, f"已写入期别 {effective_date}")
+    migrate_note = f"（原非官方期别 {migrated_from} 已改写）" if migrated_from else ""
     log(
-        f"已更新 {membership_path.name}：追加期别 {effective_date}，"
-        f"新增 {len(added)} 调出 {len(removed)}，共 {len(raw)} 期；"
-        f"并集 {len(union_symbols)} 只 -> {union_path.name}"
+        f"已更新 {membership_path.name}：{'改写' if existed else '追加'}官方调样日 "
+        f"{effective_date}{migrate_note}，新增 {len(added)} 调出 {len(removed)}，"
+        f"共 {len(raw)} 期；并集 {len(union_symbols)} 只 -> {union_path.name}"
     )
     return {
         "changed": True,
@@ -340,6 +497,7 @@ def refresh_membership(
         "added": added,
         "removed": removed,
         "new_date": effective_date,
+        "migrated_from": migrated_from,
         "membership_file": str(membership_path),
         "union_file": str(union_path),
         "index_code": index_code,

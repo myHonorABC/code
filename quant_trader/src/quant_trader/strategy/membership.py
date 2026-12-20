@@ -48,6 +48,12 @@ class IndexMembership:
     def periods(self) -> int:
         return len(self._days)
 
+    @property
+    def latest(self) -> str:
+        """最后一个期别的日期（ISO 字符串）。"""
+
+        return self._days[-1] if self._days else ""
+
 
 class MembershipFilterStrategy(Strategy):
     """叠加指数成分限制：调出的持仓默认不强制卖出，仅禁止再买入。

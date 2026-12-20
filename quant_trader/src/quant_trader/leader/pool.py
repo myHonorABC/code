@@ -954,6 +954,70 @@ def ensure_pool_current(
     return extend_pool(spec, path, root=root, log=log)
 
 
+def update_pool(
+    membership_file: str | Path,
+    *,
+    root: Path | str | None = None,
+    log: Callable[[str], None] | None = None,
+    progress: Callable[[float, str], None] | None = None,
+) -> dict:
+    """按登记表里的原参数重算整条成分时间轴（前端「更新成分」）。
+
+    与 ``ensure_pool_current`` 只补检新年份不同，这里按原有规模、方案、重检频率、
+    上市门槛等参数从头检测每一期，用于行情与财报更新后刷新历史龙头。
+    """
+
+    log = log or (lambda message: None)
+    cache = _cache_dir(root)
+    path = Path(membership_file)
+    if not path.is_absolute():
+        candidate = PROJECT_ROOT / path
+        path = candidate if candidate.exists() else cache / path.name
+    if not path.exists():
+        raise FileNotFoundError(f"池文件不存在: {path.name}")
+    entry = _registry_entry(path.name, cache)
+    if not entry or not entry.get("size"):
+        raise ValueError(f"{path.name} 不是行业龙头池，无法按龙头参数更新")
+
+    existing = _read_membership(path)
+    scheme = int(entry.get("scheme") or 3)
+    weights = (
+        tuple(float(w) for w in entry["weights"])
+        if scheme == 0 and entry.get("weights")
+        else None
+    )
+    # 覆盖区间以现有时间轴为准：更新只刷新已有期别，不额外向前扩张历史
+    start = (
+        date.fromisoformat(min(existing))
+        if existing
+        else (
+            date.fromisoformat(str(entry["start"]))
+            if entry.get("start")
+            else date(2017, 1, 1)
+        )
+    )
+    spec = LeaderPoolSpec(
+        size=int(entry["size"]),
+        scheme=scheme,
+        weights=weights,
+        detect=str(entry.get("detect") or "annual"),
+        start=start,
+        end=date.today(),
+        seed=int(entry.get("seed") or 20261216),
+        output=path.name,
+        listed_by=date.fromisoformat(str(entry["listed_by"]))
+        if entry.get("listed_by")
+        else None,
+        min_bars=int(entry.get("min_bars") or POOL_MIN_BARS),
+        dynamic_slots=bool(entry.get("dynamic_slots")),
+    )
+    log(
+        f"按原参数重算 {path.name}：{spec.size} 只 / {spec.scheme_label} / "
+        f"{DETECT_LABELS.get(spec.detect, spec.detect)}，区间 {spec.start} ~ {spec.end}"
+    )
+    return build_pool(spec, root=root, log=log, progress=progress)
+
+
 # ------------------------------------------------------------------ 已生成的池
 def _read_membership(path: Path) -> dict[str, list[str]]:
     """读取现有成分时间轴；不存在或损坏时返回空字典。"""

@@ -100,6 +100,15 @@ class BacktestConfig(BaseSettings):
         None, ge=0.0, description="组合目标年化波动率，None/0 关闭波动率目标"
     )
     vol_window: int = Field(20, ge=2, description="计算组合已实现波动的交易日窗口")
+    # 同日「先卖后买」：买单的总仓位上限按「卖出后仓位」校验（默认关闭）。
+    # 开启后，队列中待成交卖单的市值会先从账户持仓市值中扣除，
+    # 避免先卖后买时买单被卖出前的持仓占满；撮合时序不变（卖单先成交、买单同一开盘价）。
+    risk_check_after_sell: bool = False
+    # 买单延迟到卖单成交后再提交（默认关闭）。
+    # 开启后，同一根 K 线上先提交的卖单撮合成交、资金到账后，买单才进入撮合队列，
+    # 买入成交推迟一根 K 线；可避免「先卖后买」调仓时买单被卖出前的持仓市值卡住。
+    # 对回测与模拟交易（含回放）统一生效。
+    defer_buy_until_sold: bool = False
 
 
 

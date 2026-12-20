@@ -197,6 +197,75 @@ a:hover { text-decoration: underline; }
 .leader-filters .field.inline select { min-width: 120px; }
 .leader-filters .field-hint { margin-left: auto; }
 .toolbar-divider { width: 1px; height: 24px; background: var(--line); }
+
+.pool-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  background: #f4f6fb;
+  border-radius: 10px;
+}
+.pool-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.pool-tab:hover { background: rgba(148, 163, 184, 0.16); color: #1f2937; }
+.pool-tab.active { background: #fff; color: #2563eb; font-weight: 600; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12); }
+.pool-tab-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.1);
+  color: #2563eb;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+}
+.pool-panel { display: none; }
+.pool-panel.active { display: block; animation: fade-in 0.18s ease; }
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.45);
+}
+.modal-card {
+  width: min(760px, 100%);
+  max-height: 82vh;
+  overflow: auto;
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+.pool-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.pool-detail-head h3 { font-size: 14px; }
+.pool-detail-head .sub { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.pool-detail-symbols { display: flex; flex-wrap: wrap; gap: 6px; max-height: 240px; overflow: auto; }
+.symbol-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #eef2fb;
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
 .form-actions { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
 .actions-left { display: flex; align-items: center; gap: 10px; }
 .actions { display: flex; align-items: center; gap: 10px; }

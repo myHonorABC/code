@@ -33,6 +33,14 @@ class LiveFeed:
     def set_bars(self, bars: dict[str, Bar]) -> None:
         self._bars = bars
 
+    @property
+    def symbols(self) -> list[str]:
+        return self._feed.symbols
+
+    @symbols.setter
+    def symbols(self, value: list[str]) -> None:
+        self._feed.symbols = value
+
     def get_bar(self, symbol: str, dt: datetime) -> Bar | None:
         return self._bars.get(symbol)
 
@@ -275,6 +283,25 @@ def run_live(
                     f"持仓 {position_count} 只"
                 )
             last_date = now.date()
+
+            reloaded = core.refresh_membership()
+            if reloaded:
+                session.log(
+                    f"成分时间轴已热加载：{reloaded['periods']} 期，"
+                    f"最新期别 {reloaded['latest']}"
+                )
+                fresh_symbols = [s for s in reloaded["union"] if s not in symbols]
+                if fresh_symbols:
+                    symbols.extend(fresh_symbols)
+                    config.universe = list(
+                        dict.fromkeys([*config.universe, *fresh_symbols])
+                    )
+                    feed.symbols = config.universe
+                    session.log(
+                        f"新调入成分 {len(fresh_symbols)} 只已加入行情订阅："
+                        f"{'、'.join(fresh_symbols[:8])}"
+                        f"{' 等' if len(fresh_symbols) > 8 else ''}"
+                    )
 
             quotes: dict[str, Bar] = {}
             try:

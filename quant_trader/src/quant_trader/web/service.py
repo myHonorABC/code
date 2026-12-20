@@ -281,6 +281,16 @@ def membership_file_label(stem: str) -> str | None:
     if not match:
         return None
     prefix = match.group(1)
+    static_pool = re.fullmatch(r"static_(\d+)_s(\w+)", prefix)
+    if static_pool:
+        return f"静态随机池{static_pool.group(1)}只（种子{static_pool.group(2)}）"
+    board_pool = re.fullmatch(r"board_([a-z_]+?)_(\d+)", prefix)
+    if board_pool:
+        board_name = {
+            "sh_main": "上证主板", "sz_main": "深证主板", "cyb": "创业板",
+            "star": "科创板", "bj": "北证", "csi": "全市场",
+        }.get(board_pool.group(1), board_pool.group(1))
+        return f"{board_name}市值池{board_pool.group(2)}只（半年度重建）"
     leader = re.fullmatch(r"leader_(?:dyn|custom)_(\d+)(?:_(\d+))?(_semi)?", prefix)
     if leader:
         scheme = f"S{leader.group(2)}" if leader.group(2) else "自定义权重"
@@ -1279,6 +1289,8 @@ class WebService:
         self._calendar_lock = threading.Lock()
         self._calendar_refresh_lock = threading.Lock()
         self._calendars: dict[str, TradeCalendar] = {}
+        self._data_index_lock = threading.Lock()
+        self._data_indexes: dict[str, dict[str, Any]] = {}
         self.paper = PaperSessionManager(self.root / "paper_sessions")
 
     # ------------------------------------------------------------------ 通用
@@ -1547,31 +1559,64 @@ class WebService:
         directory = self.resolve_path(cache_dir or "data_cache")
         if not directory.exists():
             return []
+        with self._data_index_lock:
+            return self._list_data_locked(directory)
+
+    def _list_data_locked(self, directory: Path) -> list[dict[str, Any]]:
+        """扫描 Parquet 缓存；用 ``.data_index.json`` 按 mtime/size 复用解析结果。"""
+
+        index_path = directory / ".data_index.json"
+        index = self._data_indexes.get(str(directory))
+        if index is None:
+            try:
+                index = json.loads(index_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                index = {}
+            self._data_indexes[str(directory)] = index
+
         items: list[dict[str, Any]] = []
+        changed = False
+        seen: set[str] = set()
         for path in directory.glob("*.parquet"):
             if not path.is_file():
                 continue
-            rows = 0
-            start = end = None
-            try:
-                df = pd.read_parquet(path, columns=["datetime"])
-                rows = int(len(df))
-                if rows:
-                    stamps = pd.to_datetime(df["datetime"])
-                    start = stamps.min().strftime("%Y-%m-%d")
-                    end = stamps.max().strftime("%Y-%m-%d")
-            except Exception:  # noqa: BLE001 - 单个坏文件不影响其他缓存展示
-                pass
-            symbol, adjust, source = self._parse_cache_name(path.stem)
             stat = path.stat()
+            seen.add(path.name)
+            entry = index.get(path.name)
+            if (
+                entry is None
+                or entry.get("mtime") != stat.st_mtime
+                or entry.get("size") != stat.st_size
+            ):
+                rows = 0
+                start = end = None
+                try:
+                    df = pd.read_parquet(path, columns=["datetime"])
+                    rows = int(len(df))
+                    if rows:
+                        stamps = pd.to_datetime(df["datetime"])
+                        start = stamps.min().strftime("%Y-%m-%d")
+                        end = stamps.max().strftime("%Y-%m-%d")
+                except Exception:  # noqa: BLE001 - 单个坏文件不影响其他缓存展示
+                    pass
+                entry = {
+                    "mtime": stat.st_mtime,
+                    "size": stat.st_size,
+                    "rows": rows,
+                    "start": start,
+                    "end": end,
+                }
+                index[path.name] = entry
+                changed = True
+            symbol, adjust, source = self._parse_cache_name(path.stem)
             items.append(
                 {
                     "symbol": symbol,
                     "adjust": adjust,
                     "source": source,
-                    "rows": rows,
-                    "start": start,
-                    "end": end,
+                    "rows": entry["rows"],
+                    "start": entry["start"],
+                    "end": entry["end"],
                     "size_kb": round(stat.st_size / 1024, 1),
                     "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
                         "%Y-%m-%d %H:%M"
@@ -1580,6 +1625,17 @@ class WebService:
                     "file": path.name,
                 }
             )
+        for name in list(index):
+            if name not in seen:
+                index.pop(name, None)
+                changed = True
+        if changed:
+            try:
+                index_path.write_text(
+                    json.dumps(index, ensure_ascii=False), encoding="utf-8"
+                )
+            except OSError:
+                pass
         items.sort(key=lambda item: item["mtime"], reverse=True)
         for item in items:
             item.pop("mtime", None)
@@ -1649,24 +1705,72 @@ class WebService:
                         )
                     except ValueError:
                         union_file = str(union_path).replace("\\", "/")
+                stat = path.stat()
+                stem = path.stem
+                if index_code:
+                    kind, kind_label = "index", "指数成分"
+                elif stem.startswith("leader_"):
+                    kind, kind_label = "leader", "龙头池"
+                elif stem.startswith("static_"):
+                    kind, kind_label = "static", "静态抽样"
+                elif stem.startswith("board_"):
+                    kind, kind_label = "board", "板块池"
+                else:
+                    kind, kind_label = "custom", "自建池"
+                if kind == "custom":
+                    # 自建池直接用文件名（去掉 _membership）作为显示名，即用户创建时填写的名称
+                    default_label = (
+                        stem[: -len("_membership")] if stem.endswith("_membership") else stem
+                    )
+                else:
+                    default_label = membership_file_label(path.stem)
                 items.append(
                     {
                         "name": path.name,
                         "path": display,
-                        "label": (
-                            leader_labels.get(path.name)
-                            or membership_file_label(path.stem)
-                            or display
-                        ),
+                        "label": leader_labels.get(path.name) or default_label or display,
                         "periods": len(raw),
                         "start": min(raw) if raw else "",
                         "end": max(raw) if raw else "",
                         "symbols": symbols,
+                        "union_count": len(symbols),
                         "index_code": index_code,
+                        "kind": kind,
+                        "kind_label": kind_label,
                         "union_file": union_file,
+                        "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                            "%Y-%m-%d %H:%M"
+                        ),
+                        "mtime": stat.st_mtime,
                     }
                 )
         return {"items": items}
+
+    def membership_detail(self, membership_file: str) -> dict[str, Any]:
+        """读取池文件的逐期成分与并集，供前端查看成分股。"""
+
+        if not membership_file:
+            raise ValueError("请选择要查看的池")
+        path = self.resolve_path(membership_file)
+        if not path.name.endswith("_membership.json"):
+            raise ValueError("只能查看 *_membership.json 池文件")
+        if not path.is_file():
+            raise FileNotFoundError(f"池文件不存在：{path.name}")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"池文件内容无法解析：{path.name}") from exc
+        periods = [
+            {"date": day, "symbols": sorted(raw[day]), "count": len(raw[day])}
+            for day in sorted(raw)
+        ]
+        union = sorted({symbol for values in raw.values() for symbol in values})
+        return {
+            "name": path.name,
+            "periods": periods,
+            "union": union,
+            "union_count": len(union),
+        }
 
     def list_fundamentals_files(self, directory: str | None = None) -> dict[str, Any]:
         """按报告期列出 PIT 基本面文件与公告日范围。"""
@@ -2040,7 +2144,373 @@ class WebService:
             task.log("完成：成分无调整，时间轴保持不变")
         return result
 
+    # ------------------------------------------------------------------ 自建池
+    def create_custom_pool(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """把手填的标的保存为单期自建池（``data_cache/{名称}_membership.json``）。"""
+
+        from quant_trader.data.board_pool import DEFAULT_START, parse_pool_stem
+
+        name = str(payload.get("name") or "").strip()
+        if name.endswith("_membership"):
+            name = name[: -len("_membership")].strip()
+        if not name:
+            raise ValueError("请填写自建池名称")
+        if len(name) > 30:
+            raise ValueError("自建池名称过长（最多 30 个字符）")
+        if any(char in name for char in '\\/:*?"<>|') or name.startswith("."):
+            raise ValueError('自建池名称不能包含 \\ / : * ? " < > | 或点开头')
+        if (
+            name.startswith(("board_", "static_", "leader_"))
+            or re.fullmatch(r"\d{6}", name)
+            or parse_pool_stem(f"{name}_membership") is not None
+        ):
+            raise ValueError("该名称会被识别为板块池 / 静态抽样 / 龙头池 / 指数成分，请换一个名称")
+
+        symbols = self._parse_pool_symbols(payload.get("symbols"))
+        if not symbols:
+            raise ValueError("请先在标的列表填写至少一个代码")
+
+        target = self.resolve_path("data_cache") / f"{name}_membership.json"
+        if target.exists():
+            raise ValueError(f"已存在同名自建池：{target.name}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps({DEFAULT_START.isoformat(): symbols}, ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+        return {
+            "name": target.name,
+            "label": name,
+            "path": f"data_cache/{target.name}",
+            "periods": 1,
+            "start": DEFAULT_START.isoformat(),
+            "count": len(symbols),
+            "symbols": symbols,
+        }
+
+    @staticmethod
+    def _parse_pool_symbols(raw: Any) -> list[str]:
+        """把文本框内容（换行 / 逗号 / 空格分隔）规范化为 ``600000.SH`` 形式的代码列表。"""
+
+        if isinstance(raw, (list, tuple)):
+            tokens = [str(item) for item in raw]
+        else:
+            tokens = re.split(r"[\s,，;；、]+", str(raw or ""))
+        symbols: list[str] = []
+        invalid: list[str] = []
+        for token in tokens:
+            text = token.strip().upper().replace(" ", "")
+            if not text:
+                continue
+            compact = text.replace(".", "")
+            if compact[:2] in {"SH", "SZ", "BJ"}:
+                market, code = compact[:2], compact[2:]
+            elif compact[-2:] in {"SH", "SZ", "BJ"}:
+                market, code = compact[-2:], compact[:-2]
+            else:
+                market, code = "", compact
+            if not re.fullmatch(r"\d{6}", code):
+                invalid.append(token.strip())
+                continue
+            if not market:
+                if code.startswith(("60", "68", "69")):
+                    market = "SH"
+                elif code.startswith(("00", "30")):
+                    market = "SZ"
+                elif code.startswith(("92", "4", "8")):
+                    market = "BJ"
+                else:
+                    invalid.append(token.strip())
+                    continue
+            symbol = f"{code}.{market}"
+            if symbol not in symbols:
+                symbols.append(symbol)
+        if invalid:
+            raise ValueError(f"以下代码无法识别：{'、'.join(invalid[:10])}")
+        return sorted(symbols)
+
+    def delete_custom_pool(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """删除自建池（指数成分 / 龙头池 / 板块池 / 静态抽样不允许删除）。"""
+
+        membership_file = str(payload.get("membership_file") or "").strip()
+        if not membership_file:
+            raise ValueError("请选择要删除的自建池")
+        path = self.resolve_path(membership_file)
+        if not path.is_file():
+            raise FileNotFoundError(f"池文件不存在：{path.name}")
+        stem = path.stem
+        if index_code_from_membership_file(stem) or stem.startswith(
+            ("leader_", "static_", "board_")
+        ):
+            raise ValueError(
+                "只能删除自建池：指数成分 / 龙头池 / 板块池 / 静态抽样不支持删除"
+            )
+        path.unlink()
+        label = stem[: -len("_membership")] if stem.endswith("_membership") else stem
+        return {"deleted": path.name, "label": label}
+
+    # ------------------------------------------------------------------ 板块池 / 静态池
+    def submit_rebuild_pool(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建"重建板块池 / 静态抽样池"任务。"""
+
+        from quant_trader.data.board_pool import parse_pool_stem
+
+        membership_file = str(payload.get("membership_file") or "").strip()
+        if not membership_file:
+            raise ValueError("请选择要重建的池文件")
+        path = self.resolve_path(membership_file)
+        if path.stem.startswith("leader_"):
+            if path.name not in self._leader_pool_labels():
+                raise ValueError(
+                    f"{path.name} 未登记为行业龙头池，无法按龙头参数更新成分"
+                )
+            if self.tasks.has_active("rebuild_leader_pool"):
+                raise ValueError("已有龙头池更新任务正在执行，请等待完成")
+            return self.tasks.submit(
+                "rebuild_leader_pool",
+                {"membership_file": membership_file},
+                self._run_update_leader_pool,
+            )
+        spec = parse_pool_stem(path.stem) if path.suffix == ".json" else None
+        if spec is None:
+            raise ValueError(
+                "该文件不是板块池或静态抽样池（文件名需符合 board_{板块}_{只数} / "
+                "static_{只数}_s{种子} 约定）"
+            )
+        if spec["kind"] == "static" and path.exists() and not payload.get("confirm"):
+            raise ValueError(
+                "静态抽样池的成分是固定样本：可用市值全集变化后，同一种子也无法复原原抽样，"
+                "重建会换掉大部分成分，请确认后再重建"
+            )
+        if self.tasks.has_active("rebuild_pool"):
+            raise ValueError("已有池重建任务正在执行，请等待完成")
+        return self.tasks.submit(
+            "rebuild_pool", {"membership_file": membership_file}, self._run_rebuild_pool
+        )
+
+    #: 池自动更新：每天该时刻（本地时间）检查一次
+    POOL_AUTO_UPDATE_TIME = (8, 30)
+    #: 自动更新状态（记录上次执行时间，避免重启后重复跑）
+    POOL_AUTO_UPDATE_STATE = "data_cache/.pool_auto_update.json"
+    POOL_AUTO_UPDATE_GROUPS = ("leader", "index", "static")
+
+    def start_pool_scheduler(self, *, startup_delay: float = 90.0) -> None:
+        """启动后台线程：每天定时（并在服务启动后）自动执行三类池的一键更新。"""
+
+        if getattr(self, "_pool_scheduler_started", False):
+            return
+        self._pool_scheduler_started = True
+        logger = logging.getLogger(__name__)
+
+        def loop() -> None:
+            time.sleep(max(5.0, startup_delay))
+            while True:
+                try:
+                    self.auto_update_pools()
+                except Exception:  # noqa: BLE001 - 后台任务异常不影响主服务
+                    logger.exception("池自动更新失败")
+                time.sleep(1800)
+
+        threading.Thread(target=loop, name="pool-auto-update", daemon=True).start()
+
+    def auto_update_pools(self, *, force: bool = False) -> list[dict[str, Any]]:
+        """每天自动跑一次三类池的一键更新；返回各分组的任务摘要。"""
+
+        now = datetime.now()
+        hour, minute = self.POOL_AUTO_UPDATE_TIME
+        state_path = self.root / self.POOL_AUTO_UPDATE_STATE
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if not force:
+            if now.hour * 60 + now.minute < hour * 60 + minute:
+                return []
+            if str(state.get("last") or "")[:10] == now.strftime("%Y-%m-%d"):
+                return []
+
+        results: list[dict[str, Any]] = []
+        for group in self.POOL_AUTO_UPDATE_GROUPS:
+            try:
+                task = self.submit_rebuild_pools({"group": group, "skip_current": True})
+            except ValueError:
+                results.append({"group": group, "status": "skipped"})
+                continue
+            task_id = task["id"]
+            deadline = time.time() + 3600
+            while time.time() < deadline:
+                current = self.tasks.get(task_id) or {}
+                if current.get("status") != "running":
+                    results.append(
+                        {
+                            "group": group,
+                            "status": current.get("status"),
+                            "result": current.get("result"),
+                        }
+                    )
+                    break
+                time.sleep(2)
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps(
+                {"last": now.strftime("%Y-%m-%d %H:%M"), "groups": results},
+                ensure_ascii=False,
+                indent=1,
+            ),
+            encoding="utf-8",
+        )
+        return results
+
+    def submit_rebuild_pools(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建「一键更新」任务：按标签页批量重建 / 更新池成分。"""
+
+        group = str(payload.get("group") or "").strip().lower()
+        if group not in {"leader", "index", "static"}:
+            raise ValueError("group 只能是 leader / index / static")
+        if self.tasks.has_active("rebuild_pool") or self.tasks.has_active(
+            "rebuild_leader_pool"
+        ):
+            raise ValueError("已有池更新任务正在执行，请等待完成后再提交")
+        return self.tasks.submit(
+            "rebuild_pools",
+            {"group": group, "skip_current": bool(payload.get("skip_current"))},
+            self._run_rebuild_pools,
+        )
+
+    def _run_rebuild_pools(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        """按标签页批量更新：龙头池重算、真实指数更新成分、板块池重建。"""
+
+        from quant_trader.data.board_pool import rebuild
+        from quant_trader.data.fundamentals_fetch import refresh_membership
+        from quant_trader.leader.pool import update_pool
+
+        group = str(payload["group"])
+        skip_current = bool(payload.get("skip_current"))
+        group_label = {"leader": "龙头池", "index": "动态指数池", "static": "静态池"}[
+            group
+        ]
+        items = self.list_membership_files("data_cache").get("items") or []
+        if group == "leader":
+            targets = [item for item in items if item.get("kind") == "leader"]
+        elif group == "index":
+            targets = [item for item in items if item.get("kind") == "index"]
+        else:
+            targets = [
+                item
+                for item in items
+                if item.get("kind") in {"board", "static", "custom"}
+            ]
+        if not targets:
+            raise ValueError(f"{group_label}标签页下没有可更新的池")
+
+        task.log(f"{group_label}一键更新：共 {len(targets)} 个池")
+        changed: list[str] = []
+        unchanged: list[str] = []
+        skipped: list[dict[str, str]] = []
+        failed: list[dict[str, str]] = []
+        for index, item in enumerate(targets, 1):
+            name = str(item.get("name") or "")
+            label = str(item.get("label") or name)
+            task.set_progress(index / len(targets), f"{index}/{len(targets)} {label}")
+            kind = str(item.get("kind") or "")
+            if group == "static" and kind in {"static", "custom"}:
+                reason = "静态抽样需逐个确认" if kind == "static" else "自建池无重建规则"
+                skipped.append({"name": name, "reason": reason})
+                task.log(f"[{index}/{len(targets)}] 跳过 {label}：{reason}")
+                continue
+            try:
+                path = self.resolve_path(str(item.get("path") or name))
+                if group == "leader":
+                    if skip_current:
+                        from quant_trader.leader.pool import ensure_pool_current
+
+                        result = ensure_pool_current(path, root=self.root, log=task.log)
+                        result["changed"] = bool(result.get("added"))
+                    else:
+                        result = update_pool(path, root=self.root, log=task.log)
+                elif group == "index":
+                    code = str(item.get("index_code") or "").strip()
+                    if not code:
+                        skipped.append({"name": name, "reason": "未识别指数代码"})
+                        task.log(f"[{index}/{len(targets)}] 跳过 {label}：未识别指数代码")
+                        continue
+                    result = refresh_membership(
+                        membership_file=path, index_code=code, log=task.log
+                    )
+                else:
+                    result = rebuild(
+                        path,
+                        self.resolve_path("data_cache"),
+                        date.today(),
+                        log=task.log,
+                    )
+            except Exception as exc:  # noqa: BLE001 - 单个池失败不影响其余
+                failed.append({"name": name, "error": str(exc)})
+                task.log(f"[{index}/{len(targets)}] 失败 {label}：{exc}")
+                continue
+            if result.get("changed"):
+                changed.append(name)
+            else:
+                unchanged.append(name)
+            task.log(f"[{index}/{len(targets)}] 完成 {label}")
+
+        task.log(
+            f"{group_label}一键更新结束：变更 {len(changed)}、未变 {len(unchanged)}、"
+            f"跳过 {len(skipped)}、失败 {len(failed)}"
+        )
+        return {
+            "group": group,
+            "total": len(targets),
+            "changed": len(changed),
+            "unchanged": len(unchanged),
+            "skipped": len(skipped),
+            "failed": failed,
+            "changed_pools": changed,
+            "skipped_pools": skipped,
+        }
+
+    def _run_rebuild_pool(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        from quant_trader.data.board_pool import rebuild
+
+        path = self.resolve_path(payload["membership_file"])
+        task.log("开始重建池文件（板块池按市值前 N / 静态池按固定种子）")
+        result = rebuild(
+            path, self.resolve_path("data_cache"), date.today(), log=task.log
+        )
+        if result.get("changed"):
+            task.log(
+                f"完成：{result.get('label')}，共 {result.get('periods')} 期，"
+                f"最新期别 {result.get('new_date') or ''}（{result.get('count')} 只）"
+            )
+        else:
+            task.log("完成：池成分无变化，文件未改动")
+        return result
+
     # ------------------------------------------------------------------ 行业龙头池
+    def _run_update_leader_pool(
+        self, payload: dict[str, Any], task: Task
+    ) -> dict[str, Any]:
+        """按登记参数重算龙头池的全部期别（行情 / 财报更新后刷新成分）。"""
+
+        from quant_trader.leader.pool import update_pool
+
+        path = self.resolve_path(payload["membership_file"])
+        task.log("按原参数重算龙头池：规模、方案、重检频率与上市门槛均沿用登记表")
+        result = update_pool(
+            path, root=self.root, log=task.log, progress=task.set_progress
+        )
+        result.pop("members", None)
+        result.pop("churn", None)
+        if result.get("changed"):
+            task.log(
+                f"完成：共 {result.get('periods')} 期，最后期别 "
+                f"{result.get('end_period') or ''}（{result.get('size')} 只）"
+            )
+        else:
+            task.log("完成：龙头名单与现有时间轴一致，文件未改动")
+        return result
+
     def submit_build_leader_pool(self, payload: dict[str, Any]) -> dict[str, Any]:
         """创建"生成行业龙头池"任务：按配置重新识别龙头，产出成分时间轴。"""
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Callable
 
 from quant_trader.config import BacktestConfig
@@ -54,6 +55,15 @@ class PaperTradingCore:
 
         self.pending: list[Order] = []
         self.orders: list[Order] = []
+        # 成分时间轴热加载：文件更新（新调样生效）后无需重启会话
+        self._membership_path = (
+            Path(config.membership_file) if config.membership_file else None
+        )
+        self._membership_wrapper: Strategy | None = self.strategy if config.membership_file else None
+        self._membership_mtime = self._read_mtime(self._membership_path)
+        # 延迟买入：等待卖单成交后再提交的买单
+        self._deferred_buys: list[Order] = []
+        self._deferred_ids: set[str] = set()
         self._ctx: StrategyContext | None = None
         self._log = log
 
@@ -65,6 +75,41 @@ class PaperTradingCore:
     def ctx(self) -> StrategyContext | None:
         return self._ctx
 
+    # ---------- 成分时间轴热加载 ----------
+    @staticmethod
+    def _read_mtime(path: Path | None) -> float:
+        if path is None:
+            return 0.0
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def refresh_membership(self) -> dict | None:
+        """成分时间轴文件更新后热加载；返回新并集（无变化或读取失败返回 None）。"""
+
+        path = self._membership_path
+        if path is None:
+            return None
+        stamp = self._read_mtime(path)
+        if stamp <= 0 or stamp == self._membership_mtime:
+            return None
+        from quant_trader.strategy.membership import IndexMembership
+
+        try:
+            fresh = IndexMembership.from_file(path)
+        except (OSError, ValueError):
+            return None  # 文件正在写入或损坏，下一轮轮询再试
+        self._membership_mtime = stamp
+        wrapper = self._membership_wrapper
+        if wrapper is not None and hasattr(wrapper, "membership"):
+            wrapper.membership = fresh
+        return {
+            "periods": fresh.periods,
+            "latest": fresh.latest,
+            "union": fresh.union(),
+        }
+
     def bind(self, feed) -> StrategyContext:
         self._ctx = StrategyContext(feed, self.account, self._submit_order)
         self.strategy.bind(self._ctx)
@@ -75,6 +120,19 @@ class PaperTradingCore:
     def _submit_order(self, order: Order) -> None:
         side_text = "买入" if order.side == OrderSide.BUY else "卖出"
         requested = order.quantity
+        # 延迟买入：队列中还有待成交卖单时，先把买单挂起，等卖单成交后再提交
+        if (
+            order.side == OrderSide.BUY
+            and self.config.defer_buy_until_sold
+            and order.order_id not in self._deferred_ids
+            and any(pending.side == OrderSide.SELL for pending in self.pending)
+        ):
+            self._deferred_ids.add(order.order_id)
+            self._deferred_buys.append(order)
+            self._log_msg(
+                f"买单延迟：{side_text} {order.symbol} {requested} 股 | 等待卖单成交后提交"
+            )
+            return
         bar = self._ctx.current_bars.get(order.symbol) if self._ctx else None
         if bar is None:
             order.reason = "无行情"
@@ -95,12 +153,16 @@ class PaperTradingCore:
             return
 
         position = self.account.get_position(order.symbol)
+        position_value_now = self.account.market_value
+        if order.side == OrderSide.BUY and self.config.risk_check_after_sell:
+            # 同日「先卖后买」口径：按卖出后仓位校验总仓位上限
+            position_value_now -= self._pending_sell_value()
         decision = self.risk.check_order(
             order,
             total_value=self.account.total_value,
             position_value=position.market_value,
             current_price=bar.close,
-            total_position_value=self.account.market_value,
+            total_position_value=position_value_now,
         )
         if not decision.approved:
             order.reason = decision.reason
@@ -135,6 +197,20 @@ class PaperTradingCore:
             f"委托提交：{side_text} {order.symbol} {order.quantity} 股 | "
             f"参考价 {bar.close:.3f}，等待下一轮报价撮合"
         )
+
+    def _pending_sell_value(self) -> float:
+        """队列中待成交卖单的市值，用于按「卖出后仓位」校验买入。"""
+        total = 0.0
+        bars = self._ctx.current_bars if self._ctx else {}
+        for order in self.pending:
+            if order.side != OrderSide.SELL:
+                continue
+            bar = bars.get(order.symbol)
+            price = bar.close if bar is not None else 0.0
+            if price <= 0:
+                price = self.account.get_position(order.symbol).last_price
+            total += order.quantity * max(price, 0.0)
+        return total
 
     # ---------- 撮合 ----------
     def match_pending(self, dt: datetime, bars: dict[str, Bar]) -> None:
@@ -177,6 +253,12 @@ class PaperTradingCore:
                     f"成交失败：{side_text} {order.symbol} {order.quantity} 股 | {order.reason}"
                 )
             self.strategy.on_order(order)
+
+        # 卖单已成交，把挂起的买单放回队列，下一轮报价撮合
+        if self._deferred_buys:
+            deferred, self._deferred_buys = self._deferred_buys, []
+            for order in deferred:
+                self._submit_order(order)
 
     # ---------- 止损止盈 ----------
     def _has_pending_sell(self, symbol: str) -> bool:

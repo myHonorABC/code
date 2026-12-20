@@ -287,35 +287,31 @@
                 <textarea id="cfgUniverse" rows="4"></textarea>
               </label>
               <div class="field span-2">
+                <span>存为自建池 <em>固定成分，之后可在「静态池」标签复用</em></span>
+                <div class="inline-actions">
+                  <input type="text" id="cfgSavePoolName" placeholder="池名称，如 消费白马20" maxlength="30" />
+                  <button class="btn ghost" type="button" id="cfgSavePoolBtn">保存为自建池</button>
+                  <small class="field-hint">名称即文件名（不可含 \ / : * ? " &lt; &gt; |），同名池不会被覆盖。</small>
+                </div>
+              </div>
+              <div class="field span-2">
                 <span>从成分股文件载入 <em>如 configs/universe_000905.txt</em></span>
                 <div class="inline-actions">
                   <select id="cfgUniverseFile"><option value="">— 选择成分股文件 —</option></select>
                   <button class="btn ghost" type="button" id="cfgLoadUniverseBtn">载入</button>
-                  <button class="btn ghost" type="button" id="cfgUpdateConstituentsBtn">更新成分股</button>
                   <button class="btn ghost" type="button" id="cfgSyncDownloadBtn">同步到数据下载</button>
                 </div>
               </div>
               <div class="field span-2">
-                <span>标的池模式 <em>按指数历史成分动态切换</em></span>
+                <span>标的池模式 <em>静态列表 / 池文件</em></span>
                 <div class="inline-actions">
                   <select id="cfgUniverseMode">
-                    <option value="static">静态标的列表</option>
-                    <option value="index">按指数成分股（动态）</option>
+                    <option value="static">静态标的列表（手填代码）</option>
+                    <option value="index">池文件（静态池 / 动态成分）</option>
                   </select>
-                  <select id="cfgMembership"><option value="">— 选择成分时间轴 —</option></select>
-                  <button class="btn ghost" type="button" id="cfgUpdateMembershipBtn">更新动态成分</button>
+                  <select id="cfgMembership"><option value="">— 选择池文件 —</option></select>
                 </div>
-                <small class="field-hint">选中动态模式后，标的列表由时间轴并集自动生成；成分调出当日清仓、次日开盘卖出，调入成分当日进入选股池。</small>
-              </div>
-              <div class="field span-2">
-                <span>调出处理 <em>动态模式专用</em></span>
-                <div class="inline-actions">
-                  <label class="inline-check">
-                    <input type="checkbox" id="cfgMembershipForceSell">
-                    调出成分次日强制清仓
-                  </label>
-                  <small class="field-hint">不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</small>
-                </div>
+                <small class="field-hint">选择池文件后，标的由时间轴并集自动生成：单期文件即静态池（全区间不换股），多期文件为动态池（调样日切换成分）。与沙盘口径一致：开始日期 2017-09-18、策略默认参数。</small>
               </div>
               <label class="field span-2">
                 <span>策略</span>
@@ -324,30 +320,6 @@
               </label>
             </div>
             <div class="strategy-params" id="strategyParams"></div>
-          </div>
-
-          <div class="card task-card hidden" id="constituentsTaskCard">
-            <div class="card-head">
-              <div>
-                <h2>成分股更新进度</h2>
-                <p class="sub" id="constituentsTaskMessage">等待执行</p>
-              </div>
-              <span class="task-badge" id="constituentsTaskBadge">排队中</span>
-            </div>
-            <div class="progress"><div class="progress-bar" id="constituentsProgress"></div></div>
-            <pre class="console" id="constituentsConsole"></pre>
-          </div>
-
-          <div class="card task-card hidden" id="membershipTaskCard">
-            <div class="card-head">
-              <div>
-                <h2>动态成分更新进度</h2>
-                <p class="sub" id="membershipTaskMessage">等待执行</p>
-              </div>
-              <span class="task-badge" id="membershipTaskBadge">排队中</span>
-            </div>
-            <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
-            <pre class="console" id="membershipConsole"></pre>
           </div>
 
           <div class="card span-2">
@@ -425,45 +397,93 @@
 
           <div class="card span-2">
             <div class="card-head">
-              <div><h2>已生成的龙头池</h2><p class="sub">点「用于回测」即可把标的池切换到该时间轴</p></div>
+              <div><h2>股票池 <em>标签页</em></h2><p class="sub">龙头池 / 动态指数池（按真实指数调样）/ 静态池（板块池·静态抽样·自建池，可重建），点「用于回测」即可把标的池切换到该时间轴</p></div>
             </div>
-            <div class="toolbar leader-filters" id="leaderPoolFilters">
-              <label class="field inline">
-                <span>搜索</span>
-                <input type="search" id="leaderFilterKeyword" placeholder="名称 / 龙头定义" />
-              </label>
-              <label class="field inline">
-                <span>规模</span>
-                <select id="leaderFilterSize">
-                  <option value="">全部</option>
-                  <option value="20">20 只</option>
-                  <option value="50">50 只</option>
-                  <option value="100">100 只</option>
-                  <option value="200">200 只</option>
-                </select>
-              </label>
-              <label class="field inline">
-                <span>重检</span>
-                <select id="leaderFilterDetect">
-                  <option value="">全部</option>
-                  <option value="annual">年度重检</option>
-                  <option value="semi">半年度重检</option>
-                </select>
-              </label>
-              <label class="field inline">
-                <span>龙头定义</span>
-                <select id="leaderFilterScheme">
-                  <option value="">全部</option>
-                  <option value="1">S1 市值主导</option>
-                  <option value="2">S2 偏市值</option>
-                  <option value="3">S3 均衡</option>
-                  <option value="4">S4 偏盈利</option>
-                  <option value="5">S5 质量主导</option>
-                </select>
-              </label>
-              <span class="field-hint" id="leaderPoolCount"></span>
+            <div class="pool-tabs" id="poolTabs">
+              <button class="pool-tab active" type="button" data-pool-tab="leader">
+                龙头池<span class="pool-tab-count" id="poolTabCountLeader">0</span>
+              </button>
+              <button class="pool-tab" type="button" data-pool-tab="index">
+                动态指数池<span class="pool-tab-count" id="poolTabCountIndex">0</span>
+              </button>
+              <button class="pool-tab" type="button" data-pool-tab="static">
+                静态池（可更新）<span class="pool-tab-count" id="poolTabCountStatic">0</span>
+              </button>
             </div>
-            <div class="table-wrap" id="leaderPoolsWrap"><p class="note">尚未生成龙头池</p></div>
+
+            <div class="pool-panel active" data-pool-panel="leader">
+              <div class="toolbar leader-filters" id="leaderPoolFilters">
+                <label class="field inline">
+                  <span>搜索</span>
+                  <input type="search" id="leaderFilterKeyword" placeholder="名称 / 龙头定义" />
+                </label>
+                <label class="field inline">
+                  <span>规模</span>
+                  <select id="leaderFilterSize">
+                    <option value="">全部</option>
+                    <option value="20">20 只</option>
+                    <option value="50">50 只</option>
+                    <option value="100">100 只</option>
+                    <option value="200">200 只</option>
+                  </select>
+                </label>
+                <label class="field inline">
+                  <span>重检</span>
+                  <select id="leaderFilterDetect">
+                    <option value="">全部</option>
+                    <option value="annual">年度重检</option>
+                    <option value="semi">半年度重检</option>
+                  </select>
+                </label>
+                <label class="field inline">
+                  <span>龙头定义</span>
+                  <select id="leaderFilterScheme">
+                    <option value="">全部</option>
+                    <option value="1">S1 市值主导</option>
+                    <option value="2">S2 偏市值</option>
+                    <option value="3">S3 均衡</option>
+                    <option value="4">S4 偏盈利</option>
+                    <option value="5">S5 质量主导</option>
+                  </select>
+                </label>
+                <span class="field-hint" id="leaderPoolCount"></span>
+                <button class="btn ghost" type="button" data-batch-update="leader">一键更新</button>
+              </div>
+              <div class="table-wrap" id="leaderPoolsWrap"><p class="note">尚未生成龙头池</p></div>
+            </div>
+
+            <div class="pool-panel" data-pool-panel="index">
+              <div class="toolbar leader-filters">
+                <label class="field inline">
+                  <span>搜索</span>
+                  <input type="search" id="indexFilterKeyword" placeholder="名称 / 指数代码 / 文件名" />
+                </label>
+                <span class="field-hint" id="indexPoolCount"></span>
+                <button class="btn ghost" type="button" data-batch-update="index">一键更新</button>
+              </div>
+              <div class="table-wrap" id="indexPoolsWrap"><p class="note">暂无真实指数成分时间轴</p></div>
+            </div>
+
+            <div class="pool-panel" data-pool-panel="static">
+              <div class="toolbar leader-filters">
+                <label class="field inline">
+                  <span>搜索</span>
+                  <input type="search" id="staticFilterKeyword" placeholder="名称 / 文件名" />
+                </label>
+                <label class="field inline">
+                  <span>类型</span>
+                  <select id="staticFilterKind">
+                    <option value="">全部</option>
+                    <option value="board">板块池</option>
+                    <option value="static">静态抽样</option>
+                    <option value="custom">自建池</option>
+                  </select>
+                </label>
+                <span class="field-hint" id="staticPoolCount"></span>
+                <button class="btn ghost" type="button" data-batch-update="static">一键更新</button>
+              </div>
+              <div class="table-wrap" id="staticPoolsWrap"><p class="note">暂无板块池 / 静态抽样池 / 自建池</p></div>
+            </div>
           </div>
 
           <div class="card">
@@ -530,7 +550,7 @@
 
           <div class="card span-2">
             <div class="card-head">
-              <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断与个股止损止盈</p></div>
+              <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断、个股止损止盈与调出处理</p></div>
             </div>
             <div class="form-grid six">
               <label class="field">
@@ -565,6 +585,36 @@
                 <span>波动窗口（交易日）</span>
                 <input type="number" id="cfgVolWindow" step="1" min="2" max="250">
               </label>
+              <label class="field">
+                <span>买单延迟 <em>可选</em></span>
+                <div class="inline-actions">
+                  <label class="inline-check">
+                    <input type="checkbox" id="cfgDeferBuy">
+                    卖单成交后再提交买单
+                  </label>
+                  <small class="field-hint">勾选后，同日调仓的买单推迟到卖单成交后提交，成交晚一根 K 线。</small>
+                </div>
+              </label>
+              <label class="field">
+                <span>同日卖买 <em>可选</em></span>
+                <div class="inline-actions">
+                  <label class="inline-check">
+                    <input type="checkbox" id="cfgRiskAfterSell">
+                    仓位校验按卖出后计算
+                  </label>
+                  <small class="field-hint">勾选后，买单的总仓位上限扣除待成交卖单市值，模拟卖出资金当日可用于买入。</small>
+                </div>
+              </label>
+              <div class="field span-2">
+                <span>调出处理 <em>动态模式专用</em></span>
+                <div class="inline-actions">
+                  <label class="inline-check">
+                    <input type="checkbox" id="cfgMembershipForceSell">
+                    调出成分次日强制清仓
+                  </label>
+                  <small class="field-hint">不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</small>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -588,6 +638,18 @@
         </div>
         <div class="progress"><div class="progress-bar" id="backtestProgress"></div></div>
         <pre class="console" id="backtestConsole"></pre>
+      </div>
+
+      <div class="card task-card hidden" id="membershipTaskCard">
+        <div class="card-head">
+          <div>
+            <h2>动态成分更新进度</h2>
+            <p class="sub" id="membershipTaskMessage">等待执行</p>
+          </div>
+          <span class="task-badge" id="membershipTaskBadge">排队中</span>
+        </div>
+        <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
+        <pre class="console" id="membershipConsole"></pre>
       </div>
     </section>
 
@@ -843,6 +905,26 @@
                   <span>波动窗口（交易日）</span>
                   <input type="number" id="paperVolWindow" step="1" min="2" max="250">
                 </label>
+                <label class="field">
+                  <span>买单延迟 <em>可选</em></span>
+                  <div class="inline-actions">
+                    <label class="inline-check">
+                      <input type="checkbox" id="paperDeferBuy">
+                      卖单成交后再提交买单
+                    </label>
+                    <small class="field-hint">勾选后，同日调仓的买单推迟到卖单成交后提交，成交晚一根 K 线。</small>
+                  </div>
+                </label>
+                <label class="field">
+                  <span>同日卖买 <em>可选</em></span>
+                  <div class="inline-actions">
+                    <label class="inline-check">
+                      <input type="checkbox" id="paperRiskAfterSell">
+                      仓位校验按卖出后计算
+                    </label>
+                    <small class="field-hint">勾选后，买单的总仓位上限扣除待成交卖单市值，模拟卖出资金当日可用于买入。</small>
+                  </div>
+                </label>
               </div>
             </details>
             <p class="note">实时模式仅雪球支持盘中报价；其他数据源或报价失败时自动回退到最新日线收盘价。</p>
@@ -929,6 +1011,23 @@
     </section>
   </main>
 </div>
+
+<div class="modal-mask hidden" id="poolDetailMask">
+  <div class="modal-card">
+    <div class="pool-detail-head">
+      <div>
+        <h3 id="poolDetailTitle">成分股</h3>
+        <p class="sub" id="poolDetailMeta"></p>
+      </div>
+      <div class="inline-actions">
+        <select id="poolDetailPeriod"></select>
+        <button class="btn ghost" type="button" id="poolDetailClose">关闭</button>
+      </div>
+    </div>
+    <div class="pool-detail-symbols" id="poolDetailSymbols"></div>
+  </div>
+</div>
+
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import pandas as pd
 
 from quant_trader.web.server import create_server
 from quant_trader.web.service import WebService
@@ -55,6 +56,140 @@ def test_save_and_load_yaml_config(tmp_path: Path) -> None:
     loaded = service.load_config_data("web_test")
     assert loaded["initial_capital"] == 2_000_000
     assert loaded["universe"] == config["universe"]
+
+
+def test_create_custom_pool(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    created = service.create_custom_pool(
+        {"name": "消费白马20", "symbols": "600519, 000858.SZ\n300750 sh600000 920045"}
+    )
+
+    assert created["label"] == "消费白马20" and created["count"] == 5
+    target = tmp_path / "data_cache" / "消费白马20_membership.json"
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert list(data) == ["2017-09-18"]
+    assert set(data["2017-09-18"]) == {
+        "600519.SH",
+        "000858.SZ",
+        "300750.SZ",
+        "600000.SH",
+        "920045.BJ",
+    }
+
+    with pytest.raises(ValueError):
+        service.create_custom_pool({"name": "消费白马20", "symbols": "600519"})
+    with pytest.raises(ValueError):
+        service.create_custom_pool({"name": "static_50", "symbols": "600519"})
+    with pytest.raises(ValueError):
+        service.create_custom_pool({"name": "坏池", "symbols": "abc"})
+
+    items = service.list_membership_files("data_cache")["items"]
+    item = next(entry for entry in items if entry["name"] == "消费白马20_membership.json")
+    assert item["kind"] == "custom" and item["label"] == "消费白马20"
+
+
+def test_auto_update_pools_writes_state(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    (tmp_path / "data_cache").mkdir(parents=True, exist_ok=True)
+
+    results = service.auto_update_pools(force=True)
+
+    assert len(results) == 3
+    state = json.loads(
+        (tmp_path / "data_cache" / ".pool_auto_update.json").read_text(encoding="utf-8")
+    )
+    assert state["last"]
+
+
+def test_submit_rebuild_pools_rejects_unknown_group(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+
+    with pytest.raises(ValueError, match="group"):
+        service.submit_rebuild_pools({"group": "unknown"})
+
+
+def test_rebuild_leader_pool_requires_registry(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    data_cache = tmp_path / "data_cache"
+    data_cache.mkdir(parents=True, exist_ok=True)
+    (data_cache / "leader_dyn_20_3_membership.json").write_text(
+        json.dumps({"2020-01-02": ["600519.SH"]}, ensure_ascii=False), encoding="utf-8"
+    )
+
+    # 未登记为龙头池（缺 leader_pools.json 条目）时拒绝更新
+    with pytest.raises(ValueError, match="未登记为行业龙头池"):
+        service.submit_rebuild_pool(
+            {"membership_file": "data_cache/leader_dyn_20_3_membership.json"}
+        )
+
+
+def test_delete_custom_pool(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    data_cache = tmp_path / "data_cache"
+    data_cache.mkdir(parents=True, exist_ok=True)
+    service.create_custom_pool({"name": "临时池", "symbols": "600519 000858"})
+    target = data_cache / "临时池_membership.json"
+    (data_cache / "board_cyb_50_membership.json").write_text(
+        json.dumps({"2017-09-18": ["300001.SZ"]}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError):
+        service.delete_custom_pool(
+            {"membership_file": "data_cache/board_cyb_50_membership.json"}
+        )
+    with pytest.raises(FileNotFoundError):
+        service.delete_custom_pool({"membership_file": "data_cache/不存在_membership.json"})
+
+    result = service.delete_custom_pool({"membership_file": "data_cache/临时池_membership.json"})
+    assert result["label"] == "临时池"
+    assert not target.exists()
+
+
+def test_list_data_uses_index_cache(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    cache = tmp_path / "data_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / "000001_SZ_qfq_xueqiu.parquet"
+    pd.DataFrame(
+        {"datetime": pd.to_datetime(["2024-01-02", "2024-01-03"]), "close": [1.0, 2.0]}
+    ).to_parquet(target, index=False)
+
+    first = service.list_data()
+    assert len(first) == 1 and first[0]["rows"] == 2
+    assert first[0]["start"] == "2024-01-02" and first[0]["end"] == "2024-01-03"
+    assert (cache / ".data_index.json").exists()
+
+    pd.DataFrame(
+        {
+            "datetime": pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04"]),
+            "close": [1.0, 2.0, 3.0],
+        }
+    ).to_parquet(target, index=False)
+    refreshed = WebService(root=tmp_path).list_data()
+    assert refreshed[0]["rows"] == 3 and refreshed[0]["end"] == "2024-01-04"
+
+
+def test_membership_detail(tmp_path: Path) -> None:
+    service = WebService(root=tmp_path)
+    data_cache = tmp_path / "data_cache"
+    data_cache.mkdir(parents=True, exist_ok=True)
+    (data_cache / "自选池_membership.json").write_text(
+        json.dumps(
+            {"2017-09-18": ["600000.SH", "000001.SZ"], "2018-06-11": ["000001.SZ"]}
+        ),
+        encoding="utf-8",
+    )
+
+    detail = service.membership_detail("data_cache/自选池_membership.json")
+    assert [period["date"] for period in detail["periods"]] == ["2017-09-18", "2018-06-11"]
+    assert detail["periods"][0]["count"] == 2
+    assert detail["union"] == ["000001.SZ", "600000.SH"]
+    assert detail["union_count"] == 2
+
+    with pytest.raises(ValueError):
+        service.membership_detail("data_cache/notes.txt")
+    with pytest.raises(FileNotFoundError):
+        service.membership_detail("data_cache/不存在_membership.json")
 
 
 def test_list_fundamentals_pit_summary(tmp_path: Path) -> None:

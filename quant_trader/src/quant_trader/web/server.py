@@ -162,6 +162,10 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 directory = (query.get("dir") or [None])[0]
                 self._send_json(self.server.service.list_membership_files(directory))
                 return
+            if path == "/api/membership-detail":
+                membership_file = (query.get("file") or [""])[0]
+                self._send_json(self.server.service.membership_detail(membership_file))
+                return
             if path == "/api/leader-pools":
                 self._send_json(self.server.service.list_leader_pools())
                 return
@@ -244,6 +248,25 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 payload = self._read_json()
                 task = service.submit_build_leader_pool(payload)
                 self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/rebuild-pool":
+                payload = self._read_json()
+                task = service.submit_rebuild_pool(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/rebuild-pools":
+                payload = self._read_json()
+                task = service.submit_rebuild_pools(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/create-pool":
+                payload = self._read_json()
+                created = service.create_custom_pool(payload)
+                self._send_json(created, HTTPStatus.CREATED)
+                return
+            if path == "/api/pools/delete":
+                payload = self._read_json()
+                self._send_json(service.delete_custom_pool(payload))
                 return
             if path == "/api/configs":
                 payload = self._read_json()
@@ -343,6 +366,7 @@ def run_server(
     """启动 Web 控制台并阻塞运行。"""
 
     httpd = create_server(host, port)
+    httpd.service.start_pool_scheduler()
     real_host, real_port = httpd.server_address[:2]
     display_host = "127.0.0.1" if real_host in {"0.0.0.0", "::"} else real_host
     url = f"http://{display_host}:{real_port}/"

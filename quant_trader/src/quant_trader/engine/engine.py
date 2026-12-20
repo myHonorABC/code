@@ -191,6 +191,9 @@ class BacktestEngine:
         # 波动率目标：下一日买入下单使用的暴露系数与平滑历史
         self._vol_scaler = 1.0
         self._vol_history: deque[float] = deque(maxlen=VOL_SMOOTH_DAYS)
+        # 延迟买入：等待卖单成交后再提交的买单
+        self._deferred_buys: list[Order] = []
+        self._deferred_ids: set[str] = set()
 
     def _log_msg(self, message: str) -> None:
         """输出运行日志（CLI/测试未注入日志回调或快速重建时忽略）。"""
@@ -206,6 +209,20 @@ class BacktestEngine:
 
         side_text = "买入" if order.side == OrderSide.BUY else "卖出"
         requested = order.quantity
+        # 延迟买入：队列中还有待成交卖单时，先把买单挂起，
+        # 等卖单撮合、资金到账后再提交（成交推迟一根 K 线）
+        if (
+            order.side == OrderSide.BUY
+            and self.config.defer_buy_until_sold
+            and order.order_id not in self._deferred_ids
+            and any(pending.side == OrderSide.SELL for pending in self._pending)
+        ):
+            self._deferred_ids.add(order.order_id)
+            self._deferred_buys.append(order)
+            self._log_msg(
+                f"买单延迟：{side_text} {order.symbol} {requested} 股 | 等待卖单成交后提交"
+            )
+            return
         bar = self._ctx.current_bars.get(order.symbol) if self._ctx else None
         if bar is None:
             order.reason = "无行情"
@@ -242,12 +259,16 @@ class BacktestEngine:
                     f"{scaled} 股（目标暴露 {self._vol_scaler:.0%}）"
                 )
                 order.quantity = scaled
+        position_value_now = self.account.market_value
+        if order.side == OrderSide.BUY and self.config.risk_check_after_sell:
+            # 同日「先卖后买」口径：按卖出后仓位校验总仓位上限
+            position_value_now -= self._pending_sell_value()
         decision = self.risk.check_order(
             order,
             total_value=self.account.total_value,
             position_value=pos.market_value,
             current_price=bar.close,
-            total_position_value=self.account.market_value,
+            total_position_value=position_value_now,
         )
         if not decision.approved:
             order.reason = decision.reason
@@ -285,6 +306,20 @@ class BacktestEngine:
         )
 
     # ---------- 撮合 ----------
+    def _pending_sell_value(self) -> float:
+        """队列中待成交卖单的市值，用于按「卖出后仓位」校验买入。"""
+        total = 0.0
+        bars = self._ctx.current_bars if self._ctx else {}
+        for order in self._pending:
+            if order.side != OrderSide.SELL:
+                continue
+            bar = bars.get(order.symbol)
+            price = bar.close if bar is not None else 0.0
+            if price <= 0:
+                price = self.account.get_position(order.symbol).last_price
+            total += order.quantity * max(price, 0.0)
+        return total
+
     def _match_pending(self, dt: datetime, bars: dict[str, Bar]) -> None:
         # 先交换队列，让 on_order 回调中新下的单进入新队列而不被覆盖
         pending, self._pending = self._pending, []
@@ -322,6 +357,12 @@ class BacktestEngine:
                     f"成交失败：{side_text} {order.symbol} {order.quantity} 股 | {order.reason}"
                 )
             self.strategy.on_order(order)
+
+        # 卖单已在本次撮合中成交，把挂起的买单放回队列，下一根 K 线开盘成交
+        if self._deferred_buys:
+            deferred, self._deferred_buys = self._deferred_buys, []
+            for order in deferred:
+                self._submit_order(order)
 
     # ---------- 风控止损止盈 ----------
     def _has_pending_sell(self, symbol: str) -> bool:
