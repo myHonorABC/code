@@ -61,7 +61,13 @@ class DualMAStrategy(Strategy):
         self.max_positions = int(self.params.get("max_positions", 10))
         self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
         self.index_ma = int(self.params.get("index_ma", 200))
-        self.use_index_filter = bool(self.params.get("use_index_filter", True))
+        # Web 表单传入的是字符串，需按文本解析，否则 "false" 会被 bool() 判为真
+        raw_index_filter = self.params.get("use_index_filter", True)
+        self.use_index_filter = str(raw_index_filter).strip().lower() not in (
+            "false",
+            "0",
+            "no",
+        )
 
     def _regime_ok(self) -> bool:
         """指数位于长期均线上方时才允许开新仓；数据不足时不干预。"""
@@ -171,7 +177,13 @@ class MomentumStrategy(Strategy):
         self.rebalance_days = int(self.params.get("rebalance_days", 20))
         self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
         self.index_ma = int(self.params.get("index_ma", 200))
-        self.use_index_filter = bool(self.params.get("use_index_filter", True))
+        # Web 表单传入的是字符串，需按文本解析，否则 "false" 会被 bool() 判为真
+        raw_index_filter = self.params.get("use_index_filter", True)
+        self.use_index_filter = str(raw_index_filter).strip().lower() not in (
+            "false",
+            "0",
+            "no",
+        )
         self._bars = 0
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
@@ -245,7 +257,13 @@ class MeanReversionStrategy(Strategy):
         self.max_positions = int(self.params.get("max_positions", 10))
         self.index_symbol = str(self.params.get("index_symbol", "000300.SH"))
         self.index_ma = int(self.params.get("index_ma", 200))
-        self.use_index_filter = bool(self.params.get("use_index_filter", True))
+        # Web 表单传入的是字符串，需按文本解析，否则 "false" 会被 bool() 判为真
+        raw_index_filter = self.params.get("use_index_filter", True)
+        self.use_index_filter = str(raw_index_filter).strip().lower() not in (
+            "false",
+            "0",
+            "no",
+        )
         # 个股止损：跌破成本价该比例即离场，避免超跌后继续下行；0 表示关闭
         self.stop_loss_pct = max(float(self.params.get("stop_loss_pct", 0.08)), 0.0)
 

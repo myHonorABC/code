@@ -331,6 +331,12 @@ STRATEGY_META: list[dict[str, Any]] = [
         "label": "双均线",
         "description": "短期均线上穿长期均线时买入，下穿时卖出；多标的时等权分散持有，并可选择指数趋势过滤。",
         "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
             {"name": "short", "label": "短均线周期", "default": 10, "min": 2, "max": 120, "step": 1},
             {"name": "long", "label": "长均线周期", "default": 20, "min": 3, "max": 250, "step": 1},
             {
@@ -357,6 +363,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "max": 1.0,
                 "step": 0.05,
             },
+            {
+                "name": "use_index_filter",
+                "label": "启用指数过滤（true/false）",
+                "type": "text",
+                "default": "true",
+            },
         ],
     },
     {
@@ -364,6 +376,12 @@ STRATEGY_META: list[dict[str, Any]] = [
         "label": "动量",
         "description": "按过去 N 日收益排序，做多最强的若干只并定期再平衡；可选指数趋势过滤。",
         "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
             {"name": "lookback", "label": "动量回看天数", "default": 20, "min": 2, "max": 250, "step": 1},
             {
                 "name": "max_positions",
@@ -397,6 +415,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "max": 1.0,
                 "step": 0.05,
             },
+            {
+                "name": "use_index_filter",
+                "label": "启用指数过滤（true/false）",
+                "type": "text",
+                "default": "true",
+            },
         ],
     },
     {
@@ -404,6 +428,12 @@ STRATEGY_META: list[dict[str, Any]] = [
         "label": "均值回归",
         "description": "价格低于均值一定标准差时买入，回归均值后卖出；多标的时等权分散持有。",
         "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
             {"name": "window", "label": "均线窗口", "default": 10, "min": 3, "max": 250, "step": 1},
             {
                 "name": "entry_z",
@@ -452,6 +482,12 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "min": 0.05,
                 "max": 1.0,
                 "step": 0.05,
+            },
+            {
+                "name": "use_index_filter",
+                "label": "启用指数过滤（true/false）",
+                "type": "text",
+                "default": "true",
             },
         ],
     },
@@ -743,6 +779,12 @@ STRATEGY_META: list[dict[str, Any]] = [
         "label": "行业动量轮动（ETF）",
         "description": "每月按近 60 日动量选出最强的 3 个行业/主题 ETF 等权持有；沪深300 跌破 MA200 时清仓。",
         "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
             {
                 "name": "momentum_days",
                 "label": "动量周期",
