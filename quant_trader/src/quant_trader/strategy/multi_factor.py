@@ -58,6 +58,8 @@ class MultiFactorStrategy(Strategy):
         )
         self._counter = 0
         self._warned_mismatch = False
+        # 符号 → 6 位代码的惰性缓存（标的池会随成分调整变化，不能缓存整个池子）
+        self._codes: dict[str, str] = {}
 
     def on_init(self) -> None:
         if not self._store.dates:
@@ -85,10 +87,14 @@ class MultiFactorStrategy(Strategy):
     def _market_ok(self) -> bool:
         if not self.use_market_filter or self.ctx is None:
             return True
-        hist = self.ctx.history(self.index_symbol, self.ma_days + 1)
-        if len(hist) < self.ma_days:
+        close = self.ctx.closes(self.index_symbol, self.ma_days + 1)
+        if close is None:
+            hist = self.ctx.history(self.index_symbol, self.ma_days + 1)
+            if len(hist) < self.ma_days:
+                return True
+            close = hist["close"].to_numpy(dtype=float)
+        if close.size < self.ma_days:
             return True
-        close = hist["close"].to_numpy(dtype=float)
         return bool(close[-1] > close[-self.ma_days :].mean())
 
     # ------------------------------------------------------------------ 选股
@@ -100,11 +106,15 @@ class MultiFactorStrategy(Strategy):
             logger.warning("日期 %s 没有可用的基本面快照，本月不调仓", dt.date())
             return []
 
-        candidates = {
-            bare_code(symbol): symbol
-            for symbol in self.ctx.feed.symbols
-            if self.ctx.is_tradable(symbol)
-        }
+        candidates: dict[str, str] = {}
+        for symbol in self.ctx.feed.symbols:
+            if not self.ctx.is_tradable(symbol):
+                continue
+            code = self._codes.get(symbol)
+            if code is None:
+                code = bare_code(symbol)
+                self._codes[symbol] = code
+            candidates[code] = symbol
         df = fund[fund.index.isin(candidates)].copy()
         if df.empty:
             if not self._warned_mismatch:
@@ -142,13 +152,18 @@ class MultiFactorStrategy(Strategy):
         return [candidates[code] for code in picked.index]
 
     def _price_factors(self, symbol: str) -> tuple[float, float] | None:
-        if self.ctx is None:
+        ctx = self.ctx
+        if ctx is None:
             return None
         window = max(self.momentum_days + self.momentum_skip, self.vol_days) + 1
-        hist = self.ctx.history(symbol, window)
-        if len(hist) < window:
+        close = ctx.closes(symbol, window)
+        if close is None:
+            hist = ctx.history(symbol, window)
+            if len(hist) < window:
+                return None
+            close = hist["close"].to_numpy(dtype=float)
+        if close.size < window:
             return None
-        close = hist["close"].to_numpy(dtype=float)
         end = close[-1 - self.momentum_skip]
         base = close[-1 - self.momentum_skip - self.momentum_days]
         if base <= 0:

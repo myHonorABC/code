@@ -239,6 +239,20 @@ class DataFeed:
         end = bisect_right(self._stamps[symbol], dt)
         return frame.iloc[max(0, end - window):end]
 
+    def close_window(self, symbol: str, dt: datetime, window: int) -> np.ndarray | None:
+        """截至 dt（含）最近 ``window`` 根收盘价；数据不足返回 ``None``。
+
+        返回数组视图（不复制），供只需收盘价的策略避免构建 DataFrame。
+        """
+
+        arrays = self._arrays.get(symbol)
+        if arrays is None or window <= 0:
+            return None
+        row = self._pos[symbol].get(dt)
+        if row is None or row + 1 < window:
+            return None
+        return arrays["close"][row + 1 - window : row + 1]
+
     # ------------------------------------------------------------ 指标快取
     def bars_before(self, symbol: str, dt: datetime) -> int:
         """截至 dt（含）累计有多少根 K 线，等价于 ``len(get_history(...))`` 的上限。"""

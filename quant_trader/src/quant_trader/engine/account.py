@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import copy
 from datetime import datetime
 
 from quant_trader.data.models import (
@@ -37,7 +36,14 @@ class Account:
 
     @property
     def market_value(self) -> float:
-        return sum(p.market_value for p in self.positions.values())
+        """持仓总市值；空仓（如已清仓标的）直接跳过，避免无谓的属性访问。"""
+
+        total = 0.0
+        for pos in self.positions.values():
+            quantity = pos.quantity
+            if quantity:
+                total += quantity * pos.last_price
+        return total
 
     @property
     def total_value(self) -> float:
@@ -83,14 +89,25 @@ class Account:
         self._bought_today.clear()
 
     def snapshot(self, dt: datetime) -> AccountSnapshot:
+        market_value = self.market_value
+        # Position 只含标量字段，直接构造比 deepcopy（走通用序列化路径）快数倍
+        positions = {
+            symbol: Position(
+                symbol=pos.symbol,
+                quantity=pos.quantity,
+                avg_price=pos.avg_price,
+                available=pos.available,
+                last_price=pos.last_price,
+            )
+            for symbol, pos in self.positions.items()
+            if pos.quantity > 0
+        }
         snap = AccountSnapshot(
             datetime=dt,
             cash=self.cash,
-            market_value=self.market_value,
-            total_value=self.total_value,
-            positions={
-                s: copy.deepcopy(p) for s, p in self.positions.items() if p.quantity > 0
-            },
+            market_value=market_value,
+            total_value=self.cash + market_value,
+            positions=positions,
         )
         self.snapshots.append(snap)
         return snap

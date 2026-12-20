@@ -21,6 +21,8 @@ import pandas as pd
 from quant_trader.data.models import Bar, Order, OrderSide, OrderType
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from quant_trader.engine.account import Account
     from quant_trader.data.feed import DataFeed
 
@@ -74,6 +76,13 @@ class StrategyContext:
         if self.current_dt is None:
             return pd.DataFrame()
         return self.feed.get_history(symbol, self.current_dt, window)
+
+    def closes(self, symbol: str, window: int) -> "np.ndarray | None":
+        """最近 ``window`` 根收盘价数组；无快路径或数据不足时返回 ``None``。"""
+
+        if self.current_dt is None or not self._fast_indicators:
+            return None
+        return self.feed.close_window(symbol, self.current_dt, window)
 
     def bars(self, symbol: str) -> int:
         """截至当日累计的 K 线数量（用于"数据是否足够"的判断）。"""
