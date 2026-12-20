@@ -42,6 +42,11 @@ def _tradable_bars(ctx, bars: dict[str, Bar]) -> dict[str, Bar]:
     return {s: b for s, b in bars.items() if ctx.is_tradable(s)}
 
 
+#: 双均线差值小于该阈值时回退逐窗口精确计算：浮点求和顺序可能改变"是否穿越"
+#: 的判定，回退后与旧实现的成交序列逐笔一致。
+_MA_DIFF_EPS = 1e-6
+
+
 @register_strategy
 class DualMAStrategy(Strategy):
     """双均线策略：短均线上穿长均线买入，下穿卖出。
@@ -88,17 +93,42 @@ class DualMAStrategy(Strategy):
             return
         self._on_bar_portfolio(tradable)
 
+    def _diff_pair(self, symbol: str) -> tuple[float, float] | None:
+        """快慢均线差值（前一日、当日）；数据不足时返回 ``None``。
+
+        与 ``close.rolling(...).mean()`` 的 ``iloc[-2] / iloc[-1]`` 语义一致，但走
+        预计算的滚动均值快路径，逐日取数只做一次数组访问。差值贴近 0 时回退
+        逐窗口精确计算：浮点求和顺序不同可能翻转"是否穿越"的判定。
+        """
+
+        ctx = self.ctx
+        if ctx.bars(symbol) < self.long + 1:
+            return None
+        short_now = ctx.ma(symbol, self.short)
+        short_prev = ctx.ma(symbol, self.short, 1)
+        long_now = ctx.ma(symbol, self.long)
+        long_prev = ctx.ma(symbol, self.long, 1)
+        if None in (short_now, short_prev, long_now, long_prev):
+            return None
+        prev_diff = short_prev - long_prev
+        curr_diff = short_now - long_now
+        if abs(prev_diff) >= _MA_DIFF_EPS and abs(curr_diff) >= _MA_DIFF_EPS:
+            return prev_diff, curr_diff
+        close = ctx.history(symbol, self.long + 1)["close"]
+        short_ma = close.rolling(self.short).mean()
+        long_ma = close.rolling(self.long).mean()
+        return (
+            float(short_ma.iloc[-2] - long_ma.iloc[-2]),
+            float(short_ma.iloc[-1] - long_ma.iloc[-1]),
+        )
+
     def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
-            hist = ctx.history(symbol, self.long + 1)
-            if len(hist) < self.long + 1:
+            pair = self._diff_pair(symbol)
+            if pair is None:
                 continue
-            close = hist["close"]
-            short_ma = close.rolling(self.short).mean()
-            long_ma = close.rolling(self.long).mean()
-            prev_diff = short_ma.iloc[-2] - long_ma.iloc[-2]
-            curr_diff = short_ma.iloc[-1] - long_ma.iloc[-1]
+            prev_diff, curr_diff = pair
 
             pos = ctx.position(symbol)
             if prev_diff <= 0 < curr_diff:  # 金叉
@@ -118,14 +148,10 @@ class DualMAStrategy(Strategy):
         slot_value = ctx.total_value * self.weight / max(1, self.max_positions)
         entries: list[tuple[float, str, float]] = []
         for symbol, bar in bars.items():
-            hist = ctx.history(symbol, self.long + 1)
-            if len(hist) < self.long + 1:
+            pair = self._diff_pair(symbol)
+            if pair is None:
                 continue
-            close = hist["close"]
-            short_ma = close.rolling(self.short).mean()
-            long_ma = close.rolling(self.long).mean()
-            prev_diff = short_ma.iloc[-2] - long_ma.iloc[-2]
-            curr_diff = short_ma.iloc[-1] - long_ma.iloc[-1]
+            prev_diff, curr_diff = pair
 
             pos = ctx.position(symbol)
             if prev_diff >= 0 > curr_diff:  # 死叉离场
@@ -157,10 +183,12 @@ def _regime_ok(ctx, symbol: str, ma: int, enabled: bool) -> bool:
     if ctx.bars(symbol) < ma:
         return True
     line = ctx.ma(symbol, ma)
-    bar = ctx.bar(symbol)
-    if line is None or bar is None:
+    # 不能用 ctx.bar：动态成分池每日会把 current_bars 收窄成当日成分，
+    # 指数不在其中，取到 None 会让过滤静默失效（永远放行）。
+    last = ctx.ma(symbol, 1)
+    if line is None or last is None:
         return True
-    return _snap(bar.close - line) > 0
+    return _snap(last - line) > 0
 
 
 @register_strategy

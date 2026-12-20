@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from datetime import date, timedelta
@@ -369,13 +370,18 @@ def _coverage_store(cache_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def _flush_coverage(cache_dir: Path, store: dict[str, dict[str, Any]]) -> None:
-    """把已确认区间表落盘（调用方需持有锁）。"""
+    """把已确认区间表落盘（调用方需持有锁）。
+
+    先写临时文件再原子替换：多个回测进程并行时，若直接覆盖写，
+    其他进程可能读到截断的 JSON（解析失败会丢掉全部已确认区间）。
+    """
 
     try:
         target = Path(cache_dir)
         target.mkdir(parents=True, exist_ok=True)
-        (target / _COVERAGE_FILE).write_text(
-            json.dumps(store, ensure_ascii=False), encoding="utf-8"
-        )
+        path = target / _COVERAGE_FILE
+        temp = path.with_suffix(".json.tmp")
+        temp.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, path)
     except OSError:
         logger.debug("已确认区间记录写入失败: %s", cache_dir, exc_info=True)

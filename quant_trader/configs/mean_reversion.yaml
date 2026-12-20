@@ -18,7 +18,7 @@ strategy_params:
   trend_ma: 60
   weight: 0.9
   max_positions: 10
-  index_symbol: 399673.SZ
+  index_symbol: 000300.SH
   index_ma: 200
   use_index_filter: true
 data:

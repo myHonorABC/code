@@ -10,7 +10,7 @@ membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: graham_growth
 strategy_params:
-  index_symbol: 399673.SZ
+  index_symbol: 000300.SH
   fundamental_dir: data_fundamentals_pit
   num_stocks: 10
   rebalance_days: 20

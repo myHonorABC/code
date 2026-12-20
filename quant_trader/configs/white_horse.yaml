@@ -10,7 +10,7 @@ membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: white_horse
 strategy_params:
-  index_symbol: 399673.SZ
+  index_symbol: 000300.SH
   exclude_board: true
   num_stock_bull: 8
   num_stock_bear: 4

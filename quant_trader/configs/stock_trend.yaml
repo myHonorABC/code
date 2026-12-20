@@ -10,7 +10,7 @@ membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
 strategy: stock_trend
 strategy_params:
-  index_symbol: 399673.SZ
+  index_symbol: 000300.SH
   entry_days: 20
   exit_days: 20
   atr_days: 14
