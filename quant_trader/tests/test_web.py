@@ -94,7 +94,12 @@ def test_auto_update_pools_writes_state(tmp_path: Path) -> None:
 
     results = service.auto_update_pools(force=True)
 
-    assert len(results) == 3
+    assert [item["group"] for item in results] == [
+        "leader",
+        "index",
+        "board",
+        "static",
+    ]
     state = json.loads(
         (tmp_path / "data_cache" / ".pool_auto_update.json").read_text(encoding="utf-8")
     )

@@ -22,6 +22,18 @@ def _target_quantity(ctx, symbol: str, price: float, weight: float) -> int:
     return max(qty, 0)
 
 
+#: 均线相关比较的容差：滚动均值对全体序列与对局部窗口的求和顺序不同，
+#: 结果存在 1e-16 量级差异；不设容差时"恰好相等"的交易日会随机判定，
+#: 使回测结果不可复现。价格量级下 1e-9 远小于最小变动单位。
+_MA_EPS = 1e-9
+
+
+def _snap(value: float) -> float:
+    """把均线差中的浮点噪声归零，使"恰好相等"的判断稳定可复现。"""
+
+    return 0.0 if -_MA_EPS < value < _MA_EPS else value
+
+
 def _tradable_bars(ctx, bars: dict[str, Bar]) -> dict[str, Bar]:
     """剔除指数等不可交易标的（未绑定上下文时退回代码规则）。"""
 
@@ -136,11 +148,13 @@ def _regime_ok(ctx, symbol: str, ma: int, enabled: bool) -> bool:
 
     if not enabled:
         return True
-    hist = ctx.history(symbol, ma + 1)
-    if len(hist) < ma:
+    if ctx.bars(symbol) < ma:
         return True
-    close = hist["close"]
-    return float(close.iloc[-1]) > float(close.iloc[-ma:].mean())
+    line = ctx.ma(symbol, ma)
+    bar = ctx.bar(symbol)
+    if line is None or bar is None:
+        return True
+    return _snap(bar.close - line) > 0
 
 
 @register_strategy
@@ -173,10 +187,9 @@ class MomentumStrategy(Strategy):
     def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
-            hist = ctx.history(symbol, self.lookback + 1)
-            if len(hist) < self.lookback + 1:
+            ret = ctx.change(symbol, self.lookback)
+            if ret is None:
                 continue
-            ret = hist["close"].iloc[-1] / hist["close"].iloc[0] - 1
             pos = ctx.position(symbol)
             if ret > 0:
                 target = _target_quantity(ctx, symbol, bar.close, self.weight)
@@ -193,10 +206,9 @@ class MomentumStrategy(Strategy):
         scores: list[tuple[float, str, float]] = []
         if allow_entry:
             for symbol, bar in bars.items():
-                hist = ctx.history(symbol, self.lookback + 1)
-                if len(hist) < self.lookback + 1:
+                ret = ctx.change(symbol, self.lookback)
+                if ret is None:
                     continue
-                ret = float(hist["close"].iloc[-1] / hist["close"].iloc[0] - 1)
                 if ret > 0:
                     scores.append((ret, symbol, bar.close))
         scores.sort(reverse=True)
@@ -256,10 +268,9 @@ class MeanReversionStrategy(Strategy):
     def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
-            hist = ctx.history(symbol, self.window + 1)
-            if len(hist) < self.window + 1:
+            if ctx.bars(symbol) < self.window + 1:
                 continue
-            z, _ = self._zscore(hist, bar.close)
+            z, _ = self._zscore(symbol, bar.close)
             if z is None:
                 continue
             pos = ctx.position(symbol)
@@ -275,11 +286,11 @@ class MeanReversionStrategy(Strategy):
             elif z >= self.exit_z and pos.available > 0:  # 回归到阈值上方卖出
                 ctx.sell(symbol, pos.available)
 
-    def _zscore(self, hist, price: float):
-        close = hist["close"]
-        ma = close.rolling(self.window).mean().iloc[-1]
-        std = close.rolling(self.window).std().iloc[-1]
-        if std <= 0:
+    def _zscore(self, symbol: str, price: float):
+        ctx = self.ctx
+        ma = ctx.ma(symbol, self.window)
+        std = ctx.std(symbol, self.window)
+        if ma is None or std is None or std <= 0:
             return None, None
         return (price - ma) / std, ma
 
@@ -287,22 +298,20 @@ class MeanReversionStrategy(Strategy):
         ctx = self.ctx
         allow_entry = _regime_ok(ctx, self.index_symbol, self.index_ma, self.use_index_filter)
         slot_value = ctx.total_value * self.weight / max(1, self.max_positions)
-        lookback = max(self.window, self.trend_ma)
         entries: list[tuple[float, str, float]] = []
         for symbol, bar in bars.items():
-            hist = ctx.history(symbol, lookback + 1)
-            if len(hist) < self.window + 1:
+            if ctx.bars(symbol) < self.window + 1:
                 continue
-            z, _ = self._zscore(hist, bar.close)
+            z, _ = self._zscore(symbol, bar.close)
             if z is None:
                 continue
             uptrend = True
             if self.trend_ma > 0:
-                if len(hist) < self.trend_ma:
+                if ctx.bars(symbol) < self.trend_ma:
                     uptrend = False
                 else:
-                    trend_line = float(hist["close"].iloc[-self.trend_ma :].mean())
-                    uptrend = bar.close >= trend_line
+                    trend_line = ctx.ma(symbol, self.trend_ma)
+                    uptrend = trend_line is not None and _snap(bar.close - trend_line) >= 0
             pos = ctx.position(symbol)
             if self._stopped_out(ctx, symbol, bar.close):
                 if pos.available > 0:

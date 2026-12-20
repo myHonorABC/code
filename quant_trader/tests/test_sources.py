@@ -126,11 +126,11 @@ def test_xueqiu_empty_payload_returns_empty_frame(monkeypatch: pytest.MonkeyPatc
 def test_xueqiu_request_error_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     src = XueQiuSource(retries=2, retry_interval=0)
 
-    def boom(req: Any, timeout: float | None = None) -> Any:
+    def boom(url: str, headers: dict[str, str]) -> Any:
         raise OSError("network down")
 
     monkeypatch.setattr(src, "_init_session", lambda: None)
-    monkeypatch.setattr(src._opener, "open", boom)
+    monkeypatch.setattr(src._http, "get", boom)
     with pytest.raises(ConnectionError, match="雪球行情请求失败"):
         src.get_daily("600000.SH", date(2024, 1, 2), date(2024, 1, 4))
 

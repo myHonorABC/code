@@ -648,6 +648,18 @@ def normalize_report(
         disclosure_rows = disclosure_rows.drop_duplicates(subset="code", keep="last")
         disclosure_map = disclosure_rows.set_index("code")["announce_date"].to_dict()
 
+    # 业绩报表自带"最新公告日期"，作为披露日表缺失时的第二来源补采
+    report_announce: dict[str, pd.Timestamp] = {}
+    if {"股票代码", "最新公告日期"}.issubset(raw.columns):
+        rows = raw[["股票代码", "最新公告日期"]].copy()
+        rows["code"] = rows["股票代码"].astype(str).str.zfill(6)
+        rows["announce_date"] = pd.to_datetime(rows["最新公告日期"], errors="coerce")
+        rows = rows.dropna(subset=["announce_date"]).drop_duplicates(
+            subset="code", keep="last"
+        )
+        if not rows.empty:
+            report_announce = rows.set_index("code")["announce_date"].to_dict()
+
     df = raw[list(rename)].rename(columns=rename).copy()
     df["code"] = df["code"].astype(str).str.zfill(6)
     for col in ("net_profit", "profit_yoy", "inc_return", "roa", "eps", "cfps"):
@@ -655,6 +667,15 @@ def normalize_report(
     df["cash_flow_ratio"] = df["cfps"] / df["eps"].where(df["eps"] > 0)
 
     announce_dates = pd.to_datetime(df["code"].map(disclosure_map), errors="coerce")
+    missing_mask = announce_dates.isna()
+    if missing_mask.any() and report_announce:
+        secondary = pd.to_datetime(df["code"].map(report_announce), errors="coerce")
+        # 公告日不可能早于报告期结束日，越界值视为异常丢弃
+        secondary = secondary.where(secondary >= pd.Timestamp(report_end))
+        filled = missing_mask & secondary.notna()
+        if filled.any():
+            announce_dates = announce_dates.where(~filled, secondary)
+            log(f"{report_end} 用业绩报表最新公告日期补采 {int(filled.sum())} 只")
     fallback_count = int(announce_dates.isna().sum())
     if fallback_count:
         fallback = legal_disclosure_deadline(report_end)

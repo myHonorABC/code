@@ -11,16 +11,16 @@
 
 from __future__ import annotations
 
-import http.cookiejar
+import http.client
 import json
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from abc import ABC, abstractmethod
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pandas as pd
 
@@ -130,6 +130,110 @@ def _to_ms(d: date, end_of_day: bool = False) -> int:
     return int(dt.timestamp() * 1000)
 
 
+class _KeepAliveClient:
+    """线程内的 HTTP 长连接与 Cookie 共享（纯标准库）。
+
+    雪球行情接口单次 TCP + TLS 握手约 70ms，批量下载数百个标的时握手开销
+    可达数十秒。这里按线程缓存 ``HTTPSConnection`` 复用连接，并把 Cookie
+    集中管理，使多个线程可以并发请求而互不干扰。
+    """
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._local = threading.local()
+        self._cookies: dict[str, str] = {}
+        self._cookie_lock = threading.Lock()
+
+    # ---------- Cookie ----------
+    def set_cookie(self, name: str, value: str) -> None:
+        with self._cookie_lock:
+            self._cookies[name] = value
+
+    def cookie_header(self) -> str:
+        with self._cookie_lock:
+            return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+
+    def has_cookie(self, name: str) -> bool:
+        with self._cookie_lock:
+            return name in self._cookies
+
+    def clear_cookies(self) -> None:
+        with self._cookie_lock:
+            self._cookies.clear()
+
+    def _absorb(self, items: list[str]) -> None:
+        for raw in items:
+            pair = raw.split(";", 1)[0]
+            name, _, value = pair.partition("=")
+            if name.strip() and value.strip():
+                self.set_cookie(name.strip(), value.strip())
+
+    # ---------- 连接 ----------
+    def _conns(self) -> dict[str, http.client.HTTPSConnection]:
+        pool = getattr(self._local, "conns", None)
+        if pool is None:
+            pool = {}
+            self._local.conns = pool
+        return pool
+
+    def _drop(self, netloc: str) -> None:
+        conn = self._conns().pop(netloc, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - 关闭失败不影响后续重连
+                pass
+
+    def close(self) -> None:
+        for netloc in list(self._conns()):
+            self._drop(netloc)
+
+    def get(self, url: str, headers: dict[str, str]) -> tuple[int, bytes]:
+        """发送 GET 请求，连接被服务端关闭时自动重连一次。
+
+        雪球页面会先返回 301（同时种下风控 Cookie），因此这里跟随最多 3 次跳转，
+        与 ``urllib`` 默认行为保持一致。
+        """
+
+        for _ in range(4):
+            status, body, location = self._request_once(url, headers)
+            if status in (301, 302, 303, 307, 308) and location:
+                url = urllib.parse.urljoin(url, location)
+                continue
+            return status, body
+        return status, body
+
+    def _request_once(
+        self, url: str, headers: dict[str, str]
+    ) -> tuple[int, bytes, str | None]:
+        parts = urlsplit(url)
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        hdrs = dict(headers)
+        cookie = self.cookie_header()
+        if cookie:
+            hdrs["Cookie"] = cookie
+        last_exc: Exception | None = None
+        for _ in range(2):
+            pool = self._conns()
+            conn = pool.get(parts.netloc)
+            if conn is None:
+                conn = http.client.HTTPSConnection(parts.netloc, timeout=self._timeout)
+                pool[parts.netloc] = conn
+            try:
+                conn.request("GET", target, headers=hdrs)
+                resp = conn.getresponse()
+                body = resp.read()
+                self._absorb(resp.headers.get_all("Set-Cookie") or [])
+                location = resp.headers.get("Location")
+                if resp.will_close:
+                    self._drop(parts.netloc)
+                return resp.status, body, location
+            except (http.client.HTTPException, OSError) as exc:
+                last_exc = exc
+                self._drop(parts.netloc)
+        raise ConnectionError(f"HTTP 请求失败: {url} ({last_exc})") from last_exc
+
+
 class XueQiuSource(DataSource):
     """雪球（xueqiu.com）数据源。
 
@@ -172,48 +276,51 @@ class XueQiuSource(DataSource):
         self._timeout = timeout
         self._retries = max(1, retries)
         self._retry_interval = retry_interval
-        self._cookie_jar = http.cookiejar.CookieJar()
-        self._opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self._cookie_jar)
-        )
+        self._http = _KeepAliveClient(timeout)
         self._session_ready = False
+        self._session_lock = threading.Lock()
+        if token:
+            self._http.set_cookie("xq_a_token", token)
 
     # ------------------------------------------------------------------ 会话
     def _headers(self) -> dict[str, str]:
-        headers = {
+        return {
             "User-Agent": self.USER_AGENT,
             "Accept": "application/json, text/plain, */*",
             "Referer": self.HOME_URL,
         }
-        if self._token:
-            headers["Cookie"] = f"xq_a_token={self._token}"
-        return headers
 
     def _init_session(self) -> None:
         """访问雪球页面以获取行情接口所需的 Cookie。
 
         首页 ``/`` 不再下发 ``xq_a_token``，这里依次尝试 ``/hq``、``/about``，
-        确认拿到鉴权 Cookie 后再发起行情请求。
+        确认拿到鉴权 Cookie 后再发起行情请求。多个下载线程共用同一把锁，
+        只会真正执行一次预热。
         """
 
-        if self._token:
-            self._session_ready = True
+        if self._session_ready:
             return
-        last_exc: Exception | None = None
-        for url in self.WARMUP_URLS:
-            try:
-                req = urllib.request.Request(url, headers=self._headers())
-                with self._opener.open(req, timeout=self._timeout) as resp:
-                    resp.read()
-            except (urllib.error.URLError, OSError) as exc:
-                last_exc = exc
-                continue
-            if any(cookie.name == "xq_a_token" for cookie in self._cookie_jar):
+        with self._session_lock:
+            if self._session_ready:
+                return
+            if self._token:
                 self._session_ready = True
                 return
-        if last_exc is not None:
-            raise ConnectionError(f"访问雪球页面失败，请检查网络: {last_exc}") from last_exc
-        raise ConnectionError("雪球未下发鉴权 Cookie（xq_a_token），请稍后重试或在配置中填写 data.token")
+            last_exc: Exception | None = None
+            for url in self.WARMUP_URLS:
+                try:
+                    self._http.get(url, self._headers())
+                except (ConnectionError, OSError) as exc:
+                    last_exc = exc
+                    continue
+                if self._http.has_cookie("xq_a_token"):
+                    self._session_ready = True
+                    return
+            if last_exc is not None:
+                raise ConnectionError(f"访问雪球页面失败，请检查网络: {last_exc}") from last_exc
+            raise ConnectionError(
+                "雪球未下发鉴权 Cookie（xq_a_token），请稍后重试或在配置中填写 data.token"
+            )
 
     def _request(self, url: str) -> dict[str, Any]:
         """带重试的 GET 请求，返回解析后的 JSON。"""
@@ -223,20 +330,21 @@ class XueQiuSource(DataSource):
             try:
                 # 首页会话也纳入重试：首页偶发 400/限流时重建会话再试
                 self._init_session()
-                req = urllib.request.Request(url, headers=self._headers())
-                with self._opener.open(req, timeout=self._timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                status, body = self._http.get(url, self._headers())
+                if status >= 400:
+                    raise ConnectionError(f"HTTP {status}")
+                return json.loads(body.decode("utf-8"))
             except (
-                urllib.error.HTTPError,
-                urllib.error.URLError,
+                ConnectionError,
                 OSError,
                 ValueError,
-                ConnectionError,
             ) as exc:
                 last_exc = exc
                 # Cookie 失效 / 被限流：作废会话后重试
                 self._session_ready = False
-                self._cookie_jar.clear()
+                self._http.clear_cookies()
+                if self._token:
+                    self._http.set_cookie("xq_a_token", self._token)
                 if attempt + 1 < self._retries:
                     time.sleep(self._retry_interval)
         raise ConnectionError(f"雪球行情请求失败: {url} ({last_exc})") from last_exc

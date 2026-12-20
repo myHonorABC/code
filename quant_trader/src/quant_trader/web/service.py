@@ -11,11 +11,13 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
 import traceback
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -102,20 +104,34 @@ MEMBERSHIP_PREFIX_CODES: dict[str, str] = {
     "star50": "000688",
     "hs300": "000300",
     "zz500": "000905",
+    "zz800": "000906",
+    "zz1000": "000852",
+    "sh180": "000010",
     "bj50": "899050",
 }
 
 #: 龙头池生成的最早可用日期：财报与市值数据在此之前的覆盖不完整，过早生成会产生空成分
 LEADER_POOL_DATA_FLOOR = date(2015, 1, 1)
 
+#: 行情下载并发数：单标的下载几乎全是网络等待，并发可成倍缩短批量下载耗时
+#: （取 6 是兼顾速度与行情源的限流阈值）
+DOWNLOAD_WORKERS = 6
+
+#: 回测前置体检的并发数（逐只读取 Parquet 首尾日期）
+PREFLIGHT_WORKERS = 8
+
+
 #: 成分时间轴文件名前缀 → 指数中文名（离线兜底，优先于在线查询）。
 MEMBERSHIP_PREFIX_NAMES: dict[str, str] = {
     "cyb50": "创业板50",
     "sh50": "上证50",
     "sh180_proxy": "上证180近似（沪深300沪市成分）",
+    "sh180": "上证180",
     "star50": "科创50",
     "hs300": "沪深300",
     "zz500": "中证500",
+    "zz800": "中证800",
+    "zz1000": "中证1000",
     "bj50": "北证50",
 }
 
@@ -1146,6 +1162,8 @@ class Task:
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    #: 日志超过上限后被裁掉的行数，用于增量拉取时对齐全局序号
+    _log_dropped: int = 0
 
     def mark_running(self) -> None:
         with self._lock:
@@ -1157,7 +1175,9 @@ class Task:
         with self._lock:
             self.logs.append(f"[{datetime.now():%H:%M:%S}] {message}")
             if len(self.logs) > 1000:
-                del self.logs[:-1000]
+                dropped = len(self.logs) - 1000
+                del self.logs[:dropped]
+                self._log_dropped += dropped
             self.updated_at = _now()
 
     def set_progress(self, progress: float, message: str | None = None) -> None:
@@ -1182,8 +1202,10 @@ class Task:
             self.message = "执行失败"
             self.updated_at = _now()
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, logs_from: int = 0) -> dict[str, Any]:
         with self._lock:
+            # logs_from 是全局日志序号（已裁剪的历史按 _log_dropped 补齐偏移）
+            start = max(0, min(int(logs_from or 0) - self._log_dropped, len(self.logs)))
             return {
                 "id": self.id,
                 "kind": self.kind,
@@ -1191,7 +1213,10 @@ class Task:
                 "status_text": _STATUS_TEXT.get(self.status, self.status),
                 "progress": round(self.progress, 4),
                 "message": self.message,
-                "logs": list(self.logs),
+                # 只回传新增日志：长任务轮询时避免每次重复传输上千行
+                "logs": self.logs[start:],
+                "log_start": self._log_dropped + start,
+                "log_total": self._log_dropped + len(self.logs),
                 "error": self.error,
                 "result": self.result,
                 "created_at": self.created_at,
@@ -1244,10 +1269,10 @@ class TaskManager:
         else:
             task.finish(result)
 
-    def get(self, task_id: str) -> dict[str, Any] | None:
+    def get(self, task_id: str, logs_from: int = 0) -> dict[str, Any] | None:
         with self._lock:
             task = self._tasks.get(task_id)
-        return task.to_dict() if task else None
+        return task.to_dict(logs_from=logs_from) if task else None
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1291,6 +1316,10 @@ class WebService:
         self._calendars: dict[str, TradeCalendar] = {}
         self._data_index_lock = threading.Lock()
         self._data_indexes: dict[str, dict[str, Any]] = {}
+        self._label_lock = threading.Lock()
+        self._label_cache: tuple[tuple[tuple[str, float], ...], dict[str, str]] | None = None
+        self._pool_lock = threading.Lock()
+        self._pool_cache: tuple[tuple[tuple[str, float, int], ...], dict[str, Any]] | None = None
         self.paper = PaperSessionManager(self.root / "paper_sessions")
 
     # ------------------------------------------------------------------ 通用
@@ -1490,7 +1519,17 @@ class WebService:
         ]
 
     def config_labels(self) -> dict[str, str]:
-        """配置名 -> 中文展示名（按配置内的策略与指数变体推导）。"""
+        """配置名 -> 中文展示名（按配置内的策略与指数变体推导）。
+
+        每次打开页面都要用，但只有增删改配置时才需要重新解析 YAML，
+        因此按配置文件集合与修改时间做缓存。
+        """
+
+        signature = self._configs_signature()
+        with self._label_lock:
+            cached = self._label_cache
+            if cached is not None and cached[0] == signature:
+                return dict(cached[1])
 
         labels = {item["name"]: item.get("label", item["name"]) for item in STRATEGY_META}
         result: dict[str, str] = {}
@@ -1511,7 +1550,26 @@ class WebService:
                 label = f"{label}（{name}）"
             used.add(label)
             result[name] = label
-        return result
+        with self._label_lock:
+            self._label_cache = (signature, result)
+        return dict(result)
+
+    def _configs_signature(self) -> tuple[tuple[str, float], ...]:
+        """配置文件集合 + 修改时间，用于判断标签缓存是否失效。"""
+
+        signature: list[tuple[str, float]] = []
+        try:
+            with os.scandir(self.configs_dir) as entries:
+                for entry in entries:
+                    if entry.name.lower().endswith((".yaml", ".yml")):
+                        try:
+                            signature.append((entry.name, entry.stat().st_mtime))
+                        except OSError:
+                            continue
+        except OSError:
+            return ()
+        signature.sort()
+        return tuple(signature)
 
     def save_config(self, name: str, payload: dict[str, Any]) -> str:
         """校验并保存配置为 YAML 文件，返回实际文件名（不含后缀）。"""
@@ -1563,7 +1621,12 @@ class WebService:
             return self._list_data_locked(directory)
 
     def _list_data_locked(self, directory: Path) -> list[dict[str, Any]]:
-        """扫描 Parquet 缓存；用 ``.data_index.json`` 按 mtime/size 复用解析结果。"""
+        """扫描 Parquet 缓存；用 ``.data_index.json`` 按 mtime/size 复用解析结果。
+
+        目录遍历使用 ``os.scandir``：Windows 上每次 ``stat`` 都是一次系统调用，
+        上千个缓存文件逐个 `stat` 要 0.3 秒以上；``os.scandir`` 返回的
+        ``DirEntry`` 自带文件类型与大小/时间，可省掉绝大部分系统调用。
+        """
 
         index_path = directory / ".data_index.json"
         index = self._data_indexes.get(str(directory))
@@ -1577,54 +1640,61 @@ class WebService:
         items: list[dict[str, Any]] = []
         changed = False
         seen: set[str] = set()
-        for path in directory.glob("*.parquet"):
-            if not path.is_file():
-                continue
-            stat = path.stat()
-            seen.add(path.name)
-            entry = index.get(path.name)
-            if (
-                entry is None
-                or entry.get("mtime") != stat.st_mtime
-                or entry.get("size") != stat.st_size
-            ):
-                rows = 0
-                start = end = None
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".parquet"):
+                    continue
                 try:
-                    df = pd.read_parquet(path, columns=["datetime"])
-                    rows = int(len(df))
-                    if rows:
-                        stamps = pd.to_datetime(df["datetime"])
-                        start = stamps.min().strftime("%Y-%m-%d")
-                        end = stamps.max().strftime("%Y-%m-%d")
-                except Exception:  # noqa: BLE001 - 单个坏文件不影响其他缓存展示
-                    pass
-                entry = {
-                    "mtime": stat.st_mtime,
-                    "size": stat.st_size,
-                    "rows": rows,
-                    "start": start,
-                    "end": end,
-                }
-                index[path.name] = entry
-                changed = True
-            symbol, adjust, source = self._parse_cache_name(path.stem)
-            items.append(
-                {
-                    "symbol": symbol,
-                    "adjust": adjust,
-                    "source": source,
-                    "rows": entry["rows"],
-                    "start": entry["start"],
-                    "end": entry["end"],
-                    "size_kb": round(stat.st_size / 1024, 1),
-                    "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
-                        "%Y-%m-%d %H:%M"
-                    ),
-                    "mtime": stat.st_mtime,
-                    "file": path.name,
-                }
-            )
+                    if not entry.is_file():
+                        continue
+                    stat = entry.stat()
+                except OSError:  # 扫描过程中被删除的文件直接跳过
+                    continue
+                seen.add(entry.name)
+                entry_index = index.get(entry.name)
+                if (
+                    entry_index is None
+                    or entry_index.get("mtime") != stat.st_mtime
+                    or entry_index.get("size") != stat.st_size
+                ):
+                    path = Path(entry.path)
+                    rows = 0
+                    start = end = None
+                    try:
+                        df = pd.read_parquet(path, columns=["datetime"])
+                        rows = int(len(df))
+                        if rows:
+                            stamps = pd.to_datetime(df["datetime"])
+                            start = stamps.min().strftime("%Y-%m-%d")
+                            end = stamps.max().strftime("%Y-%m-%d")
+                    except Exception:  # noqa: BLE001 - 单个坏文件不影响其他缓存展示
+                        pass
+                    entry_index = {
+                        "mtime": stat.st_mtime,
+                        "size": stat.st_size,
+                        "rows": rows,
+                        "start": start,
+                        "end": end,
+                    }
+                    index[entry.name] = entry_index
+                    changed = True
+                symbol, adjust, source = self._parse_cache_name(Path(entry.name).stem)
+                items.append(
+                    {
+                        "symbol": symbol,
+                        "adjust": adjust,
+                        "source": source,
+                        "rows": entry_index["rows"],
+                        "start": entry_index["start"],
+                        "end": entry_index["end"],
+                        "size_kb": round(stat.st_size / 1024, 1),
+                        "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                            "%Y-%m-%d %H:%M"
+                        ),
+                        "mtime": stat.st_mtime,
+                        "file": entry.name,
+                    }
+                )
         for name in list(index):
             if name not in seen:
                 index.pop(name, None)
@@ -1854,22 +1924,29 @@ class WebService:
         if not directory.exists():
             return []
         items: list[dict[str, Any]] = []
-        for path in directory.glob("*.html"):
-            if not path.is_file():
-                continue
-            self.register_report(path)
-            stat = path.stat()
-            items.append(
-                {
-                    "name": path.name,
-                    "url": f"/reports/{quote(path.name)}",
-                    "size_kb": round(stat.st_size / 1024, 1),
-                    "created_at": datetime.fromtimestamp(stat.st_mtime).strftime(
-                        "%Y-%m-%d %H:%M"
-                    ),
-                    "mtime": stat.st_mtime,
-                }
-            )
+        # os.scandir 一次遍历即可拿到名称/大小/时间，避免逐文件 is_file + stat
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.lower().endswith(".html"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    stat = entry.stat()
+                except OSError:
+                    continue
+                self._remember_report(entry.name, Path(entry.path))
+                items.append(
+                    {
+                        "name": entry.name,
+                        "url": f"/reports/{quote(entry.name)}",
+                        "size_kb": round(stat.st_size / 1024, 1),
+                        "created_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                            "%Y-%m-%d %H:%M"
+                        ),
+                        "mtime": stat.st_mtime,
+                    }
+                )
         order = self._load_order()
         order_index = {nm: i for i, nm in enumerate(order)}
         fallback = len(order_index)
@@ -1882,9 +1959,20 @@ class WebService:
     def register_report(self, path: str | Path) -> None:
         """登记报告文件，便于自定义 report_dir 时也能通过 /reports/ 访问。"""
 
-        file_path = Path(path).resolve()
+        file_path = Path(path)
+        if not file_path.is_absolute():
+            file_path = self.root / file_path
+        self._remember_report(file_path.name, file_path)
+
+    def _remember_report(self, name: str, path: Path) -> None:
+        """登记报告路径；``resolve()`` 会逐文件查询真实路径（Windows 上很慢），
+        这里直接用绝对路径登记，只在读取时校验是否落在报告目录内。"""
+
         with self._report_lock:
-            self._report_files[file_path.name] = file_path
+            known = self._report_files.get(name)
+            if known is not None and str(known) == str(path):
+                return
+            self._report_files[name] = path
 
     def resolve_report(self, name: str) -> Path:
         """解析报告文件名，返回可安全读取的路径。"""
@@ -2293,7 +2381,7 @@ class WebService:
     POOL_AUTO_UPDATE_TIME = (8, 30)
     #: 自动更新状态（记录上次执行时间，避免重启后重复跑）
     POOL_AUTO_UPDATE_STATE = "data_cache/.pool_auto_update.json"
-    POOL_AUTO_UPDATE_GROUPS = ("leader", "index", "static")
+    POOL_AUTO_UPDATE_GROUPS = ("leader", "index", "board", "static")
 
     def start_pool_scheduler(self, *, startup_delay: float = 90.0) -> None:
         """启动后台线程：每天定时（并在服务启动后）自动执行三类池的一键更新。"""
@@ -2366,8 +2454,8 @@ class WebService:
         """创建「一键更新」任务：按标签页批量重建 / 更新池成分。"""
 
         group = str(payload.get("group") or "").strip().lower()
-        if group not in {"leader", "index", "static"}:
-            raise ValueError("group 只能是 leader / index / static")
+        if group not in {"leader", "index", "board", "static"}:
+            raise ValueError("group 只能是 leader / index / board / static")
         if self.tasks.has_active("rebuild_pool") or self.tasks.has_active(
             "rebuild_leader_pool"
         ):
@@ -2387,19 +2475,22 @@ class WebService:
 
         group = str(payload["group"])
         skip_current = bool(payload.get("skip_current"))
-        group_label = {"leader": "龙头池", "index": "动态指数池", "static": "静态池"}[
-            group
-        ]
+        group_label = {
+            "leader": "龙头池",
+            "index": "动态指数池",
+            "board": "板块池",
+            "static": "静态池",
+        }[group]
         items = self.list_membership_files("data_cache").get("items") or []
         if group == "leader":
             targets = [item for item in items if item.get("kind") == "leader"]
         elif group == "index":
             targets = [item for item in items if item.get("kind") == "index"]
+        elif group == "board":
+            targets = [item for item in items if item.get("kind") == "board"]
         else:
             targets = [
-                item
-                for item in items
-                if item.get("kind") in {"board", "static", "custom"}
+                item for item in items if item.get("kind") in {"static", "custom"}
             ]
         if not targets:
             raise ValueError(f"{group_label}标签页下没有可更新的池")
@@ -2522,11 +2613,46 @@ class WebService:
         )
 
     def list_leader_pools(self) -> dict[str, Any]:
-        """已生成的龙头池（含行业覆盖、并集只数、年均换出比例）。"""
+        """已生成的龙头池（含行业覆盖、并集只数、年均换出比例）。
+
+        每次打开页面都要展示，但池文件只在重建时变化，因此按文件签名缓存解析结果。
+        """
 
         from quant_trader.leader.pool import list_pools
 
-        return list_pools(self.root)
+        cache_dir = self.resolve_path("data_cache")
+        signature = self._dir_signature(cache_dir, "_membership.json")
+        with self._pool_lock:
+            cached = self._pool_cache
+            if cached is not None and cached[0] == signature:
+                return cached[1]
+        result = list_pools(self.root)
+        with self._pool_lock:
+            self._pool_cache = (signature, result)
+        return result
+
+    @staticmethod
+    def _dir_signature(directory: Path, suffix: str) -> tuple[tuple[str, float, int], ...]:
+        """目录内匹配后缀的文件签名（名称 + 修改时间 + 大小）。
+
+        只做目录遍历与 ``stat``，比逐个读文件解析 JSON 快两个数量级。
+        """
+
+        signature: list[tuple[str, float, int]] = []
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(suffix):
+                        continue
+                    try:
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    signature.append((entry.name, stat.st_mtime, stat.st_size))
+        except OSError:
+            return ()
+        signature.sort()
+        return tuple(signature)
 
     def _leader_pool_labels(self) -> dict[str, str]:
         """龙头池文件名 → 中文标签（只读登记表，避免重复解析成分文件）。"""
@@ -2732,26 +2858,41 @@ class WebService:
         downloaded: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
         total = len(cfg.universe)
-        for index, symbol in enumerate(cfg.universe, start=1):
-            task.set_progress((index - 1) / total, f"正在更新 {symbol}（{index}/{total}）")
+        done = 0
+        lock = threading.Lock()
+        # 下载是纯网络等待：并发拉取可把数百个标的的耗时压到原来的几分之一
+        workers = max(1, min(DOWNLOAD_WORKERS, total))
+
+        def _fetch_one(symbol: str) -> dict[str, Any]:
+            """更新单个标的，返回 {item?, error?}；日志在锁内输出以免串行错乱。"""
+
+            nonlocal done
             try:
                 result = cache.update(
                     source, symbol, cfg.start_date, cfg.end_date, cfg.data.adjust
                 )
-                df = result["df"]
-                if df.empty:
-                    message = "未获取到行情数据"
-                    task.log(f"[{symbol}] {message}")
-                    errors.append({"symbol": symbol, "error": message})
-                    continue
-                item = {
-                    "symbol": symbol,
-                    "rows": int(len(df)),
-                    "fetched": int(result["fetched"]),
-                    "start": result["start"].strftime("%Y-%m-%d"),
-                    "end": result["end"].strftime("%Y-%m-%d"),
-                }
-                downloaded.append(item)
+            except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断其他标的
+                with lock:
+                    done += 1
+                    task.log(f"[{symbol}] 更新失败: {exc}")
+                    task.set_progress(done / total, f"更新 {symbol}（{done}/{total}）")
+                return {"error": {"symbol": symbol, "error": str(exc)}}
+            df = result["df"]
+            if df.empty:
+                with lock:
+                    done += 1
+                    task.log(f"[{symbol}] 未获取到行情数据")
+                    task.set_progress(done / total, f"更新 {symbol}（{done}/{total}）")
+                return {"error": {"symbol": symbol, "error": "未获取到行情数据"}}
+            item = {
+                "symbol": symbol,
+                "rows": int(len(df)),
+                "fetched": int(result["fetched"]),
+                "start": result["start"].strftime("%Y-%m-%d"),
+                "end": result["end"].strftime("%Y-%m-%d"),
+            }
+            with lock:
+                done += 1
                 if item["fetched"]:
                     task.log(
                         f"[{symbol}] 新增 {item['fetched']} 条，共 {item['rows']} 条 "
@@ -2759,9 +2900,18 @@ class WebService:
                     )
                 else:
                     task.log(f"[{symbol}] 已是最新，跳过（共 {item['rows']} 条）")
-            except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断其他标的
-                task.log(f"[{symbol}] 更新失败: {exc}")
-                errors.append({"symbol": symbol, "error": str(exc)})
+                task.set_progress(done / total, f"更新 {symbol}（{done}/{total}）")
+            return {"item": item}
+
+        task.log(f"并发下载：{workers} 个线程 | 标的 {total} 个")
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="qt-dl") as pool:
+            for outcome in pool.map(_fetch_one, cfg.universe):
+                if "item" in outcome:
+                    downloaded.append(outcome["item"])
+                if "error" in outcome:
+                    errors.append(outcome["error"])
+        downloaded.sort(key=lambda item: item["symbol"])
+        cache.flush_coverage()
         task.log(f"更新完成：成功 {len(downloaded)} 个，失败 {len(errors)} 个")
         if errors and not downloaded:
             raise RuntimeError("所有标的更新失败，请检查代码、数据源或网络连接")
@@ -2786,28 +2936,33 @@ class WebService:
         full: list[str] = []
         partial: list[str] = []
         empty: list[str] = []
-        for symbol in universe:
+
+        def _inspect(symbol: str) -> tuple[str, str]:
+            """读取单只缓存的首尾日期，返回 (分类, symbol)。"""
+
             path = cache._path(symbol, cfg.data.adjust, cfg.data.source)  # noqa: SLF001
             if not path.exists():
-                empty.append(symbol)
-                continue
+                return "empty", symbol
             try:
                 stamps = pd.to_datetime(
                     pd.read_parquet(path, columns=["datetime"])["datetime"]
                 )
             except Exception:  # noqa: BLE001 - 损坏文件按缺失处理
-                empty.append(symbol)
-                continue
+                return "empty", symbol
             if stamps.empty:
-                empty.append(symbol)
-                continue
+                return "empty", symbol
             first, last = stamps.min().date(), stamps.max().date()
             if last < cfg.start_date or first > cfg.end_date:
-                empty.append(symbol)
-            elif first > cfg.start_date or last < cfg.end_date:
-                partial.append(symbol)
-            else:
-                full.append(symbol)
+                return "empty", symbol
+            if first > cfg.start_date or last < cfg.end_date:
+                return "partial", symbol
+            return "full", symbol
+
+        # 逐只读 Parquet 是纯磁盘 I/O，并发读取可显著缩短体检耗时
+        workers = max(1, min(PREFLIGHT_WORKERS, len(universe)))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="qt-pre") as pool:
+            for kind, symbol in pool.map(_inspect, universe):
+                {"full": full, "partial": partial, "empty": empty}[kind].append(symbol)
 
         def _preview(items: list[str], limit: int = 12) -> str:
             head = "、".join(items[:limit])

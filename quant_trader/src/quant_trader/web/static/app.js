@@ -387,7 +387,7 @@ function bindEvents() {
   $('poolDetailMask').addEventListener('click', (event) => {
     if (event.target === $('poolDetailMask')) closePoolDetail();
   });
-  ['indexPoolsWrap', 'staticPoolsWrap'].forEach((id) => {
+  ['indexPoolsWrap', 'boardPoolsWrap', 'staticPoolsWrap'].forEach((id) => {
     const el = $(id);
     if (el) el.addEventListener('click', handleMembershipPoolClick);
   });
@@ -837,14 +837,23 @@ const MEMBERSHIP_GROUPS = {
     badge: 'poolTabCountIndex',
     empty: '暂无真实指数成分时间轴',
   },
+  board: {
+    kinds: ['board'],
+    wrap: 'boardPoolsWrap',
+    count: 'boardPoolCount',
+    keyword: 'boardFilterKeyword',
+    kindFilter: '',
+    badge: 'poolTabCountBoard',
+    empty: '暂无板块池',
+  },
   static: {
-    kinds: ['board', 'static', 'custom'],
+    kinds: ['static', 'custom'],
     wrap: 'staticPoolsWrap',
     count: 'staticPoolCount',
     keyword: 'staticFilterKeyword',
     kindFilter: 'staticFilterKind',
     badge: 'poolTabCountStatic',
-    empty: '暂无板块池 / 静态抽样池 / 自建池',
+    empty: '暂无静态抽样池 / 自建池',
   },
 };
 
@@ -909,7 +918,8 @@ function renderMembershipGroup(name) {
       if (canUpdate) {
         updateBtn = `<button class="btn ghost" type="button" data-membership-update="${escapeHtml(item.path)}">更新成分</button>`;
       } else if (canRebuild) {
-        updateBtn = `<button class="btn ghost" type="button" data-membership-rebuild="${escapeHtml(item.path)}">重建</button>`;
+        const rebuildText = item.kind === 'board' ? '更新成分' : '重建';
+        updateBtn = `<button class="btn ghost" type="button" data-membership-rebuild="${escapeHtml(item.path)}">${rebuildText}</button>`;
       } else if (canRefreshLeader) {
         updateBtn = `<button class="btn ghost" type="button" data-membership-rebuild="${escapeHtml(item.path)}">更新成分</button>`;
       }
@@ -1822,28 +1832,42 @@ async function runTask(options) {
 
   try {
     let renderedSignature = '';
+    let logLines = [];
+    let logTotal = 0;
     for (;;) {
-      const task = await api(`/api/tasks/${started.id}`);
+      // logs_from 让后端只回传新增日志，长任务轮询不再重复下发全部历史
+      const task = await api(`/api/tasks/${started.id}?logs_from=${logTotal}`);
       const pct = Math.round((task.progress || 0) * 100);
       progressEl.style.width = `${pct}%`;
       messageEl.textContent = `${task.message || '执行中'}（${pct}%）`;
       badge.textContent = STATUS_TEXT[task.status] || task.status;
       badge.className = `task-badge ${task.status}`;
-      const logs = task.logs || [];
-      // 日志达到上限后长度不再变化，用首尾内容判断是否有更新
-      const signature = logs.length
-        ? `${logs.length}|${logs[0]}|${logs[logs.length - 1]}`
-        : '0';
-      if (signature !== renderedSignature) {
-        consoleEl.textContent = logs.join('\n');
-        consoleEl.scrollTop = consoleEl.scrollHeight;
-        renderedSignature = signature;
+      const fresh = task.logs || [];
+      const logStart = typeof task.log_start === 'number' ? task.log_start : 0;
+      if (logStart > logLines.length) {
+        // 服务端日志已被裁剪，本地历史不再连续，直接以服务端窗口为准
+        logLines = [];
+        renderedSignature = '';
       }
-      if (task.status === 'success') return task;
+      if (logStart < logLines.length) logLines.length = logStart;
+      if (fresh.length || logStart === 0) {
+        logLines = logLines.concat(fresh);
+        logTotal = typeof task.log_total === 'number' ? task.log_total : logLines.length;
+        const signature = `${logLines.length}|${logLines[logLines.length - 1] || ''}`;
+        if (signature !== renderedSignature) {
+          consoleEl.textContent = logLines.join('\n');
+          consoleEl.scrollTop = consoleEl.scrollHeight;
+          renderedSignature = signature;
+        }
+      }
+      if (task.status === 'success') {
+        task.logs = logLines;
+        return task;
+      }
       if (task.status === 'error') {
         throw new Error(task.error || task.message || '任务失败');
       }
-      await sleep(450);
+      await sleep(400);
     }
   } finally {
     if (button) {

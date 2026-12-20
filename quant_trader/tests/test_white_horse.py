@@ -197,6 +197,22 @@ def test_normalize_report_uses_actual_disclosure_and_fallback() -> None:
     assert result.loc["000002", "pb_ratio"] == 1.2
 
 
+def test_normalize_report_falls_back_to_report_announce_date() -> None:
+    raw = _raw_report()
+    raw["最新公告日期"] = ["2024-04-18", "2024-01-01"]
+    pb = pd.Series(
+        [1.0, 1.1, 1.2],
+        index=pd.to_datetime(["2024-01-01", "2024-04-18", "2024-04-30"]),
+    )
+    result = ff.normalize_report(
+        raw, None, {"000001": pb, "000002": pb}, date(2024, 3, 31)
+    ).set_index("code")
+    # 披露日表缺失时用业绩报表"最新公告日期"补采
+    assert result.loc["000001", "announce_date"] == "2024-04-18"
+    # 早于报告期结束日的公告日属异常值，丢弃后仍回退法定截止日
+    assert result.loc["000002", "announce_date"] == "2024-04-30"
+
+
 def _fake_akshare(
     calls: list[str],
     pb_calls: list[str] | None = None,

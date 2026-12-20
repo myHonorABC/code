@@ -58,8 +58,11 @@ class StrategyContext:
         self.current_bars: dict[str, Bar] = {}
         # 当日允许新开仓的标的集合（None 表示不限制），用于指数成分动态过滤
         self.allowed_buy_symbols: set[str] | None = None
-        # 不可交易的指数集合（引擎注入：基准、择时指数等，含代码规则识别的指数）
+        #: 不可交易的指数集合（引擎注入：基准、择时指数等，含代码规则识别的指数）
         self.non_tradable_symbols: set[str] = set()
+        #: 是否支持 O(1) 指标取值（回测的 DataFeed 支持；模拟交易的实时视图
+        #: 需要把当日报价拼进窗口，走 history 兜底路径以保证口径一致）
+        self._fast_indicators = hasattr(feed, "value_at") and hasattr(feed, "stamp_back")
 
     def is_tradable(self, symbol: str) -> bool:
         """是否可交易：排除引擎注入的指数集合与代码规则判定的指数。"""
@@ -71,6 +74,74 @@ class StrategyContext:
         if self.current_dt is None:
             return pd.DataFrame()
         return self.feed.get_history(symbol, self.current_dt, window)
+
+    def bars(self, symbol: str) -> int:
+        """截至当日累计的 K 线数量（用于"数据是否足够"的判断）。"""
+
+        if self.current_dt is None:
+            return 0
+        if self._fast_indicators:
+            return self.feed.bars_before(symbol, self.current_dt)
+        return len(self.history(symbol, 20000))
+
+    def ma(self, symbol: str, window: int, offset: int = 0) -> float | None:
+        """均线值：截至当日（或向前 ``offset`` 日）的 ``window`` 日均价。
+
+        等价于 ``close.rolling(window).mean().iloc[-1 - offset]``，但结果按标的
+        预计算缓存，逐日取数只需一次数组访问。
+        """
+
+        if self.current_dt is None or offset < 0 or window <= 0:
+            return None
+        if self._fast_indicators:
+            dt = self._shifted(symbol, offset)
+            if dt is None:
+                return None
+            return self.feed.value_at(symbol, dt, "mean", window)
+        hist = self.history(symbol, window + offset)
+        if len(hist) < window + offset:
+            return None
+        value = hist["close"].rolling(window).mean().iloc[-1 - offset]
+        return None if pd.isna(value) else float(value)
+
+    def std(self, symbol: str, window: int, offset: int = 0) -> float | None:
+        """标准差：等价于 ``close.rolling(window).std().iloc[-1 - offset]``。"""
+
+        if self.current_dt is None or offset < 0 or window <= 0:
+            return None
+        if self._fast_indicators:
+            dt = self._shifted(symbol, offset)
+            if dt is None:
+                return None
+            return self.feed.value_at(symbol, dt, "std", window)
+        hist = self.history(symbol, window + offset)
+        if len(hist) < window + offset:
+            return None
+        value = hist["close"].rolling(window).std().iloc[-1 - offset]
+        return None if pd.isna(value) else float(value)
+
+    def change(self, symbol: str, window: int) -> float | None:
+        """近 ``window`` 日涨幅，等价于 ``close.iloc[-1] / close.iloc[-(window+1)] - 1``。"""
+
+        if self.current_dt is None or window <= 0:
+            return None
+        if self._fast_indicators:
+            return self.feed.change(symbol, self.current_dt, window)
+        hist = self.history(symbol, window + 1)
+        if len(hist) < window + 1:
+            return None
+        close = hist["close"]
+        base = float(close.iloc[0])
+        if base <= 0:
+            return None
+        return float(close.iloc[-1] / base - 1.0)
+
+    def _shifted(self, symbol: str, offset: int) -> datetime | None:
+        """当前时间向前推进 ``offset`` 个交易日（仅用于指标取值）。"""
+
+        if offset == 0 or self.current_dt is None:
+            return self.current_dt
+        return self.feed.stamp_back(symbol, self.current_dt, offset)
 
     def bar(self, symbol: str) -> Bar | None:
         return self.current_bars.get(symbol)

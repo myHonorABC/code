@@ -193,7 +193,12 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/tasks/"):
                 task_id = path[len("/api/tasks/") :]
-                task = self.server.service.tasks.get(task_id)
+                # logs_from: 只回传该下标之后的新增日志，长任务轮询更轻量
+                try:
+                    logs_from = int((query.get("logs_from") or ["0"])[0] or 0)
+                except ValueError:
+                    logs_from = 0
+                task = self.server.service.tasks.get(task_id, logs_from=logs_from)
                 if task is None:
                     raise FileNotFoundError(f"任务不存在: {task_id}")
                 self._send_json(task)

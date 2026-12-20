@@ -397,7 +397,7 @@
 
           <div class="card span-2">
             <div class="card-head">
-              <div><h2>股票池 <em>标签页</em></h2><p class="sub">龙头池 / 动态指数池（按真实指数调样）/ 静态池（板块池·静态抽样·自建池，可重建），点「用于回测」即可把标的池切换到该时间轴</p></div>
+              <div><h2>股票池 <em>标签页</em></h2><p class="sub">龙头池 / 动态指数池（按真实指数调样）/ 板块池（市值前 N，半年度重建）/ 静态池（静态抽样·自建池），点「用于回测」即可把标的池切换到该时间轴</p></div>
             </div>
             <div class="pool-tabs" id="poolTabs">
               <button class="pool-tab active" type="button" data-pool-tab="leader">
@@ -406,8 +406,11 @@
               <button class="pool-tab" type="button" data-pool-tab="index">
                 动态指数池<span class="pool-tab-count" id="poolTabCountIndex">0</span>
               </button>
+              <button class="pool-tab" type="button" data-pool-tab="board">
+                板块池<span class="pool-tab-count" id="poolTabCountBoard">0</span>
+              </button>
               <button class="pool-tab" type="button" data-pool-tab="static">
-                静态池（可更新）<span class="pool-tab-count" id="poolTabCountStatic">0</span>
+                静态池<span class="pool-tab-count" id="poolTabCountStatic">0</span>
               </button>
             </div>
 
@@ -464,6 +467,18 @@
               <div class="table-wrap" id="indexPoolsWrap"><p class="note">暂无真实指数成分时间轴</p></div>
             </div>
 
+            <div class="pool-panel" data-pool-panel="board">
+              <div class="toolbar leader-filters">
+                <label class="field inline">
+                  <span>搜索</span>
+                  <input type="search" id="boardFilterKeyword" placeholder="名称 / 文件名" />
+                </label>
+                <span class="field-hint" id="boardPoolCount"></span>
+                <button class="btn ghost" type="button" data-batch-update="board">一键更新</button>
+              </div>
+              <div class="table-wrap" id="boardPoolsWrap"><p class="note">暂无板块池</p></div>
+            </div>
+
             <div class="pool-panel" data-pool-panel="static">
               <div class="toolbar leader-filters">
                 <label class="field inline">
@@ -474,7 +489,6 @@
                   <span>类型</span>
                   <select id="staticFilterKind">
                     <option value="">全部</option>
-                    <option value="board">板块池</option>
                     <option value="static">静态抽样</option>
                     <option value="custom">自建池</option>
                   </select>
@@ -482,7 +496,7 @@
                 <span class="field-hint" id="staticPoolCount"></span>
                 <button class="btn ghost" type="button" data-batch-update="static">一键更新</button>
               </div>
-              <div class="table-wrap" id="staticPoolsWrap"><p class="note">暂无板块池 / 静态抽样池 / 自建池</p></div>
+              <div class="table-wrap" id="staticPoolsWrap"><p class="note">暂无静态抽样池 / 自建池</p></div>
             </div>
           </div>
 
