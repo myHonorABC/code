@@ -1237,51 +1237,17 @@ function applyPaperUniverseMode() {
   });
 }
 
-// 把 6 位指数代码转成带交易所后缀的形式（与服务端 _index_symbol 一致）。
-function formatIndexSymbol(code) {
-  code = String(code || '').trim();
-  if (!code) return '';
-  return code.startsWith('399') ? `${code}.SZ` : `${code}.SH`;
-}
+// 市场择时基准统一用沪深300：全池实测优于按池指数（创业板系、科创50 用自身
+// 指数择时时收益大幅落后），因此切换标的池不再联动改写该参数。
+const TIMING_INDEX_SYMBOL = '000300.SH';
 
-// 从成分股文件名推断指数代码（与服务端 index_code_from_universe_file 一致）。
-function indexCodeFromUniverseFile(stemOrPath) {
-  const stem = String(stemOrPath || '')
-    .replace(/\\/g, '/')
-    .split('/')
-    .pop()
-    .replace(/\.txt$/i, '');
-  if (stem === 'hs300_universe') return '000300';
-  const m = stem.match(/universe_(\d{6})/);
-  return m ? m[1] : '';
-}
-
-// 统一解析「可参考的指数代码」：动态取时间轴对应指数；静态取成分股文件名；
-// 都找不到则默认沪深 300。
-function referenceIndexCodeFor(modeId, membershipId, universeFileId) {
-  const isIndex = (valueOf(modeId) || 'static') === 'index';
-  if (isIndex) {
-    const item = membershipItem(valueOf(membershipId));
-    if (item && item.index_code) return item.index_code;
-  } else if (universeFileId) {
-    const code = indexCodeFromUniverseFile(valueOf(universeFileId));
-    if (code) return code;
-  }
-  return '000300';
-}
-
-// 把策略参数 index_symbol 同步为参考指数；找不到参考时默认沪深 300。
 function syncStrategyIndexSymbol(containerId = 'strategyParams') {
   const container = $(containerId);
   const input = container
     ? container.querySelector('[data-param="index_symbol"]')
     : null;
   if (!input) return;
-  const isPaper = containerId === 'paperStrategyParams';
-  const code = isPaper
-    ? referenceIndexCodeFor('paperUniverseMode', 'paperMembership', '')
-    : referenceIndexCodeFor('cfgUniverseMode', 'cfgMembership', 'cfgUniverseFile');
-  input.value = formatIndexSymbol(code);
+  input.value = TIMING_INDEX_SYMBOL;
 }
 
 function loadUniverseIntoConfig() {
