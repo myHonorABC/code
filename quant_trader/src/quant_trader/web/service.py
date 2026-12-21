@@ -804,7 +804,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "top_n",
                 "label": "持仓行业数",
-                "default": 3,
+                "default": 6,
                 "min": 1,
                 "max": 8,
                 "step": 1,
@@ -2390,8 +2390,9 @@ class WebService:
         if not membership_file:
             raise ValueError("请选择要重建的池文件")
         path = self.resolve_path(membership_file)
-        if path.stem.startswith("leader_"):
-            if path.name not in self._leader_pool_labels():
+        registered = path.name in self._leader_pool_labels()
+        if registered or path.stem.startswith("leader_"):
+            if not registered:
                 raise ValueError(
                     f"{path.name} 未登记为行业龙头池，无法按龙头参数更新成分"
                 )
@@ -2538,6 +2539,7 @@ class WebService:
             raise ValueError(f"{group_label}标签页下没有可更新的池")
 
         task.log(f"{group_label}一键更新：共 {len(targets)} 个池")
+        leader_names = set(self._leader_pool_labels())
         changed: list[str] = []
         unchanged: list[str] = []
         skipped: list[dict[str, str]] = []
@@ -2572,12 +2574,16 @@ class WebService:
                         membership_file=path, index_code=code, log=task.log
                     )
                 else:
-                    result = rebuild(
-                        path,
-                        self.resolve_path("data_cache"),
-                        date.today(),
-                        log=task.log,
-                    )
+                    if name in leader_names:
+                        # S3 均衡板块池：按登记方案（含板块限定）重算，而不是市值前 N
+                        result = update_pool(path, root=self.root, log=task.log)
+                    else:
+                        result = rebuild(
+                            path,
+                            self.resolve_path("data_cache"),
+                            date.today(),
+                            log=task.log,
+                        )
             except Exception as exc:  # noqa: BLE001 - 单个池失败不影响其余
                 failed.append({"name": name, "error": str(exc)})
                 task.log(f"[{index}/{len(targets)}] 失败 {label}：{exc}")

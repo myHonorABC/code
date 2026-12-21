@@ -1,5 +1,5 @@
 # 行业动量轮动 · 龙头池 100 只 S3（均衡，union 266 只）动态成分
-# 策略默认参数：20 日动量、40 日调仓、前 3 只等权；MA200 大盘过滤开启（跌破均线清仓）
+# 策略默认参数：20 日动量、40 日调仓、前 6 只等权；MA200 大盘过滤开启（跌破均线清仓）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -14,7 +14,7 @@ strategy_params:
   index_symbol: 000300.SH
   momentum_days: 20
   rebalance_days: 40
-  top_n: 3
+  top_n: 6
   weight: 0.95
   ma_days: 200
   min_momentum: 0.0

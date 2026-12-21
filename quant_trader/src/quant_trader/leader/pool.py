@@ -78,6 +78,9 @@ class LeaderPoolSpec:
     anchor: date | None = None
     seed: int = 20261216
     output: str = ""
+    #: 候选集限定板块（空 = 全市场；取值见 ``data.board_pool.BOARD_PREFIXES``，
+    #: 如 cyb / star / bj），用于生成"某板块内的 S3 均衡池"
+    board: str = ""
     #: 只允许在该日期之前上市的股票入池（None 表示不限制，适合长周期回测）
     listed_by: date | None = POOL_LISTED_BY
     #: 检测时点前至少需要的交易日数量（决定"不算次新股"的门槛）
@@ -524,6 +527,44 @@ def pool_label(size: int, scheme_label: str, detect: str) -> str:
     return f"行业龙头{size}只（{scheme_label}·{DETECT_LABELS.get(detect, detect)}）"
 
 
+def _filter_board(
+    pool_data: tuple, board: str, log: Callable[[str], None] | None = None
+) -> tuple:
+    """把选池候选集限制在指定板块（创业板 / 科创板 / 北证等）。
+
+    板块前缀直接取自 ``data.board_pool.BOARD_PREFIXES``，与板块市值池共用一套
+    口径；``board`` 为空时原样返回，即维持全市场选股。
+    """
+
+    if not board:
+        return pool_data
+    from quant_trader.data.board_pool import BOARD_PREFIXES
+
+    if board not in BOARD_PREFIXES:
+        raise ValueError(f"未知板块 {board}，可选：{'、'.join(BOARD_PREFIXES)}")
+    label, prefixes = BOARD_PREFIXES[board]
+    meta, by_industry, caps, panel, records, caps_hist = pool_data
+    keep = {
+        symbol for symbol in panel.columns if symbol.partition(".")[0].startswith(prefixes)
+    }
+    if not keep:
+        raise ValueError(f"板块 {label} 在本地行情缓存里没有可用标的")
+    if log:
+        log(f"候选集限定为{label}：{len(keep)} 只（全市场 {len(panel.columns)} 只）")
+    filtered_industry = {
+        industry: [s for s in symbols if s in keep]
+        for industry, symbols in by_industry.items()
+    }
+    return (
+        {s: v for s, v in meta.items() if s in keep},
+        {k: v for k, v in filtered_industry.items() if v},
+        {s: v for s, v in caps.items() if s in keep},
+        panel[[s for s in panel.columns if s in keep]],
+        records,
+        {s: v for s, v in caps_hist.items() if s in keep},
+    )
+
+
 def load_pool_data(
     cache: Path = CACHE_DIR,
     *,
@@ -588,11 +629,11 @@ def build_pool(
 
     if pool_data is None:
         set_progress(0.02, "扫描本地行情与行业分类")
-        meta, by_industry, caps, panel, records, caps_hist = load_pool_data(
+        pool_data = load_pool_data(
             cache, listed_by=spec.listed_by, min_bars=spec.min_bars, log=log
         )
-    else:
-        meta, by_industry, caps, panel, records, caps_hist = pool_data
+    pool_data = _filter_board(pool_data, spec.board, log)
+    meta, by_industry, caps, panel, records, caps_hist = pool_data
 
     set_progress(0.46, "确定龙头检测日")
     days = _rebalance_days(panel, spec.start, spec.end, anchor, spec.detect)
@@ -690,6 +731,7 @@ def build_pool(
         "scheme": int(spec.scheme),
         "scheme_label": spec.scheme_label,
         "weights": [round(w, 4) for w in weights],
+        "board": spec.board,
         "detect": spec.detect,
         "detect_label": DETECT_LABELS[spec.detect],
         "start": spec.start.isoformat(),
@@ -949,6 +991,7 @@ def ensure_pool_current(
         min_bars=int(entry.get("min_bars") or POOL_MIN_BARS),
         dynamic_slots=bool(entry.get("dynamic_slots")),
         output=path.name,
+        board=str(entry.get("board") or ""),
     )
     log(f"龙头池 {path.name} 最后期别 {last_day}，早于本期边界 {boundary}，开始补检…")
     return extend_pool(spec, path, root=root, log=log)
@@ -1005,6 +1048,7 @@ def update_pool(
         end=date.today(),
         seed=int(entry.get("seed") or 20261216),
         output=path.name,
+        board=str(entry.get("board") or ""),
         listed_by=date.fromisoformat(str(entry["listed_by"]))
         if entry.get("listed_by")
         else None,
@@ -1105,6 +1149,9 @@ def list_pools(root: Path | str | None = None) -> dict:
     cache = _cache_dir(root)
     items: list[dict] = []
     for entry in _read_registry(cache).get("pools") or []:
+        # 板块限定的 S3 池（如创业板50）在「板块池」页签展示，不重复出现在龙头池
+        if str(entry.get("board") or "").strip():
+            continue
         name = str(entry.get("name") or "")
         path = cache / name
         if not name or not path.exists():

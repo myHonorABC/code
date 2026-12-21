@@ -81,6 +81,11 @@ class BacktestConfig(BaseSettings):
 
     start_date: date
     end_date: date
+    # 回测预热交易日数：起点前只加载行情、不交易，让均线/动量/RSRS 等指标在
+    # 回测首日即为有效值，避免不同起点因“指标未就绪”产生结果漂移；0 表示不预热
+    warmup_days: int = Field(
+        400, ge=0, description="回测预热交易日数（仅加载行情，不交易）"
+    )
     initial_capital: float = 1_000_000.0
     benchmark: str = "000300.SH"
     # 额外对比基准（只用于报告图表，不参与超额收益计算）

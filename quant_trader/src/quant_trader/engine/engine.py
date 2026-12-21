@@ -16,7 +16,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -510,8 +510,14 @@ class BacktestEngine:
             st_periods.setdefault(period.symbol, []).append((period.start, period.end))
 
         data_start = self.config.start_date
-        if self.warm_start is not None and self.warm_start < data_start:
-            data_start = self.warm_start
+        warm_start = self.warm_start
+        # 未显式指定预热起点时，按配置的预热交易日数向前补数据（约 1.45 自然日/交易日）
+        if warm_start is None and self.config.warmup_days > 0:
+            warm_start = self.config.start_date - timedelta(
+                days=int(self.config.warmup_days * 1.45) + 10
+            )
+        if warm_start is not None and warm_start < data_start:
+            data_start = warm_start
         self._quiet = fast_forward_until is not None
         if not self._quiet:
             self._log_msg(
