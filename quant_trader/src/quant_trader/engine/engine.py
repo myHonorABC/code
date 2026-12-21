@@ -509,6 +509,7 @@ class BacktestEngine:
         for period in self.config.data.st_periods:
             st_periods.setdefault(period.symbol, []).append((period.start, period.end))
 
+        # 显式预热起点优先于配置，保留模拟回放的独立预热设置。
         data_start = self.config.start_date
         warm_start = self.warm_start
         # 未显式指定预热起点时，按配置的预热交易日数向前补数据（约 1.45 自然日/交易日）

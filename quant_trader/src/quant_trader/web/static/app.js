@@ -493,6 +493,7 @@ function populateConfig(config) {
   state.currentConfig = config;
   setValue('cfgStart', config.start_date);
   setValue('cfgEnd', config.end_date);
+  setValue('cfgWarmupDays', config.warmup_days ?? 0);
   setValue('cfgCapital', config.initial_capital);
   setValue('cfgBenchmark', config.benchmark);
   setValue('cfgReportDir', config.report_dir);
@@ -565,6 +566,10 @@ function collectConfig() {
   const end = valueOf('cfgEnd');
   if (!start || !end) throw new Error('请选择开始与结束日期');
   if (end < start) throw new Error('结束日期不能早于开始日期');
+  const warmupDays = numberValue('cfgWarmupDays', { label: '行情预热自然日数' });
+  if (!Number.isInteger(warmupDays) || warmupDays < 0) {
+    throw new Error('行情预热自然日数必须为非负整数');
+  }
 
   const params = {};
   const strategyMeta = state.strategies.find((item) => item.name === valueOf('cfgStrategy'));
@@ -598,6 +603,7 @@ function collectConfig() {
   return {
     start_date: start,
     end_date: end,
+    warmup_days: warmupDays,
     initial_capital: numberValue('cfgCapital', { label: '初始资金' }),
     benchmark: valueOf('cfgBenchmark') || '000300.SH',
     benchmarks: (state.currentConfig && state.currentConfig.benchmarks) || ['000300.SH'],
