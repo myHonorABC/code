@@ -3472,12 +3472,11 @@ class WebService:
         task.log(f"🔄 稳健评估（相位平均模式）")
         task.log(f"   策略 {cfg.strategy} | rebalance_days={rebalance_days}")
         task.log(f"   连续交易日起点 {len(start_date_set)} 个：{start_date_set[0]} ~ {start_date_set[-1]}")
-        task.log(f"   将取中位数作为最终结果，摊平离散相位漂移")
+        task.log(f"   将按合成中位净值统一计算曲线与指标，成交明细取代表相位")
         task.log(f"=" * 60)
 
         all_metrics: list[Any] = []
         equity_curves: list[pd.Series] = []
-        all_trades: list[Any] = []
         all_results: list[Any] = []  # 保存每个相位的 result，用于 next_trade
 
         for idx, start_day in enumerate(start_date_set):
@@ -3499,7 +3498,6 @@ class WebService:
                 )
                 all_metrics.append(m)
                 equity_curves.append(result.equity_curve)
-                all_trades.extend(result.trades)
                 all_results.append(result)
             except Exception as exc:  # noqa: BLE001 - 单相位失败不阻断其他
                 task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 失败: {exc}")
@@ -3508,28 +3506,30 @@ class WebService:
         if not all_metrics:
             raise RuntimeError("所有相位回测都失败")
 
-        # 取中位数
+        # ---- 统一口径：净值曲线、收益类指标、报告全部基于同一条合成中位净值 ----
         n = len(all_metrics)
         rets = sorted(m.total_return for m in all_metrics)
         annuals = sorted(m.annual_return for m in all_metrics)
         sharpes = sorted(m.sharpe for m in all_metrics)
         maxdds = sorted(m.max_drawdown for m in all_metrics)
         winrs = sorted(m.win_rate for m in all_metrics)
+        trade_counts = sorted(m.trade_count for m in all_metrics)
 
-        # 找到收益中位数对应的 result（不是遍历顺序第 n//2 个，
-        # 而是 total_return 最接近中位值的那个）
+        # 各相位归一化到起始 1.0，按日期对齐后逐日取中位数；
+        # 只保留所有相位都有数据的区间，避免开头由部分相位拼出假曲线
+        aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1).dropna()
+        if aligned.empty:
+            aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1)
+        median_equity = aligned.median(axis=1)
+
+        # 代表相位：收益最接近中位数的那次回测，其成交明细用于报告与成交类指标，
+        # 保证「指标 ↔ 成交列表」自洽；收益/风险指标则由合成中位净值计算
         median_ret = rets[n // 2]
         best_idx = min(range(n), key=lambda i: abs(all_metrics[i].total_return - median_ret))
-        median_metrics = all_metrics[best_idx]
-        # 用中位数收益构造一个合成 equity curve（简单叠加后平均）
-        if equity_curves:
-            # 把所有 equity 归一化到起始 1.0，然后按日期对齐取中位数
-            aligned = pd.concat(
-                [eq / eq.iloc[0] for eq in equity_curves], axis=1
-            )
-            median_equity = aligned.median(axis=1) * cfg.initial_capital
-        else:
-            median_equity = equity_curves[0]
+        representative_trades = list(all_results[best_idx].trades) if all_results else []
+        median_metrics = compute_metrics(
+            median_equity, representative_trades, cfg.initial_capital
+        )
 
         task.set_progress(0.92, "生成综合报告…")
         task.log(f"=" * 60)
@@ -3557,7 +3557,7 @@ class WebService:
             generate_report(
                 median_metrics,
                 median_equity,
-                all_trades,
+                representative_trades,
                 report_path,
                 title=f"回测报告 - {strategy_label}（相位平均 × {n}）",
                 benchmarks=None,
@@ -3578,7 +3578,7 @@ class WebService:
                 "tax": round(trade.tax, 2),
                 "cost": round(trade.total_cost, 2),
             }
-            for trade in all_trades
+            for trade in representative_trades
         ]
 
         metrics_data = {
@@ -3601,6 +3601,9 @@ class WebService:
             "max_drawdown_median": maxdds[n // 2],
             "all_annual_returns": [float(a) for a in annuals],
             "all_sharpes": [float(s) for s in sharpes],
+            "trade_count_median": trade_counts[n // 2],
+            "win_rate_median": winrs[n // 2],
+            "note": "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位",
         }
 
         # ---------- next_trade：多数投票机制 ----------
