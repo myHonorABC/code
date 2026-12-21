@@ -32,6 +32,7 @@ from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
+from quant_trader.data.models import OrderStatus
 from quant_trader.data.fundamentals_fetch import (
     PIT_FILE_PREFIX,
     _resolve_membership_union,
@@ -119,6 +120,9 @@ DOWNLOAD_WORKERS = 6
 
 #: 回测前置体检的并发数（逐只读取 Parquet 首尾日期）
 PREFLIGHT_WORKERS = 8
+
+#: 相位平均的相位数量上限：每个相位都是一次完整回测，无上限会让任务长期占满线程
+MAX_PHASE_COUNT = 60
 
 
 #: 成分时间轴文件名前缀 → 指数中文名（离线兜底，优先于在线查询）。
@@ -3469,6 +3473,9 @@ class WebService:
         rebalance_days = int(cfg.strategy_params.get("rebalance_days", 20)) if cfg.strategy_params else 20
         # 用户没指定时，默认完整覆盖 rebalance_days 个相位
         N = phase_count if phase_count > 0 else rebalance_days
+        if N > MAX_PHASE_COUNT:
+            task.log(f"相位数量 {N} 超过上限 {MAX_PHASE_COUNT}，按 {MAX_PHASE_COUNT} 个相位执行")
+            N = MAX_PHASE_COUNT
 
         # 生成连续交易日起点：从 cfg.start_date 起 N 个交易日
         base = cfg.start_date
@@ -3493,6 +3500,7 @@ class WebService:
         all_metrics: list[Any] = []
         equity_curves: list[pd.Series] = []
         all_results: list[Any] = []  # 保存每个相位的 result，用于 next_trade
+        used_starts: list[date] = []  # 实际成功的相位起点（可能有相位无行情/失败）
 
         for idx, start_day in enumerate(start_date_set):
             task.set_progress(0.05 + 0.85 * idx / len(start_date_set),
@@ -3514,12 +3522,18 @@ class WebService:
                 all_metrics.append(m)
                 equity_curves.append(result.equity_curve)
                 all_results.append(result)
+                used_starts.append(start_day)
             except Exception as exc:  # noqa: BLE001 - 单相位失败不阻断其他
                 task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 失败: {exc}")
                 continue
 
         if not all_metrics:
             raise RuntimeError("所有相位回测都失败")
+        if len(used_starts) < len(start_date_set):
+            task.log(
+                f"⚠️ {len(start_date_set) - len(used_starts)} 个相位无行情或失败，"
+                f"有效相位 {len(used_starts)} 个（统计口径按有效相位计算）"
+            )
 
         # ---- 统一口径：净值曲线、收益类指标、报告全部基于同一条合成中位净值 ----
         n = len(all_metrics)
@@ -3548,11 +3562,13 @@ class WebService:
 
         # ---- 可选口径：多数投票共识组合 ----
         if return_mode == "vote":
-            signals = self._consensus_signals(all_results)
+            # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
+            vote_window = max(1, n - 1)
+            signals = self._consensus_signals(all_results, window_days=vote_window)
             total_signals = sum(len(items) for items in signals.values())
             task.log(
-                f"收益口径：多数投票（支持率 > 50%）| 通过信号 {total_signals} 条 | "
-                f"覆盖 {len(signals)} 个交易日"
+                f"收益口径：多数投票（支持率 > 50%，按 {vote_window} 个交易日窗口聚类）| "
+                f"通过信号 {total_signals} 条 | 覆盖 {len(signals)} 个交易日"
             )
             from quant_trader.strategy.consensus import (  # noqa: WPS433
                 ConsensusVoteStrategy,
@@ -3633,8 +3649,9 @@ class WebService:
         # 附带相位分布统计
         metrics_data["phase_avg"] = {
             "count": n,
-            "start_date": start_date_set[0].isoformat(),
-            "end_date": start_date_set[-1].isoformat(),
+            "requested_count": len(start_date_set),
+            "start_date": used_starts[0].isoformat(),
+            "end_date": used_starts[-1].isoformat(),
             "rebalance_days": rebalance_days,
             "total_return_median": rets[n // 2],
             "total_return_min": min(rets),
@@ -3789,29 +3806,59 @@ class WebService:
 
     @staticmethod
     def _consensus_signals(
-        phase_results: list[Any], threshold: float = 0.5
+        phase_results: list[Any], threshold: float = 0.5, window_days: int = 1
     ) -> dict[date, list[tuple[str, str, int]]]:
-        """按交易日汇总各相位委托：支持率超过阈值才采纳，数量取中位数。"""
+        """汇总各相位委托：同一窗口内超过阈值相位支持才采纳，数量取中位数。
+
+        相位起点相差若干交易日，同一笔调仓在不同相位里落在不同日期（例如 20 日
+        调仓、起点相差 1 天的两个相位，调仓日各不相同）。若严格要求同一天，支持率
+        永远只有 1/N，永远无法过半。因此按 ``window_days`` 个交易日的窗口聚类：
+        同一 ``(标的, 方向)`` 在窗口内由多少相位提出视为支持票数，每个相位只投一票，
+        窗口起点取该簇最早信号日。
+        """
 
         total = len(phase_results)
-        votes: dict[tuple[date, str, str], list[int]] = {}
-        for result in phase_results:
+        if total <= 0:
+            return {}
+        # 交易日索引：各相位净值曲线日期的并集（起点不同，并集即完整回测区间）
+        days = sorted({stamp.date() for result in phase_results for stamp in result.equity_curve.index})
+        position = {day: idx for idx, day in enumerate(days)}
+        skip = {OrderStatus.REJECTED, OrderStatus.CANCELLED}
+        # (标的, 方向) -> [(交易日序号, 数量, 相位序号)]
+        events: dict[tuple[str, str], list[tuple[int, int, int]]] = {}
+        for phase_no, result in enumerate(phase_results):
             seen: set[tuple[date, str, str]] = set()
             for order in result.orders:
-                key = (order.created_at.date(), order.symbol, order.side.value)
-                if key in seen:
+                if order.status in skip or order.created_at is None:
                     continue
-                seen.add(key)
-                votes.setdefault(key, []).append(int(order.quantity))
+                day = order.created_at.date()
+                if day not in position:
+                    continue
+                key = (order.symbol, order.side.value)
+                if (day, key) in seen:
+                    continue
+                seen.add((day, key))
+                events.setdefault(key, []).append((position[day], int(order.quantity), phase_no))
+
+        span = max(1, int(window_days))
         signals: dict[date, list[tuple[str, str, int]]] = {}
-        for (day, symbol, side), quantities in votes.items():
-            if total <= 0 or len(quantities) / total <= threshold:
-                continue
-            ordered = sorted(quantities)
-            quantity = int(ordered[len(ordered) // 2] // 100 * 100)
-            if quantity <= 0:
-                continue
-            signals.setdefault(day, []).append((symbol, side, quantity))
+        for (symbol, side), rows in events.items():
+            rows.sort()
+            cursor = 0
+            while cursor < len(rows):
+                anchor = rows[cursor][0]
+                votes: dict[int, int] = {}
+                while cursor < len(rows) and rows[cursor][0] <= anchor + span:
+                    _, quantity, phase_no = rows[cursor]
+                    votes.setdefault(phase_no, quantity)  # 每个相位只投一票
+                    cursor += 1
+                if len(votes) / total <= threshold:
+                    continue
+                ordered = sorted(votes.values())
+                quantity = int(ordered[len(ordered) // 2] // 100 * 100)
+                if quantity <= 0:
+                    continue
+                signals.setdefault(days[anchor], []).append((symbol, side, quantity))
         return signals
 
     def _run_backtest_core(self, cfg: BacktestConfig, task: Task) -> dict[str, Any]:

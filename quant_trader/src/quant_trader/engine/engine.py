@@ -263,6 +263,7 @@ class BacktestEngine:
             scaled = int(order.quantity * self._vol_scaler // LOT_SIZE) * LOT_SIZE
             if scaled <= 0:
                 order.reason = "波动率目标降仓"
+                order.status = OrderStatus.REJECTED
                 self.orders.append(order)
                 self.strategy.on_order(order)
                 self._log_msg(
@@ -289,6 +290,7 @@ class BacktestEngine:
         )
         if not decision.approved:
             order.reason = decision.reason
+            order.status = OrderStatus.REJECTED
             self.orders.append(order)
             self.strategy.on_order(order)
             self._log_msg(
@@ -307,6 +309,7 @@ class BacktestEngine:
             order.quantity = min(order.quantity, pos.available)
             if order.quantity <= 0:
                 order.reason = "无可卖数量(T+1)"
+                order.status = OrderStatus.REJECTED
                 self.orders.append(order)
                 self.strategy.on_order(order)
                 self._log_msg(
