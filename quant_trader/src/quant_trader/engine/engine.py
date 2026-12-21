@@ -510,15 +510,10 @@ class BacktestEngine:
             st_periods.setdefault(period.symbol, []).append((period.start, period.end))
 
         # 显式预热起点优先于配置，保留模拟回放的独立预热设置。
-        data_start = self.config.start_date
         warm_start = self.warm_start
-        # 未显式指定预热起点时，按配置的预热交易日数向前补数据（约 1.45 自然日/交易日）
-        if warm_start is None and self.config.warmup_days > 0:
-            warm_start = self.config.start_date - timedelta(
-                days=int(self.config.warmup_days * 1.45) + 10
-            )
-        if warm_start is not None and warm_start < data_start:
-            data_start = warm_start
+        if warm_start is None:
+            warm_start = self.config.start_date - timedelta(days=self.config.warmup_days)
+        data_start = min(self.config.start_date, warm_start)
         self._quiet = fast_forward_until is not None
         if not self._quiet:
             self._log_msg(
