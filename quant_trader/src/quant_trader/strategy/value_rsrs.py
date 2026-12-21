@@ -112,6 +112,7 @@ class ValueRsrsStrategy(Strategy):
         self._betas: deque[float] = deque(maxlen=self.m_days)
         self._r2s: deque[float] = deque(maxlen=self.m_days)
         self._signals: deque[float] = deque(maxlen=self.threshold_window)
+        self._short_warned = False
         self._last_dt: datetime | None = None
 
     # ------------------------------------------------------------------ 生命周期
@@ -192,9 +193,28 @@ class ValueRsrsStrategy(Strategy):
             raw = pd.DataFrame()
         if not raw.empty:
             raw = raw[pd.to_datetime(raw["datetime"]) <= pd.Timestamp(dt)]
-            return raw.set_index("datetime").sort_index()
+            frame = raw.set_index("datetime").sort_index()
+            self._warn_if_short(len(frame))
+            return frame
         hist = self.ctx.history(self.index_symbol, self.m_days + self.n_days)
-        return hist if not hist.empty else None
+        if hist.empty:
+            return None
+        self._warn_if_short(len(hist))
+        return hist
+
+    def _warn_if_short(self, got: int) -> None:
+        """指数历史不足完整窗口时告警一次，避免 Z-Score 静默降级。"""
+
+        need = self.m_days + self.n_days
+        if got >= need or self._short_warned:
+            return
+        self._short_warned = True
+        logger.warning(
+            "指数 %s 历史仅 %d 根（完整 Z-Score 需要 %d 根），本次按实际长度计算",
+            self.index_symbol,
+            got,
+            need,
+        )
 
     def _precompute(self, hist: pd.DataFrame) -> None:
         highs = hist["high"].astype(float)

@@ -23,6 +23,7 @@ from typing import Callable
 import pandas as pd
 
 from quant_trader.config import BacktestConfig
+from quant_trader.data.cache import DataCache
 from quant_trader.data.feed import DataFeed
 from quant_trader.data.models import AccountSnapshot, Bar, Order, OrderSide, OrderStatus, Trade
 from quant_trader.data.sources import get_data_source
@@ -512,19 +513,18 @@ class BacktestEngine:
         # 显式预热起点优先于配置，保留模拟回放的独立预热设置。
         warm_start = self.warm_start
         required_bars = 0
-        auto_extended = False
+        index_prefetch_start: date | None = None
         if warm_start is None:
             warm_start = self.config.start_date - timedelta(days=self.config.warmup_days)
-            # 策略指标需要的日线数换算成自然日（约 1.6 倍）后自动延长预热，
-            # 避免窗口过大时指标长期为空、过滤静默放行
+            # 策略指标窗口较大时只给指数/基准补更早历史，成分股仍按配置预热，
+            # 避免为了一个指数窗口把整个股票池多下载数年
             required_bars = int(self.strategy.required_history_bars())
             if required_bars > 0:
                 needed = self.config.start_date - timedelta(
                     days=int(required_bars * 1.6) + 10
                 )
                 if needed < warm_start:
-                    warm_start = needed
-                    auto_extended = True
+                    index_prefetch_start = needed
         data_start = min(self.config.start_date, warm_start)
         self._quiet = fast_forward_until is not None
         if not self._quiet:
@@ -537,13 +537,15 @@ class BacktestEngine:
                 self._log_msg(
                     f"预热区间：{data_start} ~ {self.config.start_date}（仅加载行情，不交易）"
                 )
-            if auto_extended:
+            if index_prefetch_start is not None:
                 self._log_msg(
-                    f"预热已按策略需要延长：约需 {required_bars} 根日线"
+                    f"指数将额外预热至 {index_prefetch_start}：约需 {required_bars} 根日线"
                 )
             if self.calendar is not None:
                 self.calendar.is_trading_day(self.config.start_date)
                 self._log_msg(f"交易日历：{self.calendar.status_text()}")
+        if index_prefetch_start is not None:
+            self._prefetch_index_history(source, index_prefetch_start)
         self._feed = DataFeed(
             source=source,
             symbols=self._feed_symbols(),
@@ -705,6 +707,26 @@ class BacktestEngine:
             if symbol and symbol not in symbols:
                 symbols.append(symbol)
         return symbols
+
+    def _prefetch_index_history(self, source, start: date) -> None:
+        """把指数/基准行情补到更早区间；成分股不额外下载。"""
+
+        extras = [s for s in self._feed_symbols() if s not in self.config.universe]
+        if not extras:
+            return
+        cache = DataCache(cache_dir=self.config.data.cache_dir)
+        for symbol in extras:
+            try:
+                cache.load(
+                    source,
+                    symbol,
+                    start,
+                    self.config.end_date,
+                    self.config.data.adjust,
+                    read_only=self.cache_read_only,
+                )
+            except Exception as exc:  # noqa: BLE001 - 指数预热失败不应中断回测
+                logger.warning("指数 %s 预热补数失败: %s", symbol, exc)
 
     def _non_tradable_symbols(self) -> set[str]:
         """不可交易的指数集合：显式基准/择时指数 + 代码规则识别的指数。"""
