@@ -38,8 +38,8 @@ cost:
   transfer_fee_rate: 1.0e-05
   slippage_bps: 5.0
 risk:
-  max_position_pct: 0.3
-  max_total_position_pct: 1.0
+  max_position_pct: 0.2
+  max_total_position_pct: 0.95
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20
   stop_loss_pct: null
