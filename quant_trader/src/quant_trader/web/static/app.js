@@ -682,6 +682,7 @@ function collectConfig() {
     // 控制参数（不属于 BacktestConfig，后端 pop 出来单独处理）
     phase_average: Boolean($('cfgPhaseAverage') && $('cfgPhaseAverage').checked),
     phase_count: numberValue('cfgPhaseCount', { optional: true, default: 0 }) || 0,
+    phase_return_mode: valueOf('cfgPhaseReturnMode') || 'median',
   };
 }
 

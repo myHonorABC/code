@@ -2264,7 +2264,7 @@ class WebService:
         # phase_average / rebalance_days 是回测控制参数，不属于 BacktestConfig
         # 先 pop 出来，再把 BacktestConfig 字段 + 控制字段一起 submit
         control: dict[str, Any] = {}
-        for key in ("phase_average", "phase_count"):
+        for key in ("phase_average", "phase_count", "phase_return_mode"):
             if key in payload:
                 control[key] = payload.pop(key)
         cfg = self.build_config(payload)
@@ -3433,9 +3433,10 @@ class WebService:
         # 先 pop 控制参数（不属于 BacktestConfig 的字段）
         phase_average = bool(payload.pop("phase_average", False))
         phase_count = int(payload.pop("phase_count", 0) or 0)
+        return_mode = str(payload.pop("phase_return_mode", "median") or "median").lower()
 
         if phase_average:
-            return self._run_backtest_phase_average(payload, task, phase_count)
+            return self._run_backtest_phase_average(payload, task, phase_count, return_mode)
         return self._run_backtest_single(payload, task)
 
     def _run_backtest_single(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
@@ -3443,9 +3444,15 @@ class WebService:
         return self._run_backtest_core(cfg, task)
 
     def _run_backtest_phase_average(
-        self, payload: dict[str, Any], task: Task, phase_count: int = 0
+        self, payload: dict[str, Any], task: Task, phase_count: int = 0,
+        return_mode: str = "median",
     ) -> dict[str, Any]:
-        """相位平均回测：对 rebalance_days 个连续相位起点各跑一次，取中位数。"""
+        """相位平均回测：对 rebalance_days 个连续相位起点各跑一次。
+
+        收益口径由 ``return_mode`` 决定：
+        - ``median``：取各相位合成中位净值；
+        - ``vote``：按交易日投票，只执行超过半数相位支持的信号。
+        """
 
         from quant_trader.data.trade_calendar import TradeCalendar  # noqa: WPS433
 
@@ -3531,6 +3538,33 @@ class WebService:
             median_equity, representative_trades, cfg.initial_capital
         )
 
+        # ---- 可选口径：多数投票共识组合 ----
+        if return_mode == "vote":
+            signals = self._consensus_signals(all_results)
+            total_signals = sum(len(items) for items in signals.values())
+            task.log(
+                f"收益口径：多数投票（支持率 > 50%）| 通过信号 {total_signals} 条 | "
+                f"覆盖 {len(signals)} 个交易日"
+            )
+            from quant_trader.strategy.consensus import (  # noqa: WPS433
+                ConsensusVoteStrategy,
+            )
+
+            vote_cfg = cfg.model_copy(update={"warmup_days": 0})
+            vote_engine = BacktestEngine(
+                vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
+            )
+            vote_result = vote_engine.run()
+            if vote_result.snapshots:
+                median_equity = vote_result.equity_curve
+                representative_trades = list(vote_result.trades)
+                median_metrics = compute_metrics(
+                    median_equity, representative_trades, cfg.initial_capital
+                )
+            else:
+                task.log("   共识组合无有效行情，回退中位净值口径")
+                return_mode = "median"
+
         task.set_progress(0.92, "生成综合报告…")
         task.log(f"=" * 60)
         task.log(f"📊 相位平均结果（共 {n} 个有效起点）")
@@ -3559,7 +3593,10 @@ class WebService:
                 median_equity,
                 representative_trades,
                 report_path,
-                title=f"回测报告 - {strategy_label}（相位平均 × {n}）",
+                title=(
+                    f"回测报告 - {strategy_label}（相位平均 × {n}"
+                    f"{' · 多数投票' if return_mode == 'vote' else ''}）"
+                ),
                 benchmarks=None,
                 next_plan=None,
             )
@@ -3603,7 +3640,12 @@ class WebService:
             "all_sharpes": [float(s) for s in sharpes],
             "trade_count_median": trade_counts[n // 2],
             "win_rate_median": winrs[n // 2],
-            "note": "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位",
+            "return_mode": return_mode,
+            "note": (
+                "曲线、指标与成交均来自多数投票共识组合（超过半数相位支持才执行）"
+                if return_mode == "vote"
+                else "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位"
+            ),
         }
 
         # ---------- next_trade：多数投票机制 ----------
@@ -3720,6 +3762,7 @@ class WebService:
                 "initial_capital": cfg.initial_capital,
                 "phase_average": True,
                 "phase_count": n,
+                "phase_return_mode": return_mode,
                 "rebalance_days": rebalance_days,
                 "universe": list(cfg.universe),
                 "generated_at": _now(),
@@ -3735,6 +3778,33 @@ class WebService:
         }
         task.set_progress(1.0, "相位平均回测完成")
         return out
+
+    @staticmethod
+    def _consensus_signals(
+        phase_results: list[Any], threshold: float = 0.5
+    ) -> dict[date, list[tuple[str, str, int]]]:
+        """按交易日汇总各相位委托：支持率超过阈值才采纳，数量取中位数。"""
+
+        total = len(phase_results)
+        votes: dict[tuple[date, str, str], list[int]] = {}
+        for result in phase_results:
+            seen: set[tuple[date, str, str]] = set()
+            for order in result.orders:
+                key = (order.created_at.date(), order.symbol, order.side.value)
+                if key in seen:
+                    continue
+                seen.add(key)
+                votes.setdefault(key, []).append(int(order.quantity))
+        signals: dict[date, list[tuple[str, str, int]]] = {}
+        for (day, symbol, side), quantities in votes.items():
+            if total <= 0 or len(quantities) / total <= threshold:
+                continue
+            ordered = sorted(quantities)
+            quantity = int(ordered[len(ordered) // 2] // 100 * 100)
+            if quantity <= 0:
+                continue
+            signals.setdefault(day, []).append((symbol, side, quantity))
+        return signals
 
     def _run_backtest_core(self, cfg: BacktestConfig, task: Task) -> dict[str, Any]:
         task.set_progress(0.05, "加载行情数据…")

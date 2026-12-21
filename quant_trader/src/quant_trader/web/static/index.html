@@ -616,15 +616,22 @@
                 <span>稳健评估</span>
                 <div class="inline-actions">
                   <label class="inline-check">
-                    <input type="checkbox" id="cfgPhaseAverage" onchange="document.getElementById('cfgPhaseCount').disabled=!this.checked">
+                    <input type="checkbox" id="cfgPhaseAverage" onchange="document.getElementById('cfgPhaseCount').disabled=!this.checked;document.getElementById('cfgPhaseReturnMode').disabled=!this.checked">
                     相位平均（摊平起点敏感性）
                   </label>
                   <label class="field inline-field">
                     <span>起点数（0=自动）</span>
                     <input type="number" id="cfgPhaseCount" min="0" step="1" value="0" disabled title="0 表示按 rebalance_days 自动生成完整相位（推荐）">
                   </label>
+                  <label class="field inline-field">
+                    <span>收益口径</span>
+                    <select id="cfgPhaseReturnMode" disabled title="中位净值：取各相位收益中位数；多数投票：只执行超过半数相位支持的信号">
+                      <option value="median">中位净值</option>
+                      <option value="vote">多数投票</option>
+                    </select>
+                  </label>
                 </div>
-                <small class="field-hint">在连续交易日上跑多次回测取中位数，摊平离散相位漂移。默认跑 rebalance_days 个起点（覆盖完整调仓周期），结果更稳健但耗时 ×N。</small>
+                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。收益口径可选：中位净值（取各相位合成中位曲线）或多数投票（汇总各相位信号，超过半数支持才执行，更保守但交易更少）。默认跑 rebalance_days 个起点，耗时 ×N。</small>
               </div>
             </div>
           </div>
