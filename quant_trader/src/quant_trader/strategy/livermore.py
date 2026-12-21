@@ -97,7 +97,7 @@ class LivermoreStrategy(Strategy):
                 continue
             reason = ""
             avg = float(pos.avg_price or 0.0)
-            if avg > 0 and bar.close <= avg * (1.0 - self.stop_loss_pct):
+            if self.stop_loss_pct > 0 and avg > 0 and bar.close <= avg * (1.0 - self.stop_loss_pct):
                 reason = f"止损 {bar.close:.2f} ≤ {avg * (1.0 - self.stop_loss_pct):.2f}"
             else:
                 hist = self.ctx.history(symbol, self.exit_days + 2)

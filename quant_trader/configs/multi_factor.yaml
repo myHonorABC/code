@@ -1,8 +1,7 @@
-# 多因子指数增强 · 默认参数（未对特定池优化）
-# 动量 20 日、波动 60 日、偏动量权重（0.15/0.30/0.15/0.35/0.10）、
-# 20 只持股、40 日调仓、MA200 大盘过滤（沪深300 择时）。
-# 适用于除龙头池以外的标的池；龙头池请使用 multi_factor_leader.yaml
-# （波动 30 日 + MA60 过滤，全期收益 82.86%→132.94%、回撤 21.32%→17.95%）。
+# 多因子指数增强 · 默认参数
+# 动量 60 日、波动 60 日、均衡权重（0.15/0.30/0.15/0.35/0.10）、
+# 20 只持股、20 日调仓、MA200 大盘过滤（沪深300 择时）。
+# 龙头池如需使用「波动 30 日 + MA60」优化变体，请改用 multi_factor_leader.yaml。
 # 标的池走成分时间轴：调出成分不清仓、禁止再买入，调入当日进入选股池。
 start_date: '2017-09-18'
 end_date: '2026-12-10'
@@ -21,8 +20,8 @@ strategy_params:
   index_symbol: 000300.SH
   fundamental_dir: data_fundamentals_pit
   num_stocks: 20
-  rebalance_days: 40
-  momentum_days: 20
+  rebalance_days: 20
+  momentum_days: 60
   momentum_skip: 0
   vol_days: 60
   w_value: 0.15

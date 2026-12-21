@@ -460,6 +460,14 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "step": 10,
             },
             {
+                "name": "stop_loss_pct",
+                "label": "单笔止损比例（0 关闭）",
+                "default": 0.08,
+                "min": 0.0,
+                "max": 0.3,
+                "step": 0.01,
+            },
+            {
                 "name": "max_positions",
                 "label": "最大持仓数",
                 "default": 10,

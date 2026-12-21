@@ -534,6 +534,7 @@
             <div class="card-head">
               <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断、个股止损止盈、调出处理与行情预热</p></div>
             </div>
+            <small class="field-hint">回撤熔断填 1.0（默认）表示关闭；启用波动率目标时实际仓位以波动率目标为准（优先于仓位上限）；均值回归（默认 8%）、利弗莫尔（默认 10%）、个股趋势突破（ATR 倍数）自带单笔止损，与下方「个股止损」叠加时以先触发者为准。</small>
             <div class="form-grid six">
               <label class="field">
                 <span>单票最大仓位</span>
@@ -545,7 +546,7 @@
               </label>
               <label class="field">
                 <span>最大回撤熔断</span>
-                <input type="number" id="cfgMaxDrawdown" step="0.05" min="0" max="1">
+                <input type="number" id="cfgMaxDrawdown" step="0.05" min="0" max="1" placeholder="1=关闭">
               </label>
               <label class="field">
                 <span>熔断冷却（交易日）</span>
