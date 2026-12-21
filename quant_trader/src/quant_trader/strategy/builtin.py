@@ -6,12 +6,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime as _dt
 
 import pandas as pd
 
 from quant_trader.data.models import Bar
 from quant_trader.strategy.base import Strategy, is_index_symbol, register_strategy
+
+
+def _parse_dt(ref):
+    """把 date 或 datetime 转成 datetime。"""
+    if isinstance(ref, _dt):
+        return ref
+    return _dt.combine(ref, _dt.min.time())
 
 
 def _target_quantity(ctx, symbol: str, price: float, weight: float) -> int:
@@ -174,6 +181,78 @@ class DualMAStrategy(Strategy):
             if delta >= 100:
                 ctx.buy(symbol, delta)
 
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        dt_ref = _parse_dt(end_date)
+        p = self.params
+        index_sym = str(p.get("index_symbol", "000300.SH"))
+        short = int(p.get("short", 10))
+        long_ma = int(p.get("long", 20))
+        max_positions = max(int(p.get("max_positions", 10)), 1)
+        index_ma = int(p.get("index_ma", 200))
+        use_filter = str(p.get("use_index_filter", "true")).strip().lower() not in (
+            "false", "0", "no",
+        )
+
+        market_ok = True
+        rationale_parts = []
+        if use_filter:
+            idx_closes = feed.close_window(index_sym, dt_ref, index_ma + 1)
+            if idx_closes is not None and len(idx_closes) >= index_ma:
+                ma_val = idx_closes[-index_ma:].mean()
+                market_ok = bool(idx_closes[-1] > ma_val)
+                deviation = (idx_closes[-1] / ma_val - 1) * 100
+                status = "通过" if market_ok else "清仓"
+                rationale_parts.append(
+                    f"沪深300 close={idx_closes[-1]:.0f} > MA{index_ma}={ma_val:.0f} "
+                    f"({deviation:+.1f}%) — 风控{status}"
+                )
+
+        universe = [s for s in feed.symbols if s != index_sym]
+        scores = []
+        for sym in universe:
+            closes = feed.close_window(sym, dt_ref, max(long_ma + 2, short + 2))
+            if closes is None or len(closes) < long_ma + 1:
+                continue
+            ma_short = closes[-short:].mean()
+            ma_long = closes[-long_ma:].mean()
+            diff = ma_short - ma_long
+            if diff > 0:
+                scores.append((diff, sym))
+
+        scores.sort(reverse=True)
+        entries = scores[:max_positions]
+        buy_syms = [s for _, s in entries]
+
+        holdings_set = set(holdings or {})
+        sell_syms = []
+        for sym in holdings_set:
+            if sym in buy_syms:
+                continue
+            closes = feed.close_window(sym, dt_ref, max(long_ma + 2, short + 2))
+            if closes is not None and len(closes) >= long_ma + 1:
+                ma_short = closes[-short:].mean()
+                ma_long = closes[-long_ma:].mean()
+                if ma_short <= ma_long:
+                    sell_syms.append(sym)
+            else:
+                sell_syms.append(sym)
+
+        if not market_ok:
+            sell_syms = list(holdings_set)
+            buy_syms = []
+            entries = []
+
+        rationale_parts.append(
+            f"universe={len(universe)}, 金叉={len(scores)}, "
+            f"short={short}/long={long_ma}, max_pos={max_positions}"
+        )
+        return {
+            "targets": buy_syms, "sell": sell_syms, "buy": buy_syms,
+            "market_ok": market_ok, "rationale": "；".join(rationale_parts),
+            "scores": {sym: float(diff) for diff, sym in entries},
+        }
+
 
 def _regime_ok(ctx, symbol: str, ma: int, enabled: bool) -> bool:
     """指数趋势过滤：收盘价在 ``ma`` 日均线上方时允许开仓。"""
@@ -267,6 +346,71 @@ class MomentumStrategy(Strategy):
             delta = target_qty - pos.quantity
             if delta >= 100:
                 ctx.buy(symbol, delta)
+
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        dt_ref = _parse_dt(end_date)
+        p = self.params
+        index_sym = str(p.get("index_symbol", "000300.SH"))
+        lookback = int(p.get("lookback", 20))
+        max_positions = max(int(p.get("max_positions", 10)), 1)
+        index_ma = int(p.get("index_ma", 200))
+        use_filter = str(p.get("use_index_filter", "true")).strip().lower() not in (
+            "false", "0", "no",
+        )
+
+        # 大盘风控
+        market_ok = True
+        rationale_parts = []
+        if use_filter:
+            idx_closes = feed.close_window(index_sym, dt_ref, index_ma + 1)
+            if idx_closes is not None and len(idx_closes) >= index_ma:
+                ma_val = idx_closes[-index_ma:].mean()
+                market_ok = bool(idx_closes[-1] > ma_val)
+                deviation = (idx_closes[-1] / ma_val - 1) * 100
+                status = "通过" if market_ok else "清仓"
+                rationale_parts.append(
+                    f"沪深300 close={idx_closes[-1]:.0f} > MA{index_ma}={ma_val:.0f} "
+                    f"({deviation:+.1f}%) — 风控{status}"
+                )
+
+        if not market_ok:
+            holdings_set = set(holdings or {})
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": False, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        # 动量排名
+        universe = [s for s in feed.symbols if s != index_sym]
+        scores = []
+        skip = {"short": 0, "no_data": 0, "non_positive": 0}
+        for sym in universe:
+            closes = feed.close_window(sym, dt_ref, lookback + 2)
+            if closes is None:
+                skip["no_data"] += 1; continue
+            if len(closes) < lookback + 1:
+                skip["short"] += 1; continue
+            m = closes[-1] / closes[-1 - lookback] - 1.0
+            if m <= 0:
+                skip["non_positive"] += 1; continue
+            scores.append((m, sym))
+        scores.sort(reverse=True)
+        top = scores[:max_positions]
+        targets = [s for _, s in top]
+
+        holdings_set = set(holdings or {})
+        sell = [s for s in holdings_set if s not in targets]
+        buy = [s for s in targets if s not in holdings_set]
+
+        rationale_parts.append(
+            f"universe={len(universe)}, top_n={max_positions}, 正动量={len(scores)}, 跳过={skip}"
+        )
+        return {
+            "targets": targets, "sell": sell, "buy": buy, "market_ok": True,
+            "rationale": "；".join(rationale_parts),
+            "scores": {sym: float(m) for m, sym in top},
+        }
 
 
 @register_strategy
@@ -381,3 +525,77 @@ class MeanReversionStrategy(Strategy):
             delta = target_qty - pos.quantity
             if delta >= 100:
                 ctx.buy(symbol, delta)
+
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        dt_ref = _parse_dt(end_date)
+        p = self.params
+        index_sym = str(p.get("index_symbol", "000300.SH"))
+        window = int(p.get("window", 10))
+        entry_z = float(p.get("entry_z", 2.0))
+        exit_z = float(p.get("exit_z", -0.5))
+        trend_ma = int(p.get("trend_ma", 60))
+        max_positions = max(int(p.get("max_positions", 10)), 1)
+        index_ma = int(p.get("index_ma", 200))
+        use_filter = str(p.get("use_index_filter", "true")).strip().lower() not in (
+            "false", "0", "no",
+        )
+
+        market_ok = True
+        rationale_parts = []
+        if use_filter:
+            idx_closes = feed.close_window(index_sym, dt_ref, index_ma + 1)
+            if idx_closes is not None and len(idx_closes) >= index_ma:
+                ma_val = idx_closes[-index_ma:].mean()
+                market_ok = bool(idx_closes[-1] > ma_val)
+                deviation = (idx_closes[-1] / ma_val - 1) * 100
+                status = "通过" if market_ok else "清仓"
+                rationale_parts.append(
+                    f"沪深300 close={idx_closes[-1]:.0f} > MA{index_ma}={ma_val:.0f} "
+                    f"({deviation:+.1f}%) — 风控{status}"
+                )
+
+        universe = [s for s in feed.symbols if s != index_sym]
+        entries = []
+        sell_syms = []
+        holdings_set = set(holdings or {})
+
+        for sym in universe:
+            closes = feed.close_window(sym, dt_ref, max(window + 3, trend_ma + 2))
+            if closes is None or len(closes) < window + 1:
+                continue
+            price = closes[-1]
+            ma = closes[-window:].mean()
+            std = closes[-window:].std()
+            if std <= 0 or ma <= 0:
+                continue
+            z = (price - ma) / std
+            # trend_ma=0 时关闭趋势过滤，与 on_bar 保持一致
+            if trend_ma > 0 and len(closes) >= trend_ma:
+                trend_ok = closes[-1] > closes[-trend_ma:].mean()
+            else:
+                trend_ok = True
+            if market_ok and trend_ok and z <= -entry_z:
+                entries.append((z, sym))
+            # 持仓卖出条件（与 on_bar _on_bar_portfolio 保持一致）：
+            # z 回归 exit_z 以上 OR 大盘破位（market_ok=False 时整体清仓）
+            # OR 个股 trend_ma 破位（单独处理）
+            if sym in holdings_set and (z >= exit_z or not trend_ok):
+                sell_syms.append(sym)
+
+        entries.sort()
+        buy_syms = [s for _, s in entries[:max_positions]]
+
+        if not market_ok:
+            sell_syms = list(holdings_set)
+            buy_syms = []
+
+        rationale_parts.append(
+            f"universe={len(universe)}, 超跌={len(entries)}, "
+            f"window={window}, entry_z={entry_z}, max_pos={max_positions}"
+        )
+        return {
+            "targets": buy_syms, "sell": sell_syms, "buy": buy_syms,
+            "market_ok": market_ok, "rationale": "；".join(rationale_parts),
+            "scores": {sym: float(z) for z, sym in entries[:max_positions]},
+        }

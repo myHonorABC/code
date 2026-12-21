@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, datetime as _dt
 
 import numpy as np
 import pandas as pd
@@ -25,6 +25,12 @@ from quant_trader.data.models import Bar
 from quant_trader.strategy.base import Strategy, register_strategy
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_dt(ref):
+    if isinstance(ref, _dt):
+        return ref
+    return _dt.combine(ref, _dt.min.time())
 
 
 @register_strategy
@@ -229,3 +235,103 @@ class MultiFactorStrategy(Strategy):
             quantity = int(delta / bar.close // 100 * 100)
             if quantity >= 100:
                 self.ctx.buy(symbol, quantity)
+
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        dt_ref = _parse_dt(end_date)
+        # 大盘风控
+        market_ok = True
+        rationale_parts = []
+        if self.use_market_filter:
+            idx_closes = feed.close_window(self.index_symbol, dt_ref, self.ma_days + 1)
+            if idx_closes is not None and len(idx_closes) >= self.ma_days:
+                ma_val = idx_closes[-self.ma_days :].mean()
+                market_ok = bool(idx_closes[-1] > ma_val)
+                deviation = (idx_closes[-1] / ma_val - 1) * 100
+                status = "通过" if market_ok else "清仓"
+                rationale_parts.append(
+                    f"沪深300 close={idx_closes[-1]:.0f} > MA{self.ma_days}={ma_val:.0f} "
+                    f"({deviation:+.1f}%) — 风控{status}"
+                )
+
+        holdings_set = set(holdings or {})
+
+        if not market_ok:
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": False, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        # 拿基本面快照
+        fund = self._store.latest(dt_ref.date())
+        if fund.empty:
+            rationale_parts.append("无可用基本面快照")
+            return {
+                "targets": [], "sell": [], "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        # 候选集（指数成分）
+        code_map = {bare_code(sym): sym for sym in feed.symbols}
+        candidates = {code_map.get(c, sym): c for c, sym in code_map.items()}
+        df = fund[fund.index.isin(candidates)].copy()
+        if df.empty:
+            rationale_parts.append("标的池与基本面无交集")
+            return {
+                "targets": [], "sell": [], "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        df = df[(df["pb_ratio"] > 0) & (df["net_profit"] > 0)]
+        df = df.dropna(subset=["pb_ratio", "roa", "profit_yoy", "inc_return", "cash_flow_ratio"])
+        if df.empty:
+            rationale_parts.append("过滤后无可选标的")
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        # 价格因子
+        rows = []
+        for code in df.index:
+            symbol = candidates.get(code)
+            if symbol is None:
+                continue
+            window = max(self.momentum_days + self.momentum_skip, self.vol_days) + 1
+            closes = feed.close_window(symbol, dt_ref, window)
+            if closes is None or len(closes) < window:
+                continue
+            end = closes[-1 - self.momentum_skip]
+            base = closes[-1 - self.momentum_skip - self.momentum_days]
+            if base <= 0:
+                continue
+            momentum = float(end / base - 1.0)
+            recent = closes[-self.vol_days - 1 :]
+            returns = np.diff(recent) / recent[:-1]
+            volatility = float(np.std(returns)) if returns.size else 0.0
+            rows.append({"code": code, "momentum": momentum, "volatility": volatility})
+
+        if not rows:
+            rationale_parts.append("价格因子计算失败")
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        price = pd.DataFrame(rows).set_index("code")
+        scores = self._score(df.loc[price.index], price)
+        picked = scores.sort_values(ascending=False).head(self.num_stocks)
+        targets = [candidates[code] for code in picked.index]
+
+        sell = [s for s in holdings_set if s not in targets]
+        buy = [s for s in targets if s not in holdings_set]
+
+        rationale_parts.append(
+            f"universe={len(feed.symbols)}, 过滤后={len(df)}, 打分后={len(picked)}, "
+            f"top_n={self.num_stocks}"
+        )
+        return {
+            "targets": targets, "sell": sell, "buy": buy,
+            "market_ok": True, "rationale": "；".join(rationale_parts),
+            "scores": {candidates[code]: float(scores[code]) for code in picked.index},
+        }

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from datetime import datetime
+from datetime import datetime, datetime as _dt
 from typing import Iterable
 
 import numpy as np
@@ -290,3 +290,145 @@ class ValueRsrsStrategy(Strategy):
                 continue
             if pos.available > 0:
                 self.ctx.sell(symbol, pos.available)
+
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        dt_ref = _dt.combine(end_date, _dt.min.time()) if isinstance(end_date, _dt) else _dt.combine(end_date, _dt.min.time())
+        holdings_set = set(holdings or {})
+        rationale_parts = []
+
+        # 1. 算 RSRS 信号
+        # 需要 m_days + n_days 根 K 线来生成 m_days 个 beta
+        high_window = feed.field_window(self.index_symbol, dt_ref, "high", self.m_days + self.n_days + 1)
+        low_window = feed.field_window(self.index_symbol, dt_ref, "low", self.m_days + self.n_days + 1)
+        if high_window is None or low_window is None or len(high_window) < self.n_days + 2:
+            rationale_parts.append(f"RSRS high/low 数据不足 (需要 {self.m_days + self.n_days + 1} 根)")
+            return {
+                "targets": list(holdings_set), "sell": [], "buy": [],
+                "market_ok": False, "rationale": "；".join(rationale_parts),
+                "scores": {}, "mode": "maintain", "rsrs_signal": None,
+            }
+
+        betas = []
+        r2s = []
+        for i in range(len(high_window) - self.n_days):
+            result = rsrs_beta_r2(high_window[i:i + self.n_days], low_window[i:i + self.n_days])
+            if result is not None:
+                betas.append(result[0])
+                r2s.append(result[1])
+        if len(betas) < self.min_samples:
+            rationale_parts.append(f"RSRS beta 样本不足 ({len(betas)}/{self.min_samples})")
+            return {
+                "targets": list(holdings_set), "sell": [], "buy": [],
+                "market_ok": False, "rationale": "；".join(rationale_parts),
+                "scores": {}, "mode": "maintain", "rsrs_signal": None,
+            }
+
+        betas_arr = np.asarray(betas[-self.m_days:], dtype=float)
+        sigma = float(betas_arr.std())
+        zscore = float((betas_arr[-1] - betas_arr.mean()) / sigma) if sigma > 1e-12 else 0.0
+        signal = zscore * betas_arr[-1] * (r2s[-1] if r2s else 0.5)
+
+        # 2. 算 threshold
+        if self.threshold_mode == "adaptive":
+            signals_hist = []
+            # 用 betas + r2s 算历史 signal 值，和 on_bar 的 _precompute 保持一致：
+            # signal = zscore * beta * R²（漏 R² 会让阈值分布偏窄，mode 判断可能错）
+            for i in range(len(betas) - self.min_samples + 1):
+                b = betas[i:i + self.m_days]
+                r = r2s[i:i + self.m_days]
+                if len(b) >= self.min_samples:
+                    arr = np.asarray(b, dtype=float)
+                    r_arr = np.asarray(r, dtype=float)
+                    if arr.std() > 1e-12:
+                        z = (arr[-1] - arr.mean()) / arr.std()
+                        s = float(z * arr[-1] * r_arr[-1])
+                    else:
+                        s = 0.0
+                    signals_hist.append(s)
+            buy_thr, sell_thr = adaptive_thresholds(
+                signals_hist, self.buy_quantile, self.sell_quantile,
+                self.min_abs_threshold, self.max_abs_threshold,
+            )
+        else:
+            buy_thr = self.buy_threshold
+            sell_thr = self.sell_threshold
+
+        rationale_parts.append(
+            f"RSRS signal={signal:+.3f}, buy_thr={buy_thr:.2f}, sell_thr={sell_thr:.2f}"
+        )
+
+        # 3. 判断模式
+        if signal > buy_thr:
+            mode = "buy"
+            rationale_parts.append("RSRS 超买区间 → 选股建仓")
+        elif signal < sell_thr:
+            mode = "sell"
+            rationale_parts.append("RSRS 超卖区间 → 清仓")
+        else:
+            mode = "maintain"
+            rationale_parts.append("RSRS 中性区间 → 维持")
+
+        if mode == "sell":
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": False, "rationale": "；".join(rationale_parts),
+                "scores": {}, "mode": "sell", "rsrs_signal": signal,
+            }
+
+        if mode == "maintain":
+            return {
+                "targets": list(holdings_set), "sell": [], "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts),
+                "scores": {}, "mode": "maintain", "rsrs_signal": signal,
+            }
+
+        # 4. buy 模式：价值选股
+        fund = self._store.latest(dt_ref.date())
+        if fund.empty:
+            rationale_parts.append("无基本面快照，维持现有持仓")
+            return {
+                "targets": list(holdings_set), "sell": [], "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts),
+                "scores": {}, "mode": "maintain", "rsrs_signal": signal,
+            }
+
+        candidates = {bare_code(sym): sym for sym in feed.symbols}
+        df = fund[fund.index.isin(candidates)].copy()
+        df = df[(df["pb_ratio"] > 0) & (df["roa"] > 0)]
+        df = df.dropna(subset=["pb_ratio", "roa"])
+        if df.empty:
+            rationale_parts.append("基本面过滤后为空")
+            return {
+                "targets": list(holdings_set), "sell": [], "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts),
+                "scores": {}, "mode": "maintain", "rsrs_signal": signal,
+            }
+
+        df["point"] = df["pb_ratio"].rank() + (1.0 / df["roa"]).rank()
+        ranked = df.sort_values("point")
+        picked = ranked.head(self.stock_num)
+        base_targets = set(candidates[code] for code in picked.index if code in candidates)
+
+        # hold_buffer
+        keep = set(base_targets)
+        if self.hold_buffer > 0 and holdings_set:
+            buffer_pool = set(ranked.head(self.stock_num + self.hold_buffer).index)
+            for code in buffer_pool:
+                sym = candidates.get(code)
+                if sym is not None and sym in holdings_set:
+                    keep.add(sym)
+
+        sell = [s for s in holdings_set if s not in keep]
+        buy = [s for s in keep if s not in holdings_set]
+
+        rationale_parts.append(
+            f"价值选股 top={self.stock_num}, hold_buffer={self.hold_buffer}, "
+            f"最终 keep={len(keep)} 只"
+        )
+        return {
+            "targets": list(keep), "sell": sell, "buy": buy,
+            "market_ok": True, "rationale": "；".join(rationale_parts),
+            "scores": {candidates[code]: float(df.loc[code, "point"]) for code in picked.index if code in candidates},
+            "mode": "buy", "rsrs_signal": signal,
+        }

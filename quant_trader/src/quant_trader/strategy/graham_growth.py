@@ -30,7 +30,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, datetime as _dt
 
 import pandas as pd
 
@@ -214,3 +214,86 @@ class GrahamGrowthStrategy(Strategy):
             quantity = int(delta / bar.close // 100 * 100)
             if quantity >= 100:
                 self.ctx.buy(symbol, quantity)
+
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        dt_ref = _dt.combine(end_date, _dt.min.time()) if isinstance(end_date, _dt) else _dt.combine(end_date, _dt.min.time())
+        # 大盘风控
+        market_ok = True
+        rationale_parts = []
+        if self.use_market_filter:
+            idx_closes = feed.close_window(self.index_symbol, dt_ref, self.ma_days + 1)
+            if idx_closes is not None and len(idx_closes) >= self.ma_days:
+                ma_val = idx_closes[-self.ma_days :].mean()
+                market_ok = bool(idx_closes[-1] > ma_val)
+                deviation = (idx_closes[-1] / ma_val - 1) * 100
+                status = "通过" if market_ok else "清仓"
+                rationale_parts.append(
+                    f"沪深300 close={idx_closes[-1]:.0f} > MA{self.ma_days}={ma_val:.0f} "
+                    f"({deviation:+.1f}%) — 风控{status}"
+                )
+
+        holdings_set = set(holdings or {})
+        if not market_ok:
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": False, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        fund = self._store.latest(dt_ref.date())
+        if fund.empty:
+            rationale_parts.append("无可用基本面快照")
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        candidates = {bare_code(sym): sym for sym in feed.symbols}
+        df = fund[fund.index.isin(candidates)].copy()
+        if df.empty:
+            rationale_parts.append("标的池与基本面无交集")
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        df = df[(df["net_profit"] > 0) & (df["pb_ratio"] > 0)]
+        df = df.dropna(subset=["pb_ratio", "roa", "profit_yoy"])
+        df = df[df["roa"] >= self.min_roe]
+        if df.empty:
+            rationale_parts.append(f"ROE>={self.min_roe} 过滤后为空")
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        roe = df["roa"].astype(float)
+        growth = df["profit_yoy"].astype(float).clip(self.growth_floor, self.growth_cap)
+        pb = df["pb_ratio"].astype(float)
+        df["ratio"] = (roe / 100.0) * (8.5 + 2.0 * growth) / pb
+        df["pe"] = pb / (roe / 100.0)
+        df = df[df["ratio"] >= self.min_ratio]
+        if self.max_pe > 0:
+            df = df[df["pe"] <= self.max_pe]
+        if df.empty:
+            rationale_parts.append(f"ratio>={self.min_ratio} 过滤后为空")
+            return {
+                "targets": [], "sell": list(holdings_set), "buy": [],
+                "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
+            }
+
+        picked = df.sort_values("ratio", ascending=False).head(self.num_stocks)
+        targets = [candidates.get(code, code) for code in picked.index]
+        targets = [t for t in targets if t in feed.symbols]  # 确保在行情池里
+
+        sell = [s for s in holdings_set if s not in targets]
+        buy = [s for s in targets if s not in holdings_set]
+
+        rationale_parts.append(
+            f"universe={len(feed.symbols)}, 过滤后={len(df)}, top_n={self.num_stocks}"
+        )
+        return {
+            "targets": targets, "sell": sell, "buy": buy,
+            "market_ok": True, "rationale": "；".join(rationale_parts),
+            "scores": {candidates[code]: float(df.loc[code, "ratio"]) for code in picked.index if code in candidates},
+        }

@@ -17,7 +17,7 @@ from typing import Any
 
 import pandas as pd
 
-from quant_trader.data.sources import DataSource, get_data_source
+from quant_trader.data.sources import STANDARD_COLUMNS, DataSource, get_data_source
 
 logger = logging.getLogger(__name__)
 
@@ -305,10 +305,22 @@ class DataCache:
         """与已有缓存合并去重后落盘。"""
 
         if path.exists():
-            old = pd.read_parquet(path)
-            old["datetime"] = pd.to_datetime(old["datetime"])
-            df = pd.concat([old, df], ignore_index=True)
+            try:
+                old = pd.read_parquet(path)
+                old["datetime"] = pd.to_datetime(old["datetime"])
+                df = pd.concat([old, df], ignore_index=True)
+            except Exception as exc:  # noqa: BLE001 - 损坏文件降级为重写
+                logger.warning("缓存文件 %s 损坏（%s），将清除后重写", path.name, exc)
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
         df = df.drop_duplicates(subset=["datetime"]).sort_values("datetime")
+        # 确保所有数值列长度一致（防止上游返回 ragged rows 导致 pyarrow 写 parquet 崩）
+        for col in STANDARD_COLUMNS:
+            if col not in df.columns:
+                df[col] = 0.0
+        df = df[STANDARD_COLUMNS].copy()
         df.to_parquet(path, index=False)
 
 

@@ -34,6 +34,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 16V9m4 7v-3m4 3V7"/></svg>
         <span>回测报告</span>
       </button>
+      <button class="nav-item" data-tab="select" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 14h7v7H3z"/></svg>
+        <span>快速选股</span>
+      </button>
       <button class="nav-item" data-tab="docs" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2Z"/><path d="M14 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></svg>
         <span>策略说明</span>
@@ -172,30 +176,6 @@
         </form>
         <p class="sub" id="fundSummary" style="margin: 14px 0 8px">已下载的 PIT 基本面</p>
         <div class="table-wrap" id="fundTableWrap"></div>
-      </div>
-
-      <div class="card task-card hidden" id="fundTaskCard">
-        <div class="card-head">
-          <div>
-            <h2>基本面下载进度</h2>
-            <p class="sub" id="fundTaskMessage">等待执行</p>
-          </div>
-          <span class="task-badge" id="fundTaskBadge">排队中</span>
-        </div>
-        <div class="progress"><div class="progress-bar" id="fundProgress"></div></div>
-        <pre class="console" id="fundConsole"></pre>
-      </div>
-
-      <div class="card task-card hidden" id="downloadTaskCard">
-        <div class="card-head">
-          <div>
-            <h2>更新进度</h2>
-            <p class="sub" id="downloadTaskMessage">等待执行</p>
-          </div>
-          <span class="task-badge" id="downloadTaskBadge">排队中</span>
-        </div>
-        <div class="progress"><div class="progress-bar" id="downloadProgress"></div></div>
-        <pre class="console" id="downloadConsole"></pre>
       </div>
     </section>
 
@@ -381,18 +361,6 @@
                 </div>
               </div>
             </div>
-          </div>
-
-          <div class="card task-card hidden" id="leaderPoolTaskCard">
-            <div class="card-head">
-              <div>
-                <h2>龙头池生成进度</h2>
-                <p class="sub" id="leaderPoolTaskMessage">等待执行</p>
-              </div>
-              <span class="task-badge" id="leaderPoolTaskBadge">排队中</span>
-            </div>
-            <div class="progress"><div class="progress-bar" id="leaderPoolProgress"></div></div>
-            <pre class="console" id="leaderPoolConsole"></pre>
           </div>
 
           <div class="card span-2">
@@ -643,6 +611,21 @@
                 </div>
                 <small class="field-hint">回测起点前预加载历史行情，让均线、动量、RSRS 等指标在回测首日即为有效值，避免因"指标未就绪"产生起点敏感性。0 或关闭则不预热。</small>
               </div>
+
+              <div class="form-row">
+                <span>稳健评估</span>
+                <div class="inline-actions">
+                  <label class="inline-check">
+                    <input type="checkbox" id="cfgPhaseAverage" onchange="document.getElementById('cfgPhaseCount').disabled=!this.checked">
+                    相位平均（摊平起点敏感性）
+                  </label>
+                  <label class="field inline-field">
+                    <span>起点数（0=自动）</span>
+                    <input type="number" id="cfgPhaseCount" min="0" step="1" value="0" disabled title="0 表示按 rebalance_days 自动生成完整相位（推荐）">
+                  </label>
+                </div>
+                <small class="field-hint">在连续交易日上跑多次回测取中位数，摊平离散相位漂移。默认跑 rebalance_days 个起点（覆盖完整调仓周期），结果更稳健但耗时 ×N。</small>
+              </div>
             </div>
           </div>
         </div>
@@ -655,30 +638,6 @@
           <span class="hint">回测使用当前表单中的全部参数，完成后自动展示报告</span>
         </div>
       </form>
-
-      <div class="card task-card hidden" id="backtestTaskCard">
-        <div class="card-head">
-          <div>
-            <h2>回测进度</h2>
-            <p class="sub" id="backtestTaskMessage">等待执行</p>
-          </div>
-          <span class="task-badge" id="backtestTaskBadge">排队中</span>
-        </div>
-        <div class="progress"><div class="progress-bar" id="backtestProgress"></div></div>
-        <pre class="console" id="backtestConsole"></pre>
-      </div>
-
-      <div class="card task-card hidden" id="membershipTaskCard">
-        <div class="card-head">
-          <div>
-            <h2>动态成分更新进度</h2>
-            <p class="sub" id="membershipTaskMessage">等待执行</p>
-          </div>
-          <span class="task-badge" id="membershipTaskBadge">排队中</span>
-        </div>
-        <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
-        <pre class="console" id="membershipConsole"></pre>
-      </div>
     </section>
 
     <section class="tab-panel" id="tab-report">
@@ -754,6 +713,107 @@
           </div>
         </div>
         <div class="table-wrap" id="reportsTableWrap"></div>
+      </div>
+    </section>
+
+    <!-- ================ 快速选股 ================ -->
+    <section class="tab-panel" id="tab-select">
+      <div class="card">
+        <div class="card-head">
+          <h3>快速选股</h3>
+          <div class="actions">
+            <button class="btn ghost small" type="button" id="copyBacktestToSelect">从回测配置填入</button>
+          </div>
+        </div>
+        <p class="sub">
+          独立选股（不跑回测）：加载行情 → 调用策略选股逻辑 → 输出目标持仓与买卖建议。
+          适合盘前快速决策，不依赖回测起点，结果可直接和回测报告中的 next_trade 对照。
+        </p>
+        <form id="selectForm" class="config-form">
+          <!-- 基础信息 -->
+          <div class="card-head" style="margin-bottom: 8px; margin-top: 8px;">
+            <h2>📌 基础信息</h2>
+          </div>
+          <div class="form-grid three">
+            <label class="field">
+              <span>策略</span>
+              <select id="selectStrategy" required></select>
+            </label>
+            <label class="field">
+              <span>选股基准日</span>
+              <input type="date" id="selectEndDate">
+            </label>
+            <label class="field">
+              <span>预热天数</span>
+              <input type="number" id="selectWarmup" value="400" min="60" step="10">
+            </label>
+          </div>
+
+          <!-- 股票池 -->
+          <div class="card-head" style="margin-bottom: 8px; margin-top: 20px;">
+            <h2>📊 股票池</h2>
+          </div>
+          <div class="form-grid three">
+            <label class="field">
+              <span>股票池来源</span>
+              <select id="selectUniverseMode">
+                <option value="static">静态池（自定义列表）</option>
+                <option value="index">📈 动态指数池</option>
+                <option value="leader">🚨 龙头池</option>
+                <option value="board">🧩 板块池</option>
+                <option value="custom">📁 自建池</option>
+              </select>
+            </label>
+            <label class="field" id="selectUniverseIndexWrap">
+              <span>成分文件</span>
+              <select id="selectMembership"></select>
+            </label>
+            <div class="field span-2 hidden" id="selectUniverseStaticWrap">
+              <span>股票代码（每行一个）</span>
+              <textarea id="selectUniverseText" rows="3" placeholder="000001.SZ&#10;600000.SH"></textarea>
+            </div>
+          </div>
+
+          <!-- 数据源 + 持仓 -->
+          <div class="card-head" style="margin-bottom: 8px; margin-top: 20px;">
+            <h2>💾 数据源</h2>
+          </div>
+          <div class="form-grid three">
+            <label class="field">
+              <span>数据源</span>
+              <select id="selectSource">
+                <option value="akshare">AkShare</option>
+                <option value="xueqiu">雪球</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>复权方式</span>
+              <select id="selectAdjust">
+                <option value="qfq">前复权</option>
+                <option value="hfq">后复权</option>
+                <option value="none">不复权</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>当前持仓（可选）</span>
+              <textarea id="selectHoldings" rows="2" placeholder="000001.SZ&#10;600519.SH"></textarea>
+            </label>
+          </div>
+
+          <!-- 策略参数 -->
+          <div class="strategy-params" id="selectParamsWrap"></div>
+
+          <div style="margin-top: 20px; text-align: right;">
+            <button class="btn primary" type="submit" id="selectSubmit">🚀 快速选股</button>
+          </div>
+        </form>
+      </div>
+      <div class="card" id="selectResultCard" hidden>
+        <div class="card-head">
+          <h3>选股结果</h3>
+          <span id="selectMarketBadge" class="pill"></span>
+        </div>
+        <div id="selectResultBody"></div>
       </div>
     </section>
 
@@ -1038,6 +1098,94 @@
       </div>
     </section>
   </main>
+</div>
+
+<!-- 统一任务面板（固定页面底部） -->
+<div class="task-dock" id="taskDock">
+  <div class="task-dock-header">
+    <span class="task-dock-title">后台任务</span>
+    <div class="task-dock-tabs">
+      <button class="task-dock-tab active" type="button" data-task="download">行情更新</button>
+      <button class="task-dock-tab" type="button" data-task="fund">基本面</button>
+      <button class="task-dock-tab" type="button" data-task="backtest">回测</button>
+      <button class="task-dock-tab" type="button" data-task="membership">成分/预热</button>
+      <button class="task-dock-tab" type="button" data-task="leaderPool">龙头池</button>
+      <button class="task-dock-tab" type="button" data-task="paper">模拟盘</button>
+    </div>
+    <button class="task-dock-close" type="button" id="taskDockClose">×</button>
+  </div>
+
+  <div class="card task-card task-dock-body" id="downloadTaskCard">
+    <div class="card-head">
+      <div>
+        <h2>行情更新进度</h2>
+        <p class="sub" id="downloadTaskMessage">等待执行</p>
+      </div>
+      <span class="task-badge" id="downloadTaskBadge">排队中</span>
+    </div>
+    <div class="progress"><div class="progress-bar" id="downloadProgress"></div></div>
+    <pre class="console" id="downloadConsole"></pre>
+  </div>
+
+  <div class="card task-card task-dock-body hidden" id="fundTaskCard">
+    <div class="card-head">
+      <div>
+        <h2>基本面下载进度</h2>
+        <p class="sub" id="fundTaskMessage">等待执行</p>
+      </div>
+      <span class="task-badge" id="fundTaskBadge">排队中</span>
+    </div>
+    <div class="progress"><div class="progress-bar" id="fundProgress"></div></div>
+    <pre class="console" id="fundConsole"></pre>
+  </div>
+
+  <div class="card task-card task-dock-body hidden" id="backtestTaskCard">
+    <div class="card-head">
+      <div>
+        <h2>回测进度</h2>
+        <p class="sub" id="backtestTaskMessage">等待执行</p>
+      </div>
+      <span class="task-badge" id="backtestTaskBadge">排队中</span>
+    </div>
+    <div class="progress"><div class="progress-bar" id="backtestProgress"></div></div>
+    <pre class="console" id="backtestConsole"></pre>
+  </div>
+
+  <div class="card task-card task-dock-body hidden" id="membershipTaskCard">
+    <div class="card-head">
+      <div>
+        <h2>成分/预热任务</h2>
+        <p class="sub" id="membershipTaskMessage">等待执行</p>
+      </div>
+      <span class="task-badge" id="membershipTaskBadge">排队中</span>
+    </div>
+    <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
+    <pre class="console" id="membershipConsole"></pre>
+  </div>
+
+  <div class="card task-card task-dock-body hidden" id="leaderPoolTaskCard">
+    <div class="card-head">
+      <div>
+        <h2>龙头池任务</h2>
+        <p class="sub" id="leaderPoolTaskMessage">等待执行</p>
+      </div>
+      <span class="task-badge" id="leaderPoolTaskBadge">排队中</span>
+    </div>
+    <div class="progress"><div class="progress-bar" id="leaderPoolProgress"></div></div>
+    <pre class="console" id="leaderPoolConsole"></pre>
+  </div>
+
+  <div class="card task-card task-dock-body hidden" id="paperTaskCard">
+    <div class="card-head">
+      <div>
+        <h2>模拟盘进度</h2>
+        <p class="sub" id="paperTaskMessage">等待执行</p>
+      </div>
+      <span class="task-badge" id="paperTaskBadge">排队中</span>
+    </div>
+    <div class="progress"><div class="progress-bar" id="paperProgress"></div></div>
+    <pre class="console" id="paperConsole"></pre>
+  </div>
 </div>
 
 <div class="modal-mask hidden" id="poolDetailMask">

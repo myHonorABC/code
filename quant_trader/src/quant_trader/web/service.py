@@ -1790,10 +1790,14 @@ class WebService:
         return {"items": items}
 
     def list_membership_files(self, directory: str | None = None) -> dict[str, Any]:
-        """列出可用的指数成分时间轴文件（``*_membership.json``）。"""
+        """列出可用的指数成分时间轴文件（``*_membership.json``），并附带预热覆盖率。"""
+
+        from quant_trader.data.cache import _coverage_store  # noqa: WPS433
 
         base = self.resolve_path(directory or "data_cache")
         leader_labels = self._leader_pool_labels()
+        cache_dir = self.resolve_path("data_cache")
+        store = _coverage_store(cache_dir)
         items: list[dict[str, Any]] = []
         if base.is_dir():
             for path in sorted(base.glob("*_membership.json")):
@@ -1837,6 +1841,10 @@ class WebService:
                     )
                 else:
                     default_label = membership_file_label(path.stem)
+
+                # --- 预热覆盖率（通用：基于并集 symbols 最早日期前推 400 自然日）---
+                coverage_info = self._compute_coverage_raw(raw, symbols, store, warmup_days=400)
+
                 items.append(
                     {
                         "name": path.name,
@@ -1855,9 +1863,86 @@ class WebService:
                             "%Y-%m-%d %H:%M"
                         ),
                         "mtime": stat.st_mtime,
+                        "coverage": coverage_info,
                     }
                 )
         return {"items": items}
+
+    @staticmethod
+    def _compute_coverage_raw(
+        raw: dict,
+        symbols: list[str],
+        store: dict,
+        warmup_days: int = 400,
+        adjust: str = "qfq",
+    ) -> dict[str, Any]:
+        """通用：基于 membership JSON + union symbols 计算预热区间覆盖率。"""
+        from datetime import timedelta
+
+        if not raw or not symbols:
+            return {
+                "union_count": 0,
+                "covered_count": 0,
+                "coverage": 0.0,
+                "warmup_start": None,
+                "warmup_end": None,
+                "missing": [],
+                "missing_detail": [],
+            }
+        pool_start = min(raw.keys())
+        pool_start_date = date.fromisoformat(str(pool_start))
+        warmup_end = pool_start_date - timedelta(days=1)
+        warmup_start = warmup_end - timedelta(days=warmup_days)
+        covered: list[str] = []
+        missing: list[str] = []
+        missing_detail: list[dict[str, Any]] = []
+        for symbol in symbols:
+            exchange = "SH" if symbol.endswith(".SH") else "SZ"
+            code = symbol.replace(".SH", "").replace(".SZ", "")
+            ckey = f"{code}_{exchange}_{adjust}_xueqiu.parquet"
+            entry = store.get(ckey)
+            hit = False
+            local_first: str = "—"
+            local_last: str = "—"
+            reason = "无缓存记录"
+            if entry:
+                ranges = entry.get("ranges", [])
+                if ranges:
+                    local_first = ranges[0][0]
+                    local_last = ranges[-1][1]
+                    if ranges[-1][1] < warmup_start.isoformat():
+                        reason = "本地行情整体早于预热窗口（数据源截断）"
+                    elif ranges[0][0] > warmup_end.isoformat():
+                        reason = f"上市/行情起点晚于预热窗口（{local_first} > {warmup_end.isoformat()}）"
+                    else:
+                        reason = "预热窗口内有行情缺口"
+                else:
+                    reason = "有记录但无有效行情区间"
+                for rs, re_ in ranges:
+                    rs_d = date.fromisoformat(rs)
+                    re_d = date.fromisoformat(re_)
+                    if re_d >= warmup_start and rs_d <= warmup_end:
+                        hit = True
+                        break
+            if hit:
+                covered.append(symbol)
+            else:
+                missing.append(symbol)
+                missing_detail.append({
+                    "symbol": symbol,
+                    "local_first": local_first,
+                    "local_last": local_last,
+                    "reason": reason,
+                })
+        return {
+            "union_count": len(symbols),
+            "covered_count": len(covered),
+            "coverage": round(len(covered) / len(symbols), 4),
+            "warmup_start": warmup_start.isoformat(),
+            "warmup_end": warmup_end.isoformat(),
+            "missing": missing,
+            "missing_detail": missing_detail,
+        }
 
     def membership_detail(self, membership_file: str) -> dict[str, Any]:
         """读取池文件的逐期成分与并集，供前端查看成分股。"""
@@ -2169,8 +2254,116 @@ class WebService:
     def submit_backtest(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.tasks.has_active("backtest"):
             raise ValueError("已有回测任务正在执行，请等待完成后再提交")
+        # phase_average / rebalance_days 是回测控制参数，不属于 BacktestConfig
+        # 先 pop 出来，再把 BacktestConfig 字段 + 控制字段一起 submit
+        control: dict[str, Any] = {}
+        for key in ("phase_average", "phase_count"):
+            if key in payload:
+                control[key] = payload.pop(key)
         cfg = self.build_config(payload)
-        return self.tasks.submit("backtest", cfg.model_dump(mode="json"), self._run_backtest)
+        merged = cfg.model_dump(mode="json")
+        merged.update(control)
+        return self.tasks.submit("backtest", merged, self._run_backtest)
+
+    # ------------------------------------------------------------------ 快速选股
+    def select_tickers(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """独立选股：加载行情 + 调用策略 select_targets_via_history，
+        不跑完整回测。同步返回，适合盘前/盘中快速决策。"""
+
+        from datetime import date as _date, datetime as _dt, timedelta
+
+        from quant_trader.data.feed import DataFeed  # noqa: WPS433
+        from quant_trader.data.sources import get_data_source  # noqa: WPS433
+        from quant_trader.data.trade_calendar import TradeCalendar  # noqa: WPS433
+        from quant_trader.strategy.base import _REGISTRY as strategy_registry  # noqa: WPS433
+
+        strategy_name = str(payload.get("strategy") or "").strip()
+        if not strategy_name:
+            raise ValueError("请选择一个策略")
+        strategy_cls = strategy_registry.get(strategy_name)
+        if strategy_cls is None:
+            raise ValueError(f"未知策略: {strategy_name}")
+
+        strategy_params = dict(payload.get("strategy_params") or {})
+        index_sym = str(strategy_params.get("index_symbol", "000300.SH"))
+
+        # 选股基准日：今天或指定日期
+        end_date_str = str(payload.get("end_date") or "").strip()
+        if end_date_str:
+            end_date = _date.fromisoformat(end_date_str)
+        else:
+            # 默认选最近一个交易日
+            cal = TradeCalendar(self.root / "data_cache")
+            end_date = cal.prev_trading_day(_date.today()) or _date.today()
+
+        # 股票池
+        universe = payload.get("universe")
+        if not universe:
+            cfg = self.build_config({**payload, "start_date": end_date, "end_date": end_date})
+            universe = list(cfg.universe) if cfg.universe else []
+        universe = list(universe or [])
+
+        if not universe:
+            raise ValueError("股票池为空，请选择指数成分或自定义池")
+
+        # 数据源
+        data_cfg = payload.get("data") or {}
+        cache_dir = self.resolve_path(str(data_cfg.get("cache_dir", "data_cache")))
+        source = get_data_source(
+            str(data_cfg.get("source", "akshare")),
+            token=data_cfg.get("token"),
+            cache_dir=str(cache_dir),
+        )
+
+        # 预热：需要足够长的历史来算 MA200 / 动量等
+        warmup_days = int(payload.get("warmup_days", 400))
+        warm_start = end_date - timedelta(days=warmup_days)
+
+        feed = DataFeed(
+            source,
+            symbols=universe + [index_sym],
+            start=warm_start,
+            end=end_date + timedelta(days=10),  # 多加载几天缓冲
+            adjust=str(data_cfg.get("adjust", "qfq")),
+            cache_dir=str(cache_dir),
+            st_periods=data_cfg.get("st_periods") or [],
+            read_only_cache=True,
+        )
+
+        strategy_instance = strategy_cls(strategy_params)
+        holdings = list(payload.get("holdings") or [])
+        selection = strategy_instance.select_targets_via_history(
+            feed, end_date, holdings=holdings
+        )
+        if selection is None:
+            raise ValueError(
+                f"策略 {strategy_name} 暂不支持独立选股"
+            )
+
+        # 下一交易日
+        cal = TradeCalendar(self.root / "data_cache")
+        next_day = cal.next_trading_day(end_date)
+
+        trades: list[dict[str, Any]] = []
+        for sym in selection.get("buy", []):
+            trades.append({"symbol": sym, "side": "buy"})
+        for sym in selection.get("sell", []):
+            trades.append({"symbol": sym, "side": "sell"})
+
+        return {
+            "strategy": strategy_name,
+            "signal_date": end_date.isoformat(),
+            "trade_date": next_day.isoformat() if next_day else None,
+            "market_ok": selection.get("market_ok", True),
+            "targets": selection.get("targets", []),
+            "buy": selection.get("buy", []),
+            "sell": selection.get("sell", []),
+            "scores": selection.get("scores", {}),
+            "rationale": selection.get("rationale"),
+            "holdings_input": holdings,
+            "trades": trades,
+            "mode": "independent_select",
+        }
 
     def submit_fundamentals(self, payload: dict[str, Any]) -> dict[str, Any]:
         """创建基本面快照下载任务（akshare）。"""
@@ -2661,21 +2854,145 @@ class WebService:
             "build_leader_pool", options, self._run_build_leader_pool
         )
 
+    # ------------------------------------------------------------------ 预热覆盖率
+
+    def pool_warmup_coverage(
+        self, membership_file: str, warmup_days: int = 400, adjust: str = "qfq"
+    ) -> dict[str, Any]:
+        """计算池的预热区间行情覆盖率（调用通用 ``_compute_coverage_raw``）。"""
+        from quant_trader.data.cache import _coverage_store  # noqa: WPS433
+
+        path = self.resolve_path(membership_file)
+        if not path.exists():
+            raise FileNotFoundError(f"池文件不存在: {membership_file}")
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        # membership JSON: {date_str: [symbols]}
+        symbols = sorted({s for values in payload.values() if isinstance(values, list) for s in values})
+        cache_dir = self.resolve_path("data_cache")
+        store = _coverage_store(cache_dir)
+        result = self._compute_coverage_raw(payload, symbols, store, warmup_days, adjust)
+        result["adjust"] = adjust
+        result["source"] = "xueqiu"
+        return result
+
+    def submit_warmup_pool(
+        self, membership_file: str, warmup_days: int = 400, adjust: str = "qfq"
+    ) -> dict[str, Any]:
+        """后台下载池成分的预热区间行情。"""
+        return self.tasks.submit(
+            "warmup_pool",
+            {
+                "membership_file": membership_file,
+                "warmup_days": warmup_days,
+                "adjust": adjust,
+            },
+            self._run_warmup_pool,
+        )
+
+    def _run_warmup_pool(self, payload: dict[str, Any], task: Any) -> dict[str, Any]:
+        from quant_trader.data.sources import get_data_source  # noqa: WPS433
+
+        membership_file = str(payload.get("membership_file") or "")
+        warmup_days = int(payload.get("warmup_days") or 400)
+        adjust = str(payload.get("adjust") or "qfq")
+        membership_path = self.resolve_path(membership_file)
+        if not membership_path.exists():
+            raise FileNotFoundError(f"池文件不存在: {membership_file}")
+        task.log(f"预热下载: {membership_file} | {warmup_days} 自然日 | {adjust}")
+
+        import json as _json
+        from datetime import date, timedelta
+
+        from quant_trader.data.cache import DataCache  # noqa: WPS433
+
+        payload_json = _json.loads(membership_path.read_text(encoding="utf-8"))
+        union: set[str] = set()
+        for key, symbols in payload_json.items():
+            if not key.startswith(("20", "19")):
+                continue
+            union.update(str(s) for s in symbols)
+
+        pool_start = min(payload_json.keys())
+        warmup_end = date.fromisoformat(str(pool_start)) - timedelta(days=1)
+        warmup_start = warmup_end - timedelta(days=warmup_days)
+        task.log(f"预热区间: {warmup_start} ~ {warmup_end} | 共 {len(union)} 个成分")
+
+        cfg = self.default_config()
+        source = get_data_source(
+            cfg.get("data", {}).get("source", "xueqiu"),
+            token=cfg.get("data", {}).get("token"),
+            cache_dir=cfg.get("data", {}).get("cache_dir", "data_cache"),
+        )
+        cache = DataCache(cfg.get("data", {}).get("cache_dir", "data_cache"))
+
+        ok, fail = 0, 0
+        for i, symbol in enumerate(sorted(union), 1):
+            try:
+                cache.update(source, symbol, warmup_start, warmup_end, adjust)
+                ok += 1
+            except Exception as exc:  # noqa: BLE001
+                fail += 1
+                task.log(f"  [{i}/{len(union)}] {symbol} 下载失败: {exc}")
+            if i % 20 == 0 or i == len(union):
+                task.log(f"  [{i}/{len(union)}] 行情下载 成功={ok} 失败={fail}")
+
+        cache.flush_coverage()
+        cov = self.pool_warmup_coverage(membership_file, warmup_days, adjust)
+        cov_pct = cov["coverage"] * 100
+        miss_count = cov["union_count"] - cov["covered_count"]
+        task.log(
+            f"预热完成: 行情下载 {ok}/{len(union)} 成功 | "
+            f"预热窗口覆盖率 {cov_pct:.1f}% ({cov['covered_count']}/{cov['union_count']})"
+        )
+        if miss_count > 0:
+            task.log(
+                f"  ⓘ 缺失 {miss_count} 只不影响回测"
+                f"（回测时这些票会自动跳过）"
+            )
+            # 按原因分组打印详情
+            from collections import defaultdict
+            by_reason: dict[str, list[dict]] = defaultdict(list)
+            for item in cov.get("missing_detail", []):
+                by_reason[item["reason"]].append(item)
+            for reason, items in by_reason.items():
+                task.log(f"    【{reason}】{len(items)} 只:")
+                for it in items:
+                    rng = f"{it['local_first']}~{it['local_last']}"
+                    task.log(f"      {it['symbol']:<12} 本地行情: {rng}")
+        return cov
+
     def list_leader_pools(self) -> dict[str, Any]:
-        """已生成的龙头池（含行业覆盖、并集只数、年均换出比例）。
+        """已生成的龙头池（含行业覆盖、并集只数、年均换出比例 + 预热覆盖率）。
 
         每次打开页面都要展示，但池文件只在重建时变化，因此按文件签名缓存解析结果。
+        coverage 文件修改会让签名失效、触发重算。
         """
 
         from quant_trader.leader.pool import list_pools
 
         cache_dir = self.resolve_path("data_cache")
         signature = self._dir_signature(cache_dir, "_membership.json")
+        # coverage.json 变化也触发重算
+        cov_path = cache_dir / ".coverage.json"
+        try:
+            cov_stat = cov_path.stat()
+            signature = (*signature, ("__coverage__", cov_stat.st_mtime, cov_stat.st_size))
+        except OSError:
+            signature = (*signature, ("__coverage__", 0, 0))
+
         with self._pool_lock:
             cached = self._pool_cache
             if cached is not None and cached[0] == signature:
                 return cached[1]
         result = list_pools(self.root)
+        # 为每个池补上预热覆盖率（默认 400 自然日）
+        for item in result.get("items", []):
+            try:
+                file_name = item.get("name") or ""
+                cov = self.pool_warmup_coverage(f"data_cache/{file_name}", warmup_days=400)
+                item["coverage"] = cov
+            except Exception:  # noqa: BLE001 - 覆盖率计算失败不阻塞列表展示
+                item["coverage"] = None
         with self._pool_lock:
             self._pool_cache = (signature, result)
         return result
@@ -3106,8 +3423,310 @@ class WebService:
         }
 
     def _run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
+        # 先 pop 控制参数（不属于 BacktestConfig 的字段）
+        phase_average = bool(payload.pop("phase_average", False))
+        phase_count = int(payload.pop("phase_count", 0) or 0)
+
+        if phase_average:
+            return self._run_backtest_phase_average(payload, task, phase_count)
+        return self._run_backtest_single(payload, task)
+
+    def _run_backtest_single(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
         cfg = BacktestConfig(**payload)
-        validate_backtest_window(cfg)
+        return self._run_backtest_core(cfg, task)
+
+    def _run_backtest_phase_average(
+        self, payload: dict[str, Any], task: Task, phase_count: int = 0
+    ) -> dict[str, Any]:
+        """相位平均回测：对 rebalance_days 个连续相位起点各跑一次，取中位数。"""
+
+        from quant_trader.data.trade_calendar import TradeCalendar  # noqa: WPS433
+
+        cfg = BacktestConfig(**payload)
+        calendar = TradeCalendar(cfg.data.cache_dir)
+        rebalance_days = int(cfg.strategy_params.get("rebalance_days", 20)) if cfg.strategy_params else 20
+        # 用户没指定时，默认完整覆盖 rebalance_days 个相位
+        N = phase_count if phase_count > 0 else rebalance_days
+
+        # 生成连续交易日起点：从 cfg.start_date 起 N 个交易日
+        base = cfg.start_date
+        start_date_set: list[date] = []
+        cursor = base
+        while len(start_date_set) < N and cursor <= cfg.end_date:
+            if calendar.is_trading_day(cursor):
+                start_date_set.append(cursor)
+            cursor += timedelta(days=1)
+
+        if len(start_date_set) < 2:
+            task.log("相位平均：可用起点不足 2 个，降级为单次回测")
+            return self._run_backtest_core(cfg, task)
+
+        task.log(f"=" * 60)
+        task.log(f"🔄 稳健评估（相位平均模式）")
+        task.log(f"   策略 {cfg.strategy} | rebalance_days={rebalance_days}")
+        task.log(f"   连续交易日起点 {len(start_date_set)} 个：{start_date_set[0]} ~ {start_date_set[-1]}")
+        task.log(f"   将取中位数作为最终结果，摊平离散相位漂移")
+        task.log(f"=" * 60)
+
+        all_metrics: list[Any] = []
+        equity_curves: list[pd.Series] = []
+        all_trades: list[Any] = []
+        all_results: list[Any] = []  # 保存每个相位的 result，用于 next_trade
+
+        for idx, start_day in enumerate(start_date_set):
+            task.set_progress(0.05 + 0.85 * idx / len(start_date_set),
+                             f"相位 {idx+1}/{len(start_date_set)} 起点 {start_day}")
+            sub_cfg = cfg.model_copy(update={"start_date": start_day})
+            try:
+                sub_cal = TradeCalendar(cfg.data.cache_dir)
+                engine = BacktestEngine(sub_cfg, calendar=sub_cal)
+                result = engine.run()
+                if not result.snapshots:
+                    task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 无行情，跳过")
+                    continue
+                m = compute_metrics(result.equity_curve, result.trades, cfg.initial_capital)
+                task.log(
+                    f"  [{idx+1}/{len(start_date_set)}] {start_day} "
+                    f"年化 {m.annual_return:.2%} | 夏普 {m.sharpe:.2f} | "
+                    f"回撤 {m.max_drawdown:.2%} | 收益 {m.total_return:.2%}"
+                )
+                all_metrics.append(m)
+                equity_curves.append(result.equity_curve)
+                all_trades.extend(result.trades)
+                all_results.append(result)
+            except Exception as exc:  # noqa: BLE001 - 单相位失败不阻断其他
+                task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 失败: {exc}")
+                continue
+
+        if not all_metrics:
+            raise RuntimeError("所有相位回测都失败")
+
+        # 取中位数
+        n = len(all_metrics)
+        rets = sorted(m.total_return for m in all_metrics)
+        annuals = sorted(m.annual_return for m in all_metrics)
+        sharpes = sorted(m.sharpe for m in all_metrics)
+        maxdds = sorted(m.max_drawdown for m in all_metrics)
+        winrs = sorted(m.win_rate for m in all_metrics)
+
+        # 找到收益中位数对应的 result（不是遍历顺序第 n//2 个，
+        # 而是 total_return 最接近中位值的那个）
+        median_ret = rets[n // 2]
+        best_idx = min(range(n), key=lambda i: abs(all_metrics[i].total_return - median_ret))
+        median_metrics = all_metrics[best_idx]
+        # 用中位数收益构造一个合成 equity curve（简单叠加后平均）
+        if equity_curves:
+            # 把所有 equity 归一化到起始 1.0，然后按日期对齐取中位数
+            aligned = pd.concat(
+                [eq / eq.iloc[0] for eq in equity_curves], axis=1
+            )
+            median_equity = aligned.median(axis=1) * cfg.initial_capital
+        else:
+            median_equity = equity_curves[0]
+
+        task.set_progress(0.92, "生成综合报告…")
+        task.log(f"=" * 60)
+        task.log(f"📊 相位平均结果（共 {n} 个有效起点）")
+        task.log(f"   总收益中位数 {rets[n//2]:.2%} | 年化中位数 {annuals[n//2]:.2%}")
+        task.log(f"   夏普中位数 {sharpes[n//2]:.2f} | 回撤中位数 {maxdds[n//2]:.2%}")
+        task.log(f"   收益极差 {max(rets)-min(rets):.2%} | 标准差 {pd.Series(rets).std():.2%}")
+        task.log(f"   所有起点年化: {', '.join(f'{a:.1%}' for a in annuals)}")
+        task.log(f"=" * 60)
+
+        # 用中位数 equity 生成报告
+        calendar = TradeCalendar(cfg.data.cache_dir)
+        drawdown = median_equity / median_equity.cummax() - 1.0
+        strategy_label = next(
+            (meta["label"] for meta in STRATEGY_META if meta["name"] == cfg.strategy),
+            cfg.strategy,
+        )
+
+        task.set_progress(0.95, "生成 HTML 报告…")
+        report_dir = self.resolve_path(cfg.report_dir)
+        report_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"report_{cfg.strategy}_phaseavg_{datetime.now():%Y%m%d_%H%M%S}.html"
+        report_path = report_dir / filename
+        with self._plot_lock:
+            generate_report(
+                median_metrics,
+                median_equity,
+                all_trades,
+                report_path,
+                title=f"回测报告 - {strategy_label}（相位平均 × {n}）",
+                benchmarks=None,
+                next_plan=None,
+            )
+        self.register_report(report_path)
+        task.log(f"报告已生成: {report_path}")
+
+        trades = [
+            {
+                "datetime": trade.datetime.strftime("%Y-%m-%d"),
+                "symbol": trade.symbol,
+                "side": trade.side.value,
+                "quantity": trade.quantity,
+                "price": round(trade.price, 3),
+                "amount": round(trade.amount, 2),
+                "commission": round(trade.commission, 2),
+                "tax": round(trade.tax, 2),
+                "cost": round(trade.total_cost, 2),
+            }
+            for trade in all_trades
+        ]
+
+        metrics_data = {
+            key: (0.0 if isinstance(value, float) and not math.isfinite(value) else value)
+            for key, value in median_metrics.to_dict().items()
+        }
+        # 附带相位分布统计
+        metrics_data["phase_avg"] = {
+            "count": n,
+            "start_date": start_date_set[0].isoformat(),
+            "end_date": start_date_set[-1].isoformat(),
+            "rebalance_days": rebalance_days,
+            "total_return_median": rets[n // 2],
+            "total_return_min": min(rets),
+            "total_return_max": max(rets),
+            "total_return_range": max(rets) - min(rets),
+            "annual_return_median": annuals[n // 2],
+            "annual_return_std": float(pd.Series(annuals).std()),
+            "sharpe_median": sharpes[n // 2],
+            "max_drawdown_median": maxdds[n // 2],
+            "all_annual_returns": [float(a) for a in annuals],
+            "all_sharpes": [float(s) for s in sharpes],
+        }
+
+        # ---------- next_trade：多数投票机制 ----------
+        # 遍历所有相位的 result.pending_orders，统计每个建议的支持率。
+        # 好处：不靠单一相位的 pending_orders（起点选哪天是随机的），
+        # 而是把所有相位的交易建议聚合起来，展示"这一天有多大概率应该操作"。
+        from collections import Counter
+
+        total_phases = len(all_results)
+        buy_votes: Counter[str] = Counter()
+        sell_votes: Counter[str] = Counter()
+        rebalance_phases = 0       # 最后一天有 pending_orders 的相位数（=调仓日相位数）
+        non_rebalance_phases = 0   # 最后一天无 pending_orders 的相位数（=非调仓日相位数）
+
+        for result in all_results:
+            orders = list(result.pending_orders)
+            if not orders:
+                non_rebalance_phases += 1
+                continue
+            rebalance_phases += 1
+            for order in orders:
+                symbol = order.symbol
+                if order.side.value == "buy":
+                    buy_votes[symbol] += 1
+                else:
+                    sell_votes[symbol] += 1
+
+        vote_threshold = 0.5  # 支持率 > 50% 才采纳
+        buy_decisions = [
+            (sym, cnt / total_phases)
+            for sym, cnt in buy_votes.items()
+            if cnt / total_phases > vote_threshold
+        ]
+        sell_decisions = [
+            (sym, cnt / total_phases)
+            for sym, cnt in sell_votes.items()
+            if cnt / total_phases > vote_threshold
+        ]
+        buy_decisions.sort(key=lambda x: -x[1])
+        sell_decisions.sort(key=lambda x: -x[1])
+
+        # 从任意一个有 pending_orders 的相位拿 trade_date / signal_date
+        sample_plan = None
+        for result in all_results:
+            if result.pending_orders:
+                sample_plan = build_next_trade_plan(result, calendar=calendar)
+                break
+
+        # 构造 trades 列表（多数通过的建议）
+        trades_list: list[dict[str, Any]] = []
+        for sym, support in buy_decisions:
+            trades_list.append({
+                "symbol": sym, "side": "buy",
+                "quantity": None,
+                "support_rate": round(support, 3),
+                "vote_count": buy_votes[sym],
+            })
+        for sym, support in sell_decisions:
+            trades_list.append({
+                "symbol": sym, "side": "sell",
+                "quantity": None,
+                "support_rate": round(support, 3),
+                "vote_count": sell_votes[sym],
+            })
+
+        market_rebalance_rate = rebalance_phases / total_phases if total_phases > 0 else 0
+
+        next_trade: dict[str, Any] = {
+            "mode": "majority_vote",
+            "signal_date": (sample_plan or {}).get("signal_date") or cfg.end_date.isoformat(),
+            "trade_date": (sample_plan or {}).get("trade_date"),
+            "execution": (sample_plan or {}).get("execution"),
+            "trades": trades_list,
+            "rationale": None,
+            "note": None,
+            # 投票详情（前端展示用）
+            "vote_summary": {
+                "total_phases": total_phases,
+                "rebalance_phases": rebalance_phases,
+                "non_rebalance_phases": non_rebalance_phases,
+                "market_rebalance_rate": round(market_rebalance_rate, 3),
+                "vote_threshold": vote_threshold,
+                "buy_votes": {s: c for s, c in buy_votes.most_common()},
+                "sell_votes": {s: c for s, c in sell_votes.most_common()},
+            },
+        }
+
+        task.log(
+            f"📌 多数投票 next_trade: 共 {total_phases} 个相位，"
+            f"调仓日相位 {rebalance_phases} 个，非调仓日 {non_rebalance_phases} 个"
+        )
+        task.log(f"   大盘调仓率 {market_rebalance_rate:.0%}（越高越应操作）")
+        if buy_decisions:
+            task.log(
+                f"   买: {', '.join(f'{s}({r:.0%})' for s, r in buy_decisions)}"
+            )
+        if sell_decisions:
+            task.log(
+                f"   卖: {', '.join(f'{s}({r:.0%})' for s, r in sell_decisions)}"
+            )
+        if not buy_decisions and not sell_decisions:
+            if non_rebalance_phases > rebalance_phases:
+                task.log("   结论：多数相位最后一天非调仓日，建议今日观望")
+            else:
+                task.log("   结论：有调仓但无单一标的获得多数支持，建议观望")
+
+        out = {
+            "meta": {
+                "strategy": cfg.strategy,
+                "strategy_label": strategy_label,
+                "start_date": cfg.start_date.isoformat(),
+                "end_date": cfg.end_date.isoformat(),
+                "warmup_days": cfg.warmup_days,
+                "initial_capital": cfg.initial_capital,
+                "phase_average": True,
+                "phase_count": n,
+                "rebalance_days": rebalance_days,
+                "universe": list(cfg.universe),
+                "generated_at": _now(),
+            },
+            "metrics": metrics_data,
+            "equity": self._to_points(median_equity),
+            "drawdown": self._to_points(drawdown),
+            "benchmarks": [],
+            "trades": trades,
+            "next_trade": next_trade,
+            "preflight": {"warnings": []},
+            "report": {"name": filename, "path": str(report_path)},
+        }
+        task.set_progress(1.0, "相位平均回测完成")
+        return out
+
+    def _run_backtest_core(self, cfg: BacktestConfig, task: Task) -> dict[str, Any]:
         task.set_progress(0.05, "加载行情数据…")
         task.log(f"开始回测: {cfg.strategy} | {cfg.start_date} ~ {cfg.end_date}")
         universe_preview = ", ".join(cfg.universe[:10])

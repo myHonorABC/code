@@ -114,6 +114,111 @@ class IndustryRotationStrategy(Strategy):
         close = hist["close"].to_numpy(dtype=float)
         return bool(close[-1] > close[-self.ma_days :].mean())
 
+    # ------------------------------------------------------------------ 独立选股
+    def select_targets_via_history(self, feed, end_date, holdings=None):
+        """基于 end_date 当天行情直接选股，不依赖 _counter 状态。"""
+
+        from datetime import datetime as _dt
+
+        # close_window / get_history 需要 datetime，不是 date
+        if isinstance(end_date, _dt):
+            dt_ref = end_date
+        else:
+            dt_ref = _dt.combine(end_date, _dt.min.time())
+
+        p = self.params
+        index_sym = str(p.get("index_symbol", "000300.SH"))
+        momentum_days = int(p.get("momentum_days", 20))
+        top_n = max(int(p.get("top_n", 6)), 1)
+        ma_days = int(p.get("ma_days", 200))
+        min_momentum = float(p.get("min_momentum", 0.0))
+        use_filter = str(p.get("use_market_filter", "true")).strip().lower() not in (
+            "false", "0", "no",
+        )
+
+        # 1. 大盘风控
+        market_ok = True
+        rationale_parts = []
+        if use_filter:
+            idx_closes = feed.close_window(index_sym, dt_ref, ma_days + 1)
+            if idx_closes is not None and len(idx_closes) >= ma_days:
+                ma_val = idx_closes[-ma_days:].mean()
+                market_ok = bool(idx_closes[-1] > ma_val)
+                deviation = (idx_closes[-1] / ma_val - 1) * 100
+                if market_ok:
+                    rationale_parts.append(
+                        f"沪深300 close={idx_closes[-1]:.0f} > MA{ma_days}={ma_val:.0f} "
+                        f"(+{deviation:.1f}%) — 风控通过"
+                    )
+                else:
+                    rationale_parts.append(
+                        f"沪深300 close={idx_closes[-1]:.0f} < MA{ma_days}={ma_val:.0f} "
+                        f"({deviation:.1f}%) — 风控未通过，建议清仓"
+                    )
+            else:
+                rationale_parts.append(f"沪深300 数据不足 {ma_days} 根，风控默认通过")
+
+        if not market_ok:
+            holdings_set = set(holdings or {})
+            return {
+                "targets": [],
+                "sell": list(holdings_set),
+                "buy": [],
+                "market_ok": False,
+                "rationale": "；".join(rationale_parts),
+                "scores": {},
+            }
+
+        # 2. 动量排名
+        # Universe 逻辑与 on_bar 的 _universe() 保持一致：
+        # 有显式 self.symbols（ETF 池）优先用它，否则遍历 feed.symbols 排除择时指数
+        if self.symbols:
+            universe = [s for s in self.symbols if s in feed.symbols]
+        else:
+            universe = [s for s in feed.symbols if s != index_sym]
+        scores = []
+        skip_reasons = {"short": 0, "no_data": 0, "non_positive": 0}
+        for sym in universe:
+            closes = feed.close_window(sym, dt_ref, momentum_days + 2)
+            if closes is None:
+                skip_reasons["no_data"] += 1
+                continue
+            if len(closes) < momentum_days + 1:
+                skip_reasons["short"] += 1
+                continue
+            base = closes[-1 - momentum_days]
+            if base <= 0:
+                skip_reasons["no_data"] += 1
+                continue
+            m = closes[-1] / base - 1.0
+            if m <= min_momentum:
+                skip_reasons["non_positive"] += 1
+                continue
+            scores.append((m, sym))
+
+        scores.sort(reverse=True)
+        top = scores[:top_n]
+        targets = [s for _, s in top]
+
+        # 3. 对比持仓，得到 sell/buy
+        holdings_set = set(holdings or {})
+        sell = [s for s in holdings_set if s not in targets]
+        buy = [s for s in targets if s not in holdings_set]
+
+        rationale_parts.append(
+            f"universe={len(universe)}, top_n={top_n}, 有效正动量={len(scores)}, "
+            f"跳过: {skip_reasons}"
+        )
+
+        return {
+            "targets": targets,
+            "sell": sell,
+            "buy": buy,
+            "market_ok": True,
+            "rationale": "；".join(rationale_parts),
+            "scores": {sym: float(m) for m, sym in top},
+        }
+
     # ------------------------------------------------------------------ 调仓
     def _rebalance(self, targets: list[str], bars: dict[str, Bar]) -> None:
         if self.ctx is None:

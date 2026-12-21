@@ -169,6 +169,16 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/leader-pools":
                 self._send_json(self.server.service.list_leader_pools())
                 return
+            if path == "/api/pool-warmup-coverage":
+                membership_file = (query.get("file") or [""])[0]
+                try:
+                    warmup_days = int((query.get("warmup_days") or ["400"])[0])
+                except ValueError:
+                    warmup_days = 400
+                self._send_json(
+                    self.server.service.pool_warmup_coverage(membership_file, warmup_days)
+                )
+                return
             if path == "/api/fundamentals-files":
                 directory = (query.get("dir") or [None])[0]
                 self._send_json(self.server.service.list_fundamentals_files(directory))
@@ -234,6 +244,11 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 task = service.submit_backtest(payload)
                 self._send_json(task, HTTPStatus.ACCEPTED)
                 return
+            if path == "/api/select-tickers":
+                payload = self._read_json()
+                result = service.select_tickers(payload)
+                self._send_json(result)
+                return
             if path == "/api/fundamentals":
                 payload = self._read_json()
                 task = service.submit_fundamentals(payload)
@@ -257,6 +272,13 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/rebuild-pool":
                 payload = self._read_json()
                 task = service.submit_rebuild_pool(payload)
+                self._send_json(task, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/warmup-pool":
+                payload = self._read_json()
+                membership_file = str(payload.get("membership_file") or "")
+                warmup_days = int(payload.get("warmup_days") or 400)
+                task = service.submit_warmup_pool(membership_file, warmup_days)
                 self._send_json(task, HTTPStatus.ACCEPTED)
                 return
             if path == "/api/rebuild-pools":

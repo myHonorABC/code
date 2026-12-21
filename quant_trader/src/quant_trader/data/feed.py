@@ -277,6 +277,16 @@ class DataFeed:
         arrays = self._arrays.get(symbol)
         return None if arrays is None else arrays["close"]
 
+    def field_window(self, symbol: str, dt: datetime, field: str, window: int) -> np.ndarray | None:
+        """截至 dt（含）最近 ``window`` 根的某一字段数组（high/low/open/close/volume）。"""
+        arrays = self._arrays.get(symbol)
+        if arrays is None or window <= 0 or field not in arrays:
+            return None
+        row = self._pos[symbol].get(dt)
+        if row is None or row + 1 < window:
+            return None
+        return arrays[field][row + 1 - window : row + 1]
+
     def value_at(self, symbol: str, dt: datetime, kind: str, window: int) -> float | None:
         """当日滚动统计值（``mean`` / ``std``），与 pandas ``rolling`` 语义一致。
 

@@ -22,6 +22,10 @@ const TABS = {
     title: '回测报告',
     desc: '查看绩效指标、净值曲线、回撤曲线与成交明细。',
   },
+  select: {
+    title: '快速选股',
+    desc: '独立选股：加载行情后直接跑策略选股逻辑，秒级返回目标持仓，不依赖回测起点。',
+  },
   docs: {
     title: '策略说明',
     desc: '查看每个策略的定位、交易逻辑、参数、历史回测参考与使用注意事项。',
@@ -268,6 +272,7 @@ function showStrategyDoc(name) {
 
 /* ------------------------------------------------------------------ 初始化 */
 async function init() {
+  bindTaskDock();
   bindEvents();
   try {
     const boot = await api('/api/bootstrap');
@@ -288,6 +293,8 @@ async function init() {
     }
     fillConfigSelect(state.configs, state.configLabels);
     fillPaperStrategySelect();
+    fillSelectStrategy();
+    applySelectUniverseMode();
     renderDataTable(boot.data || []);
     renderReportsTable(boot.reports || []);
     renderPaperHistory(boot.paper_sessions || []);
@@ -323,6 +330,21 @@ function bindEvents() {
   $('downloadForm').addEventListener('submit', handleDownload);
   $('fundamentalForm').addEventListener('submit', handleFundamentalDownload);
   $('configForm').addEventListener('submit', handleBacktest);
+  $('selectForm').addEventListener('submit', handleSelectForm);
+  $('selectStrategy').addEventListener('change', () => {
+    renderStrategyParams($('selectStrategy').value, {}, 'selectParamsWrap');
+  });
+  $('selectUniverseMode').addEventListener('change', applySelectUniverseMode);
+  $('copyBacktestToSelect').addEventListener('click', () => {
+    try {
+      const config = collectConfig();
+      populateSelectFromConfig(config);
+      toast('已从回测配置填入', 'success');
+      switchTab('select');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
   $('dlFromConfig').addEventListener('click', () => {
     try {
       const cfg = collectConfig();
@@ -464,10 +486,10 @@ function renderStrategyParams(strategyName, values = {}, containerId = 'strategy
   if (!container) return;
   if (!meta) {
     container.innerHTML = '';
-    desc.textContent = '';
+    if (desc) desc.textContent = '';
     return;
   }
-  desc.textContent = meta.description || '';
+  if (desc) desc.textContent = meta.description || '';
   const fields = meta.params
     .map((param) => {
       const value = Object.prototype.hasOwnProperty.call(values, param.name)
@@ -650,6 +672,9 @@ function collectConfig() {
     defer_buy_until_sold: Boolean($('cfgDeferBuy') && $('cfgDeferBuy').checked),
     risk_check_after_sell: Boolean($('cfgRiskAfterSell') && $('cfgRiskAfterSell').checked),
     report_dir: valueOf('cfgReportDir') || 'reports',
+    // 控制参数（不属于 BacktestConfig，后端 pop 出来单独处理）
+    phase_average: Boolean($('cfgPhaseAverage') && $('cfgPhaseAverage').checked),
+    phase_count: numberValue('cfgPhaseCount', { optional: true, default: 0 }) || 0,
   };
 }
 
@@ -802,7 +827,17 @@ async function loadMembershipFiles() {
 }
 
 function renderMembershipFiles(items) {
-  ['cfgMembership', 'paperMembership'].forEach((id) => {
+  // 给 kind 加 emoji 前缀，用户一眼能区分龙头池/指数池/板块池/静态池
+  const KIND_EMOJI = {
+    index: '📈', leader: '🚨', board: '🧩',
+    static: '📦', custom: '📁',
+  };
+  const kindLabel = (item) => {
+    const emoji = KIND_EMOJI[item.kind] || '📁';
+    return `${emoji} ${item.kind_label || item.kind}`;
+  };
+
+  ['cfgMembership', 'paperMembership', 'selectMembership'].forEach((id) => {
     const select = $(id);
     if (!select) return;
     const current = select.value;
@@ -811,7 +846,7 @@ function renderMembershipFiles(items) {
       items
         .map(
           (item) =>
-            `<option value="${escapeHtml(item.path)}">${escapeHtml(item.label)}（${item.periods} 期，${escapeHtml(item.start)} 起）</option>`
+            `<option value="${escapeHtml(item.path)}">${kindLabel(item)} · ${escapeHtml(item.label)}（${item.periods} 期，${escapeHtml(item.start)} 起）</option>`
         )
         .join('');
     if (items.some((item) => item.path === current)) {
@@ -831,6 +866,13 @@ function renderMembershipFiles(items) {
   if (paperTarget && $('paperMembership')) $('paperMembership').value = paperTarget.path;
   applyCfgUniverseMode();
   applyPaperUniverseMode();
+  // 快速选股页如果已载入配置，也回填一下 selectMembership
+  const selectWanted = ($('selectMembership') && $('selectMembership').value)
+    || ((state.selectSourceConfig && state.selectSourceConfig.membership_file) || '');
+  const selectTarget = selectWanted
+    ? items.find((item) => item.path === selectWanted || selectWanted.endsWith(item.name))
+    : null;
+  if (selectTarget && $('selectMembership')) $('selectMembership').value = selectTarget.path;
 }
 
 function membershipItem(path) {
@@ -942,15 +984,26 @@ function renderMembershipGroup(name) {
         <td>${escapeHtml(String(item.periods || 0))}</td>
         <td>${escapeHtml(item.start || '')} ~ ${escapeHtml(item.end || '')}</td>
         <td>${escapeHtml(String(item.union_count ?? '—'))}</td>
+        <td>${(() => {
+          const cov = item.coverage;
+          if (!cov) return '<span class="muted">—</span>';
+          const pct = (cov.coverage * 100).toFixed(1);
+          const cls = cov.coverage >= 0.95 ? 'ok' : cov.coverage >= 0.7 ? 'warn' : 'bad';
+          return `<span class="cov ${cls}" title="${cov.covered_count}/${cov.union_count} · 预热 ${cov.warmup_start}~${cov.warmup_end}">${pct}%</span>`;
+        })()}</td>
         <td>${escapeHtml(item.updated_at || '')}</td>
-        <td><button class="btn ghost" type="button" data-membership-view="${escapeHtml(item.path)}">查看成分</button>${updateBtn}${deleteBtn}
+        <td>${(() => {
+          const cov = item.coverage;
+          if (!cov || cov.coverage >= 1) return '';
+          return `<button class="btn ghost" type="button" data-pool-warmup="${escapeHtml(item.path)}" title="补齐 400 天预热行情">补齐预热</button>`;
+        })()}<button class="btn ghost" type="button" data-membership-view="${escapeHtml(item.path)}">查看成分</button>${updateBtn}${deleteBtn}
           <button class="btn ghost" type="button" data-membership-use="${escapeHtml(item.path)}">用于回测</button></td>
       </tr>`;
     })
     .join('');
   wrap.innerHTML =
     '<table><thead><tr><th>名称</th><th>类型</th><th>指数代码</th><th>期数</th><th>成分区间</th>' +
-    '<th>并集只数</th><th>更新时间</th><th>操作</th></tr></thead>' +
+    '<th>并集只数</th><th>预热覆盖率</th><th>更新时间</th><th>操作</th></tr></thead>' +
     `<tbody>${rows}</tbody></table>`;
 }
 
@@ -970,6 +1023,11 @@ function handleMembershipPoolClick(event) {
     rebuildPoolFile(rebuildBtn.dataset.membershipRebuild, rebuildBtn);
     return;
   }
+  const warmupBtn = event.target.closest('[data-pool-warmup]');
+  if (warmupBtn) {
+    warmupPoolByPath(warmupBtn.dataset.poolWarmup, warmupBtn);
+    return;
+  }
   const deleteBtn = event.target.closest('[data-membership-delete]');
   if (deleteBtn) {
     deletePoolFile(deleteBtn.dataset.membershipDelete);
@@ -977,6 +1035,25 @@ function handleMembershipPoolClick(event) {
   }
   const useBtn = event.target.closest('[data-membership-use]');
   if (useBtn) applyMembershipToBacktest(useBtn.dataset.membershipUse);
+}
+
+async function warmupPoolByPath(membershipPath, btn) {
+  try {
+    const task = await runTask({
+      url: '/api/warmup-pool',
+      payload: { membership_file: membershipPath, warmup_days: 400 },
+      card: $('membershipTaskCard'),
+      badge: $('membershipTaskBadge'),
+      messageEl: $('membershipTaskMessage'),
+      progressEl: $('membershipProgress'),
+      consoleEl: $('membershipConsole'),
+      button: btn,
+    });
+    await Promise.all([loadMembershipFiles(), loadLeaderPools()]);
+    toast('预热行情补齐完成', 'success');
+  } catch (e) {
+    toast(`预热下载失败: ${e.message || e}`, 'error');
+  }
 }
 
 async function rebuildPoolFile(path, button) {
@@ -1484,6 +1561,17 @@ function renderLeaderPools(items) {
       const refreshBtn = entry
         ? `<button class="btn ghost" type="button" data-leader-refresh="${escapeHtml(entry.path)}">更新成分</button>`
         : '';
+      // 预热覆盖率
+      const cov = item.coverage;
+      let covCell = '<span class="muted">—</span>';
+      if (cov) {
+        const pct = (cov.coverage * 100).toFixed(1);
+        const cls = cov.coverage >= 0.95 ? 'ok' : cov.coverage >= 0.7 ? 'warn' : 'bad';
+        covCell = `<span class="cov ${cls}" title="${cov.covered_count}/${cov.union_count} · 预热区间 ${cov.warmup_start} ~ ${cov.warmup_end}">${pct}%</span>`;
+      }
+      const warmupBtn = cov && cov.coverage < 1
+        ? `<button class="btn ghost" type="button" data-pool-warmup="${escapeHtml(item.name)}" title="补齐 400 天预热行情">补齐预热</button>`
+        : '';
       return `<tr>
         <td>${escapeHtml(item.label || item.name)}</td>
         <td>${escapeHtml(item.size)}</td>
@@ -1493,16 +1581,17 @@ function renderLeaderPools(items) {
         <td>${item.periods}</td>
         <td>${item.industry_count || '—'}</td>
         <td>${item.union_count || '—'}</td>
+        <td>${covCell}</td>
         <td>${fmtPct(item.churn_rate || 0, 1)}</td>
         <td>${escapeHtml(item.updated_at || item.created_at || '')}</td>
-        <td>${viewBtn}${refreshBtn}
+        <td>${warmupBtn}${viewBtn}${refreshBtn}
           <button class="btn ghost" type="button" data-leader-pool="${escapeHtml(item.name)}">用于回测</button></td>
       </tr>`;
     })
     .join('');
   wrap.innerHTML =
     '<table><thead><tr><th>名称</th><th>规模</th><th>龙头定义</th><th>重检</th>' +
-    '<th>成分区间</th><th>期数</th><th>行业</th><th>并集</th><th>年均换出</th><th>更新时间</th><th>操作</th></tr></thead>' +
+    '<th>成分区间</th><th>期数</th><th>行业</th><th>并集</th><th>预热覆盖率</th><th>年均换出</th><th>更新时间</th><th>操作</th></tr></thead>' +
     `<tbody>${rows}</tbody></table>`;
 }
 
@@ -1517,9 +1606,33 @@ function handleLeaderPoolClick(event) {
     rebuildPoolFile(refreshBtn.dataset.leaderRefresh, refreshBtn);
     return;
   }
+  const warmupBtn = event.target.closest('[data-pool-warmup]');
+  if (warmupBtn) {
+    warmupPool(warmupBtn.dataset.poolWarmup, warmupBtn);
+    return;
+  }
   const button = event.target.closest('[data-leader-pool]');
   if (!button) return;
   selectLeaderPool(button.dataset.leaderPool);
+}
+
+async function warmupPool(fileName, btn) {
+  try {
+    await runTask({
+      url: '/api/warmup-pool',
+      payload: { membership_file: `data_cache/${fileName}`, warmup_days: 400 },
+      card: $('leaderPoolTaskCard'),
+      badge: $('leaderPoolTaskBadge'),
+      messageEl: $('leaderPoolTaskMessage'),
+      progressEl: $('leaderPoolProgress'),
+      consoleEl: $('leaderPoolConsole'),
+      button: btn,
+    });
+    await loadLeaderPools();
+    toast('预热行情补齐完成', 'success');
+  } catch (e) {
+    toast(`预热下载失败: ${e.message || e}`, 'error');
+  }
 }
 
 async function selectLeaderPool(name) {
@@ -1798,6 +1911,9 @@ async function runTask(options) {
   });
 
   card.classList.remove('hidden');
+  // 自动激活对应的 dock tab
+  const tabKey = card.id.replace('TaskCard', '');
+  activateDockTab(tabKey);
   messageEl.textContent = '任务已提交，等待执行…';
   badge.textContent = '排队中';
   badge.className = 'task-badge';
@@ -3303,4 +3419,234 @@ function roundedRect(ctx, x, y, width, height, radius) {
   ctx.lineTo(x, y + r);
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
+}
+
+/* ------------------------------------------------------------------ 任务面板 */
+function bindTaskDock() {
+  const tabs = document.querySelectorAll('.task-dock-tab');
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => activateDockTab(tab.dataset.task));
+  });
+  const closeBtn = $('taskDockClose');
+  if (closeBtn) closeBtn.addEventListener('click', () => {
+    // 折叠：把 dock 高度收成只有 header
+    const dock = $('taskDock');
+    dock.classList.toggle('collapsed');
+  });
+}
+
+function activateDockTab(key) {
+  // tab 按钮
+  document.querySelectorAll('.task-dock-tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.task === key);
+  });
+  // 任务卡片（把 dock 内所有 body 隐藏，只显示对应的）
+  const bodies = document.querySelectorAll('.task-dock-body');
+  bodies.forEach(b => {
+    b.classList.toggle('hidden', b.id !== `${key}TaskCard`);
+  });
+}
+
+/* ------------------------------------------------------------------ 快速选股 */
+function fillSelectStrategy() {
+  const select = $('selectStrategy');
+  if (!select || !state.strategies) return;
+  select.innerHTML = state.strategies
+    .map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.label)}</option>`)
+    .join('');
+  const preferred = (state.defaultConfig && state.defaultConfig.strategy) || 'momentum';
+  if (Array.from(select.options).some((opt) => opt.value === preferred)) {
+    select.value = preferred;
+  }
+  renderStrategyParams(select.value, {}, 'selectParamsWrap');
+  // selectMembership 由 renderMembershipFiles 统一渲染（带 kind emoji 前缀），这里不重复
+}
+
+function applySelectUniverseMode() {
+  const mode = $('selectUniverseMode').value;
+  // static → 显示自定义文本框，其余都显示成分文件下拉
+  const isStatic = mode === 'static';
+  $('selectUniverseIndexWrap').classList.toggle('hidden', isStatic);
+  $('selectUniverseStaticWrap').classList.toggle('hidden', !isStatic);
+}
+
+function populateSelectFromConfig(config) {
+  if (!config) return;
+  state.selectSourceConfig = config;
+  const strategy = config.strategy || 'momentum';
+  setValue('selectStrategy', strategy);
+  renderStrategyParams(strategy, config.strategy_params || {}, 'selectParamsWrap');
+
+  const data = config.data || {};
+  setValue('selectSource', data.source || 'xueqiu');
+  setValue('selectAdjust', data.adjust || 'qfq');
+
+  // 股票池：优先用 membership_file（龙头池/指数池/板块池都走这个），否则用静态 universe
+  const mf = config.membership_file || '';
+  const select = $('selectMembership');
+  if (mf && select) {
+    // 兼容相对路径/绝对路径/只给文件名的三种写法
+    const item = (state.membershipFiles || []).find(
+      (entry) => entry.path === mf || mf.endsWith(entry.name)
+    );
+    if (item) {
+      // kind: index / leader / board / static / custom → 对应 selectUniverseMode value
+      $('selectUniverseMode').value = item.kind || 'index';
+      select.value = item.path;
+    } else {
+      // 没找到对应 membership 文件，退回静态列表
+      $('selectUniverseMode').value = 'static';
+      $('selectUniverseText').value = (config.universe || []).join('\n');
+    }
+  } else {
+    $('selectUniverseMode').value = 'static';
+    $('selectUniverseText').value = (config.universe || []).join('\n');
+  }
+  applySelectUniverseMode();
+
+  // 选股基准日 = 回测 end_date
+  setValue('selectEndDate', config.end_date || todayString());
+  setValue('selectWarmup', config.warmup_days ?? 400);
+}
+
+async function handleSelectForm(event) {
+  event.preventDefault();
+  const submitBtn = $('selectSubmit');
+  submitBtn.disabled = true;
+  const origText = submitBtn.textContent;
+  submitBtn.textContent = '选股中…';
+  try {
+    const strategyName = valueOf('selectStrategy');
+    const strategyParams = collectStrategyParams('selectParamsWrap');
+    const endDate = valueOf('selectEndDate');
+    const warmupDays = parseInt(valueOf('selectWarmup') || '400', 10);
+    const source = valueOf('selectSource');
+    const adjust = valueOf('selectAdjust');
+    const holdingsText = valueOf('selectHoldings');
+
+    // 股票池：除了 static 文本框模式，其余（index/leader/board/custom）都走 membership 文件
+    let universe = [];
+    const universeMode = valueOf('selectUniverseMode');
+    let membershipFile = '';
+    if (universeMode === 'static') {
+      const raw = valueOf('selectUniverseText');
+      universe = raw.split(/[\n,;\s]+/).filter((s) => s.trim());
+    } else {
+      membershipFile = valueOf('selectMembership');
+      if (membershipFile) {
+        const detail = await api(`/api/membership-detail?file=${encodeURIComponent(membershipFile)}`);
+        // 用 latest_symbols（最新一期成分），没有则回退所有 union_symbols
+        universe = (detail && (detail.latest_symbols || detail.symbols)) || [];
+      }
+    }
+
+    const payload = {
+      strategy: strategyName,
+      strategy_params: strategyParams,
+      end_date: endDate || undefined,
+      warmup_days: warmupDays,
+      membership_file: membershipFile || undefined,
+      universe: universe.length ? universe : undefined,
+      holdings: holdingsText
+        ? holdingsText.split(/[\n,;\s]+/).filter((s) => s.trim())
+        : [],
+      data: {
+        source,
+        adjust,
+        cache_dir: 'data_cache',
+      },
+    };
+
+    const result = await api('/api/select-tickers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    renderSelectResult(result);
+    $('selectResultCard').hidden = false;
+    toast('选股完成', 'success');
+  } catch (error) {
+    toast(error.message || '选股失败', 'error');
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = origText;
+  }
+}
+
+function renderSelectResult(result) {
+  const body = $('selectResultBody');
+  if (!body) return;
+
+  const marketBadge = $('selectMarketBadge');
+  if (result.market_ok) {
+    marketBadge.textContent = '🟢 大盘风控通过';
+    marketBadge.className = 'pill success';
+  } else {
+    marketBadge.textContent = '🔴 大盘风控未通过';
+    marketBadge.className = 'pill danger';
+  }
+
+  const trades = result.trades || [];
+  const buys = trades.filter((t) => t.side === 'buy');
+  const sells = trades.filter((t) => t.side === 'sell');
+
+  let html = '';
+  html += `<p class="sub">信号日 <strong>${result.signal_date}</strong> → 下一交易日 <strong>${result.trade_date || '待定'}</strong></p>`;
+
+  if (result.rationale) {
+    html += `<p class="rationale">💡 ${escapeHtml(result.rationale)}</p>`;
+  }
+
+  if (buys.length || sells.length) {
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>方向</th><th>代码</th><th>支持率</th></tr></thead><tbody>';
+    for (const t of buys) {
+      const sup = t.support_rate ? `（${(t.support_rate * 100).toFixed(0)}%）` : '';
+      html += `<tr><td><span class="tag buy">买</span></td><td>${escapeHtml(t.symbol)}</td><td>${sup}</td></tr>`;
+    }
+    for (const t of sells) {
+      const sup = t.support_rate ? `（${(t.support_rate * 100).toFixed(0)}%）` : '';
+      html += `<tr><td><span class="tag sell">卖</span></td><td>${escapeHtml(t.symbol)}</td><td>${sup}</td></tr>`;
+    }
+    html += '</tbody></table></div>';
+  } else {
+    html += '<p class="sub" style="color:#94a3b8">无买卖建议（今日可能非调仓日或大盘风控）</p>';
+  }
+
+  if (result.targets && result.targets.length) {
+    html += '<h4 style="margin-top:16px">🎯 目标持仓</h4>';
+    html += '<div class="chip-row">';
+    for (const sym of result.targets) {
+      const score = result.scores && result.scores[sym] !== undefined
+        ? ` <span class="chip-score">${Number(result.scores[sym]).toFixed(3)}</span>`
+        : '';
+      html += `<span class="chip">${escapeHtml(sym)}${score}</span>`;
+    }
+    html += '</div>';
+  }
+
+  body.innerHTML = html;
+}
+
+function collectStrategyParams(containerId) {
+  const wrap = $(containerId);
+  if (!wrap) return {};
+  const params = {};
+  wrap.querySelectorAll('[data-param]').forEach((input) => {
+    const name = input.dataset.param;
+    const raw = input.value;
+    let value = raw;
+    if (input.type === 'number') {
+      value = raw === '' ? undefined : Number(raw);
+    } else if (input.type === 'checkbox') {
+      value = input.checked;
+    } else if (input.type === 'text' || input.tagName === 'SELECT') {
+      // 布尔型参数（use_index_filter 等）
+      if (input.dataset.bool === 'true') {
+        value = raw !== 'false' && raw !== '0' && raw !== 'no';
+      }
+    }
+    if (value !== undefined && value !== '') {
+      params[name] = value;
+    }
+  });
+  return params;
 }

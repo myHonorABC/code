@@ -13,6 +13,10 @@
     python scripts/start_sensitivity.py -c configs/industry_rotation.yaml \
         -c configs/momentum.yaml --count 11 --warmup 400
 
+    # 相位平均（新）：按 rebalance_days 生成整数个相位起点，摊平相位漂移
+    python scripts/start_sensitivity.py -c configs/industry_rotation.yaml \
+        -c configs/momentum.yaml --phase-average --warmup 400
+
     # 并行（2 进程，只读缓存，避免并发写冲突）
     python scripts/start_sensitivity.py -c configs/industry_rotation.yaml --jobs 2
 
@@ -66,6 +70,54 @@ def generate_starts(
         day = snapped or raw
         if day <= end and day not in starts:
             starts.append(day)
+    return starts
+
+
+def generate_phase_starts(
+    base: date,
+    end: date,
+    rebalance_days: int,
+    min_years: float,
+    calendar: TradeCalendar,
+) -> list[date]:
+    """按 ``rebalance_days`` 周期生成 ``rebalance_days`` 个相位起点。
+
+    对每个整数 ``phase in [0, rebalance_days)``，找到第一个交易日 ``start_phase``
+    使得回测起点落在相位 ``phase`` 上（即 ``(busday_count(base, start_phase) + phase)
+    % rebalance_days == 0``）。这样每个相位各有一个起点，跑完后取中位数即摊平
+    离散相位漂移的影响。
+
+    如果某个相位没有对应的交易日起点（回测区间不够长）则跳过。
+    """
+
+    latest = end - timedelta(days=int(min_years * 365))
+    if latest <= base or rebalance_days <= 1:
+        return [base]
+
+    # 构造已排序的交易日列表（缓存比直接算 busday_count 快）
+    all_dates: list[date] = []
+    raw = base
+    while raw <= latest:
+        if calendar.is_trading_day(raw):
+            all_dates.append(raw)
+        raw += timedelta(days=1)
+
+    if not all_dates:
+        return [base]
+
+    starts: list[date] = []
+    # 找一个相位锚点：base 起第一个交易日的 "全局相位"
+    # 简单做法：遍历 rebalance_days 个相位，对每个 phase 在交易日列表里找
+    # 第一个满足 (idx + phase) % rebalance_days == 0 的 start
+    for phase in range(rebalance_days):
+        for idx, d in enumerate(all_dates):
+            if (idx + phase) % rebalance_days == 0:
+                # 确认不会重复
+                if d not in starts:
+                    starts.append(d)
+                break
+
+    starts.sort()
     return starts
 
 
@@ -175,6 +227,12 @@ def main() -> None:
         help="并行进程数（默认 1；大于 1 时使用只读缓存）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印起点，不回测")
+    parser.add_argument(
+        "--phase-average",
+        action="store_true",
+        help="相位平均模式：按 rebalance_days 生成完整周期的相位起点，"
+        "跑完后取中位数摊平离散相位漂移；回测次数 = sum(rebalance_days for each config)",
+    )
     args = parser.parse_args()
 
     payloads: list[tuple[dict, int | None, bool]] = []
@@ -182,12 +240,28 @@ def main() -> None:
     for config_path in args.config:
         cfg = load_config(config_path)
         calendar = TradeCalendar(cfg.data.cache_dir)
-        starts = generate_starts(
-            cfg.start_date, cfg.end_date, args.count, args.min_years, calendar
-        )
-        plan[cfg.strategy] = starts
-        print(f"{cfg.strategy}: {len(starts)} 个起点 {starts[0]} ~ {starts[-1]}")
-        for start in starts:
+
+        if args.phase_average:
+            phase_starts = generate_phase_starts(
+                cfg.start_date, cfg.end_date,
+                cfg.strategy_params.get("rebalance_days", 20),
+                args.min_years, calendar,
+            )
+            plan[cfg.strategy] = phase_starts
+            print(
+                f"{cfg.strategy}: 相位平均 {len(phase_starts)} 个起点 "
+                f"[rebalance_days={cfg.strategy_params.get('rebalance_days', 20)}] "
+                f"{phase_starts[0]} ~ {phase_starts[-1]}"
+            )
+        else:
+            starts = generate_starts(
+                cfg.start_date, cfg.end_date, args.count, args.min_years, calendar
+            )
+            plan[cfg.strategy] = starts
+            print(f"{cfg.strategy}: {len(starts)} 个起点 {starts[0]} ~ {starts[-1]}")
+            phase_starts = starts
+
+        for start in phase_starts:
             raw = cfg.model_dump(mode="json")
             raw["start_date"] = start.isoformat()
             payloads.append((raw, args.warmup, args.jobs > 1))

@@ -223,6 +223,37 @@ class Strategy(ABC):
     def on_finish(self) -> None:
         """回测结束回调，默认空实现。"""
 
+    # ---------- 独立选股（方案 5：不依赖回测状态） ----------
+    def select_targets_via_history(
+        self,
+        feed: Any,
+        end_date: datetime,
+        holdings: dict[str, float] | None = None,
+    ) -> dict[str, Any] | None:
+        """基于历史行情直接选股，不依赖回测状态（_counter/_bars 等）。
+
+        用于：相位平均模式下的 next_trade（end_date 当天选股），
+        以及模拟盘 / 实盘的每日选股建议。
+
+        Args:
+            feed: DataFeed 实例（需已加载包含 end_date 在内的完整行情）
+            end_date: 选股基准日期（通常是回测 end_date 或今天）
+            holdings: 当前持仓 {symbol: quantity}，用于判断卖/留（有 buffer 的策略需要）
+
+        Returns:
+            dict 或 None（该策略不支持独立选股，fallback 到回测 pending_orders）:
+              {
+                  "targets": list[str],               # 目标持仓（end_date 应持有）
+                  "sell": list[str],                   # 应卖出的（不在 targets 里但在 holdings 里）
+                  "buy": list[str],                    # 应买入的（在 targets 里但不在 holdings 里）
+                  "market_ok": bool,                   # 大盘风控是否通过
+                  "rationale": str,                    # 选股说明
+                  "scores": dict[str, float | dict],   # 各标的分数/指标（用于调试）
+              }
+        """
+        # 默认返回 None：子类覆写来支持独立选股
+        return None
+
 
 # ---------- 策略注册表 ----------
 _REGISTRY: dict[str, type[Strategy]] = {}
