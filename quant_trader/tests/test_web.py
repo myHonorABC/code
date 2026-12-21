@@ -263,7 +263,7 @@ def test_download_and_backtest_with_csv(
 
     result = service.run_backtest(payload, _DummyTask())
     assert result["meta"]["strategy"] == "dual_ma"
-    assert result["meta"]["warmup_days"] == 0
+    assert result["meta"]["warmup_days"] == 400
     assert result["equity"]
     assert result["drawdown"]
     report_path = report_dir / result["report"]["name"]

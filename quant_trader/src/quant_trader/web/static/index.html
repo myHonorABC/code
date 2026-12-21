@@ -263,10 +263,6 @@
                 <input type="date" id="cfgEnd" required>
               </label>
               <label class="field">
-                <span>行情预热（自然日，0关闭）</span>
-                <input type="number" id="cfgWarmupDays" min="0" step="1" value="0" required title="仅加载历史行情，不推进策略、不交易、不计净值；P1对照建议400天">
-              </label>
-              <label class="field">
                 <span>初始资金（元）</span>
                 <input type="number" id="cfgCapital" min="10000" step="10000" required>
               </label>
@@ -568,7 +564,7 @@
 
           <div class="card span-2">
             <div class="card-head">
-              <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断、个股止损止盈与调出处理</p></div>
+              <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断、个股止损止盈、调出处理与行情预热</p></div>
             </div>
             <div class="form-grid six">
               <label class="field">
@@ -632,6 +628,20 @@
                   </label>
                   <small class="field-hint">不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</small>
                 </div>
+              </div>
+              <div class="field span-2">
+                <span>行情预热</span>
+                <div class="inline-actions">
+                  <label class="inline-check">
+                    <input type="checkbox" id="cfgWarmupEnable" checked onchange="document.getElementById('cfgWarmupDays').disabled=!this.checked">
+                    启用预热
+                  </label>
+                  <label class="field inline-field">
+                    <span>预热天数（自然日）</span>
+                    <input type="number" id="cfgWarmupDays" min="1" step="1" value="400" required title="仅加载历史行情，不推进策略、不交易、不计净值；建议 400 天覆盖均线/动量/RSRS 指标窗口">
+                  </label>
+                </div>
+                <small class="field-hint">回测起点前预加载历史行情，让均线、动量、RSRS 等指标在回测首日即为有效值，避免因"指标未就绪"产生起点敏感性。0 或关闭则不预热。</small>
               </div>
             </div>
           </div>

@@ -1473,6 +1473,7 @@ class WebService:
         raw = {
             "start_date": start,
             "end_date": end,
+            "warmup_days": 400,
             "initial_capital": 1_000_000.0,
             "benchmark": "000300.SH",
             "benchmarks": ["000300.SH", "000016.SH"],

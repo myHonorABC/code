@@ -493,7 +493,10 @@ function populateConfig(config) {
   state.currentConfig = config;
   setValue('cfgStart', config.start_date);
   setValue('cfgEnd', config.end_date);
-  setValue('cfgWarmupDays', config.warmup_days ?? 0);
+  setValue('cfgWarmupDays', config.warmup_days ?? 400);
+  const warmupOn = (config.warmup_days ?? 400) > 0;
+  $('cfgWarmupEnable').checked = warmupOn;
+  $('cfgWarmupDays').disabled = !warmupOn;
   setValue('cfgCapital', config.initial_capital);
   setValue('cfgBenchmark', config.benchmark);
   setValue('cfgReportDir', config.report_dir);
@@ -566,9 +569,12 @@ function collectConfig() {
   const end = valueOf('cfgEnd');
   if (!start || !end) throw new Error('请选择开始与结束日期');
   if (end < start) throw new Error('结束日期不能早于开始日期');
-  const warmupDays = numberValue('cfgWarmupDays', { label: '行情预热自然日数' });
-  if (!Number.isInteger(warmupDays) || warmupDays < 0) {
-    throw new Error('行情预热自然日数必须为非负整数');
+  const warmupOn = $('cfgWarmupEnable').checked;
+  const warmupDays = warmupOn
+    ? numberValue('cfgWarmupDays', { label: '行情预热天数' })
+    : 0;
+  if (warmupOn && (!Number.isInteger(warmupDays) || warmupDays < 1)) {
+    throw new Error('行情预热天数必须为正整数');
   }
 
   const params = {};

@@ -129,7 +129,7 @@ def test_warmup_only_loads_history(
 
 def test_warmup_config_validation() -> None:
     values = {"start_date": date(2023, 1, 1), "end_date": date(2023, 2, 1)}
-    assert BacktestConfig(**values).warmup_days == 0
+    assert BacktestConfig(**values).warmup_days == 400
     assert BacktestConfig(**values, warmup_days=400).model_dump()["warmup_days"] == 400
     with pytest.raises(ValueError):
         BacktestConfig(**values, warmup_days=-1)

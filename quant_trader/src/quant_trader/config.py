@@ -81,10 +81,10 @@ class BacktestConfig(BaseSettings):
 
     start_date: date
     end_date: date
-    # 回测预热交易日数：起点前只加载行情、不交易，让均线/动量/RSRS 等指标在
-    # 回测首日即为有效值，避免不同起点因“指标未就绪”产生结果漂移；0 表示不预热
+    # 行情预热自然日数：起点前只加载历史行情、不推进策略、不交易，让均线/动量/RSRS 等指标在
+    # 回测首日即为有效值，避免不同起点因"指标未就绪"产生结果漂移；0 表示不预热
     warmup_days: int = Field(
-        0, ge=0, description="回测预热交易日数（仅加载行情，不交易）"
+        400, ge=0, description="行情预热自然日数，仅加载历史，不推进策略、不交易、不计净值"
     )
     initial_capital: float = 1_000_000.0
     benchmark: str = "000300.SH"
