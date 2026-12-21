@@ -81,6 +81,9 @@ class BacktestConfig(BaseSettings):
 
     start_date: date
     end_date: date
+    warmup_days: int = Field(
+        0, ge=0, description="行情预热自然日数，仅加载历史，不推进策略、不交易、不计净值"
+    )
     initial_capital: float = 1_000_000.0
     benchmark: str = "000300.SH"
     # 额外对比基准（只用于报告图表，不参与超额收益计算）

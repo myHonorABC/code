@@ -47,6 +47,8 @@ def test_save_and_load_yaml_config(tmp_path: Path) -> None:
     service = WebService(root=tmp_path)
     config = service.default_config()
     config["initial_capital"] = 2_000_000
+    config["warmup_days"] = 400
+    assert service.build_config(config).warmup_days == 400
 
     name = service.save_config("web_test", config)
     assert name == "web_test"
@@ -55,6 +57,7 @@ def test_save_and_load_yaml_config(tmp_path: Path) -> None:
 
     loaded = service.load_config_data("web_test")
     assert loaded["initial_capital"] == 2_000_000
+    assert loaded["warmup_days"] == 400
     assert loaded["universe"] == config["universe"]
 
 
@@ -260,6 +263,7 @@ def test_download_and_backtest_with_csv(
 
     result = service.run_backtest(payload, _DummyTask())
     assert result["meta"]["strategy"] == "dual_ma"
+    assert result["meta"]["warmup_days"] == 0
     assert result["equity"]
     assert result["drawdown"]
     report_path = report_dir / result["report"]["name"]

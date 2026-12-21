@@ -62,6 +62,131 @@ def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> 
     assert -1.0 < metrics.total_return < 10.0
 
 
+class _ObserveWarmup(Strategy):
+    name = "test_observe_warmup"
+
+    def __init__(self):
+        super().__init__({})
+        self.observations = []
+
+    def on_bar(self, dt: datetime, bars: dict) -> None:
+        symbol = self.params["symbol"]
+        history = self.ctx.history(symbol, 1000)
+        self.observations.append((dt, len(history), self.ctx.ma(symbol, 8)))
+        if len(self.observations) == 1:
+            self.ctx.buy(symbol, 100)
+
+
+@pytest.mark.parametrize(
+    "warmup_days, explicit_days, expected_days",
+    [(0, None, 0), (40, None, 40), (40, 10, 10), (0, 40, 40), (40, 0, 0)],
+)
+def test_warmup_only_loads_history(
+    tmp_path: Path, sample_bars: pd.DataFrame, monkeypatch,
+    warmup_days: int, explicit_days: int | None, expected_days: int,
+) -> None:
+    monkeypatch.setattr(BacktestEngine, "_load_benchmark_series", lambda *args: None)
+    symbol = "000001.SZ"
+    _write_csv(tmp_path, symbol, sample_bars)
+    cfg = _config(tmp_path, symbol)
+    cfg.start_date = sample_bars["datetime"].iloc[30].date()
+    cfg.end_date = sample_bars["datetime"].iloc[40].date()
+    cfg.warmup_days = warmup_days
+    cfg.benchmark = ""
+    cfg.benchmarks = []
+    strategy = _ObserveWarmup()
+    strategy.params["symbol"] = symbol
+    warm_start = (
+        cfg.start_date - timedelta(days=explicit_days)
+        if explicit_days is not None else None
+    )
+    engine = BacktestEngine(cfg, strategy=strategy, warm_start=warm_start)
+    steps = []
+    result = engine.run(on_step=lambda dt, account, done, total: steps.append((dt, done, total)))
+
+    first_dt, history_size, first_ma = strategy.observations[0]
+    data_start = cfg.start_date - timedelta(days=expected_days)
+    expected_history = sample_bars.loc[
+        (sample_bars["datetime"].dt.date >= data_start)
+        & (sample_bars["datetime"].dt.date <= cfg.start_date)
+    ]
+    assert first_dt.date() == cfg.start_date
+    assert history_size == len(expected_history)
+    if len(expected_history) >= 8:
+        assert first_ma == pytest.approx(expected_history["close"].iloc[-8:].mean())
+    else:
+        assert first_ma is None
+    assert len(strategy.observations) == len(result.snapshots) == len(steps) == 11
+    assert steps[0][1:] == (1, 11)
+    assert steps[-1][1:] == (11, 11)
+    assert result.snapshots[0].datetime.date() == cfg.start_date
+    assert result.equity_curve.iloc[0] == 1.0
+    assert all(order.created_at.date() >= cfg.start_date for order in result.orders)
+    assert len(result.orders) == 1
+    assert len(result.trades) == 1
+    assert result.trades[0].datetime.date() == sample_bars["datetime"].iloc[31].date()
+
+
+def test_warmup_config_validation() -> None:
+    values = {"start_date": date(2023, 1, 1), "end_date": date(2023, 2, 1)}
+    assert BacktestConfig(**values).warmup_days == 0
+    assert BacktestConfig(**values, warmup_days=400).model_dump()["warmup_days"] == 400
+    with pytest.raises(ValueError):
+        BacktestConfig(**values, warmup_days=-1)
+    with pytest.raises(ValueError):
+        BacktestConfig(**values, warmup_days=1.5)
+
+
+def test_start_sensitivity_paired_experiment(
+    tmp_path: Path, sample_bars: pd.DataFrame, monkeypatch,
+) -> None:
+    import argparse
+    import json
+    import runpy
+
+    import yaml
+
+    monkeypatch.setattr(BacktestEngine, "_load_benchmark_series", lambda *args: None)
+    script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/start_sensitivity.py"))
+    symbol = "000001.SZ"
+    _write_csv(tmp_path, symbol, sample_bars)
+    cfg = _config(tmp_path, symbol)
+    cfg.benchmark = ""
+    cfg.benchmarks = []
+    config_path = tmp_path / "baseline.yaml"
+    config_path.write_text(yaml.safe_dump(cfg.model_dump(mode="json")), encoding="utf-8")
+    starts = [sample_bars["datetime"].iloc[index].date() for index in (30, 35)]
+    args = argparse.Namespace(
+        config=[str(config_path)], starts=starts,
+        end=sample_bars["datetime"].iloc[45].date(),
+        warmup_days=40, read_only_cache=False,
+    )
+    payload = script["run_experiment"](args)
+    assert json.loads(json.dumps(payload, allow_nan=False))["metadata"]["warmup_unit"] == "calendar_days"
+    experiment = payload["configurations"][0]
+    a = experiment["groups"]["A"]
+    b = experiment["groups"]["B"]
+    assert len(a["runs"]) == len(b["runs"]) == 2
+    assert a["statistics"]["annual_return"]["count"] == 2
+    assert len(experiment["paired_differences"]) == 2
+    for index, (baseline, warmed) in enumerate(zip(a["runs"], b["runs"])):
+        assert baseline["warmup_days"] == 0
+        assert warmed["warmup_days"] == 40
+        assert baseline["first_bar_history_bars"][symbol] == 1
+        assert warmed["first_bar_history_bars"][symbol] > 8
+        assert baseline["snapshot_days"] == warmed["snapshot_days"]
+        assert baseline["actual_start"] == warmed["actual_start"]
+        paired = experiment["paired_differences"][index]["B_minus_A"]
+        for key in script["SUMMARY_METRICS"]:
+            assert paired[key] == pytest.approx(warmed["metrics"][key] - baseline["metrics"][key])
+    assert script["summarize"]([1.0, 3.0]) == {
+        "count": 2, "all_finite": True, "mean": 2.0,
+        "median": 2.0, "range": 2.0, "std": 1.0,
+    }
+    with pytest.raises(argparse.ArgumentTypeError):
+        script["start_dates"]("2023-01-01,2023-01-01")
+
+
 def test_next_trade_plan_from_pending_orders(
     tmp_path: Path, sample_bars: pd.DataFrame
 ) -> None:

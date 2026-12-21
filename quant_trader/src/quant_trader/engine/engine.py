@@ -16,7 +16,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -509,9 +509,11 @@ class BacktestEngine:
         for period in self.config.data.st_periods:
             st_periods.setdefault(period.symbol, []).append((period.start, period.end))
 
-        data_start = self.config.start_date
-        if self.warm_start is not None and self.warm_start < data_start:
-            data_start = self.warm_start
+        # 显式预热起点优先于配置，保留模拟回放的独立预热设置。
+        warm_start = self.warm_start
+        if warm_start is None:
+            warm_start = self.config.start_date - timedelta(days=self.config.warmup_days)
+        data_start = min(self.config.start_date, warm_start)
         self._quiet = fast_forward_until is not None
         if not self._quiet:
             self._log_msg(

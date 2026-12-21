@@ -3224,6 +3224,7 @@ class WebService:
                 "strategy_label": strategy_label,
                 "start_date": cfg.start_date.isoformat(),
                 "end_date": cfg.end_date.isoformat(),
+                "warmup_days": cfg.warmup_days,
                 "initial_capital": cfg.initial_capital,
                 "universe": list(cfg.universe),
                 "generated_at": _now(),

@@ -263,6 +263,10 @@
                 <input type="date" id="cfgEnd" required>
               </label>
               <label class="field">
+                <span>行情预热（自然日，0关闭）</span>
+                <input type="number" id="cfgWarmupDays" min="0" step="1" value="0" required title="仅加载历史行情，不推进策略、不交易、不计净值；P1对照建议400天">
+              </label>
+              <label class="field">
                 <span>初始资金（元）</span>
                 <input type="number" id="cfgCapital" min="10000" step="10000" required>
               </label>
