@@ -4,7 +4,7 @@
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
-benchmark: 399673.SZ
+benchmark: 000300.SH
 benchmarks:
 - 399673.SZ
 universe: []

@@ -122,6 +122,11 @@ class ValueRsrsStrategy(Strategy):
                 bare_code(self.index_symbol),
             )
 
+    def required_history_bars(self) -> int:
+        """RSRS 需要 m_days + n_days 根日线才能形成 Z-Score。"""
+
+        return self.m_days + self.n_days + 20
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         result = self._rsrs_signal(dt)
         if result is None:

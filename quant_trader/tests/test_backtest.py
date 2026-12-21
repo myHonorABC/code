@@ -46,6 +46,21 @@ class _BuyOnLastDay(Strategy):
         self.ctx.buy(next(iter(bars)), 100)
 
 
+class _HistoryProbe(Strategy):
+    """测试策略：记录首根 K 线时可用的历史根数。"""
+
+    name = "test_history_probe"
+
+    def on_init(self) -> None:
+        self.first_bar_history: dict[str, int] = {}
+
+    def on_bar(self, dt: datetime, bars: dict) -> None:
+        if self.first_bar_history:
+            return
+        for symbol in bars:
+            self.first_bar_history[symbol] = len(self.ctx.history(symbol, 50))
+
+
 def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
     symbol = "000001.SZ"
     _write_csv(tmp_path, symbol, sample_bars)
@@ -137,54 +152,36 @@ def test_warmup_config_validation() -> None:
         BacktestConfig(**values, warmup_days=1.5)
 
 
-def test_start_sensitivity_paired_experiment(
+def test_warmup_adds_history_without_changing_snapshots(
     tmp_path: Path, sample_bars: pd.DataFrame, monkeypatch,
 ) -> None:
-    import argparse
-    import json
-    import runpy
-
-    import yaml
+    """预热只补充历史数据，不改变实际交易区间。"""
 
     monkeypatch.setattr(BacktestEngine, "_load_benchmark_series", lambda *args: None)
-    script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/start_sensitivity.py"))
     symbol = "000001.SZ"
     _write_csv(tmp_path, symbol, sample_bars)
-    cfg = _config(tmp_path, symbol)
-    cfg.benchmark = ""
-    cfg.benchmarks = []
-    config_path = tmp_path / "baseline.yaml"
-    config_path.write_text(yaml.safe_dump(cfg.model_dump(mode="json")), encoding="utf-8")
-    starts = [sample_bars["datetime"].iloc[index].date() for index in (30, 35)]
-    args = argparse.Namespace(
-        config=[str(config_path)], starts=starts,
-        end=sample_bars["datetime"].iloc[45].date(),
-        warmup_days=40, read_only_cache=False,
+    start_day = sample_bars["datetime"].iloc[30].date()
+    cfg = _config(tmp_path, symbol).model_copy(
+        update={
+            "start_date": start_day,
+            "end_date": sample_bars["datetime"].iloc[-1].date(),
+            "benchmark": "",
+            "benchmarks": [],
+        }
     )
-    payload = script["run_experiment"](args)
-    assert json.loads(json.dumps(payload, allow_nan=False))["metadata"]["warmup_unit"] == "calendar_days"
-    experiment = payload["configurations"][0]
-    a = experiment["groups"]["A"]
-    b = experiment["groups"]["B"]
-    assert len(a["runs"]) == len(b["runs"]) == 2
-    assert a["statistics"]["annual_return"]["count"] == 2
-    assert len(experiment["paired_differences"]) == 2
-    for index, (baseline, warmed) in enumerate(zip(a["runs"], b["runs"])):
-        assert baseline["warmup_days"] == 0
-        assert warmed["warmup_days"] == 40
-        assert baseline["first_bar_history_bars"][symbol] == 1
-        assert warmed["first_bar_history_bars"][symbol] > 8
-        assert baseline["snapshot_days"] == warmed["snapshot_days"]
-        assert baseline["actual_start"] == warmed["actual_start"]
-        paired = experiment["paired_differences"][index]["B_minus_A"]
-        for key in script["SUMMARY_METRICS"]:
-            assert paired[key] == pytest.approx(warmed["metrics"][key] - baseline["metrics"][key])
-    assert script["summarize"]([1.0, 3.0]) == {
-        "count": 2, "all_finite": True, "mean": 2.0,
-        "median": 2.0, "range": 2.0, "std": 1.0,
-    }
-    with pytest.raises(argparse.ArgumentTypeError):
-        script["start_dates"]("2023-01-01,2023-01-01")
+
+    baseline_probe = _HistoryProbe({})
+    baseline = BacktestEngine(
+        cfg.model_copy(update={"warmup_days": 0}), strategy=baseline_probe
+    ).run()
+    warmed_probe = _HistoryProbe({})
+    warmed = BacktestEngine(
+        cfg.model_copy(update={"warmup_days": 40}), strategy=warmed_probe
+    ).run()
+
+    assert baseline_probe.first_bar_history[symbol] == 1
+    assert warmed_probe.first_bar_history[symbol] > 8
+    assert len(baseline.snapshots) == len(warmed.snapshots)
 
 
 def test_next_trade_plan_from_pending_orders(

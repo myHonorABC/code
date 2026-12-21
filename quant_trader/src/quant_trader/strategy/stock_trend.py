@@ -59,6 +59,11 @@ class StockTrendStrategy(Strategy):
         # 持仓的 ATR 移动止损价
         self._stops: dict[str, float] = {}
 
+    def required_history_bars(self) -> int:
+        """突破与 ATR 止损窗口里最长的那个。"""
+
+        return max(self.entry_days, self.exit_days, self.atr_days) + 10
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return

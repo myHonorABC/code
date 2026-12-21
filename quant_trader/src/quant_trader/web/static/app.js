@@ -628,13 +628,20 @@ function collectConfig() {
   });
 
   const token = valueOf('cfgToken');
+  const benchmark = valueOf('cfgBenchmark') || '000300.SH';
+  const previousBenchmark = (state.currentConfig || {}).benchmark;
+  const configuredBenchmarks = (state.currentConfig && state.currentConfig.benchmarks) || [];
+  // 主基准改了，对比基准列表里的对应项也要跟着改，否则曲线仍是旧指数
+  const benchmarks = configuredBenchmarks.length
+    ? configuredBenchmarks.map((item) => (item === previousBenchmark ? benchmark : item))
+    : [benchmark];
   return {
     start_date: start,
     end_date: end,
     warmup_days: warmupDays,
     initial_capital: numberValue('cfgCapital', { label: '初始资金' }),
-    benchmark: valueOf('cfgBenchmark') || '000300.SH',
-    benchmarks: (state.currentConfig && state.currentConfig.benchmarks) || ['000300.SH'],
+    benchmark,
+    benchmarks,
     frequency: '1d',
     universe,
     membership_file,
@@ -1326,9 +1333,8 @@ function applyPaperUniverseMode() {
   });
 }
 
-// 市场择时基准统一用沪深300：全池实测优于按池指数（创业板系、科创50 用自身
-// 指数择时时收益大幅落后），因此切换标的池不再联动改写该参数。
-const TIMING_INDEX_SYMBOL = '000300.SH';
+// 市场择时指数默认用沪深300；用户手动改成其他指数后不再自动改写。
+const DEFAULT_TIMING_INDEX_SYMBOL = '000300.SH';
 
 function syncStrategyIndexSymbol(containerId = 'strategyParams') {
   const container = $(containerId);
@@ -1336,7 +1342,9 @@ function syncStrategyIndexSymbol(containerId = 'strategyParams') {
     ? container.querySelector('[data-param="index_symbol"]')
     : null;
   if (!input) return;
-  input.value = TIMING_INDEX_SYMBOL;
+  // 已有值（配置带入或用户手动修改）一律保留
+  if (String(input.value || '').trim()) return;
+  input.value = DEFAULT_TIMING_INDEX_SYMBOL;
 }
 
 function loadUniverseIntoConfig() {
@@ -1939,8 +1947,8 @@ async function runTask(options) {
       const fresh = task.logs || [];
       const logStart = typeof task.log_start === 'number' ? task.log_start : 0;
       if (logStart > logLines.length) {
-        // 服务端日志已被裁剪，本地历史不再连续，直接以服务端窗口为准
-        logLines = [];
+        // 服务端日志已被裁剪，本地历史不再连续，直接用「配置摘要 + 服务端窗口」
+        logLines = (task.summary || []).slice();
         renderedSignature = '';
       }
       if (logStart < logLines.length) logLines.length = logStart;

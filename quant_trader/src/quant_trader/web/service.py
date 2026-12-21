@@ -1199,6 +1199,8 @@ class Task:
     progress: float = 0.0
     message: str = "等待执行"
     logs: list[str] = field(default_factory=list)
+    #: 开头若干行（配置摘要）；日志裁剪后仍可用于回溯本次回测口径
+    summary: list[str] = field(default_factory=list)
     error: str | None = None
     result: dict[str, Any] | None = None
     created_at: str = field(default_factory=_now)
@@ -1216,6 +1218,8 @@ class Task:
     def log(self, message: str) -> None:
         with self._lock:
             self.logs.append(f"[{datetime.now():%H:%M:%S}] {message}")
+            if len(self.summary) < 40:
+                self.summary.append(self.logs[-1])
             if len(self.logs) > 1000:
                 dropped = len(self.logs) - 1000
                 del self.logs[:dropped]
@@ -1257,6 +1261,7 @@ class Task:
                 "message": self.message,
                 # 只回传新增日志：长任务轮询时避免每次重复传输上千行
                 "logs": self.logs[start:],
+                "summary": list(self.summary),
                 "log_start": self._log_dropped + start,
                 "log_total": self._log_dropped + len(self.logs),
                 "error": self.error,
@@ -2248,6 +2253,8 @@ class WebService:
 
     # ------------------------------------------------------------------ 任务
     def submit_download(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.tasks.has_active("download"):
+            raise ValueError("已有下载任务正在执行，请等待完成后再提交")
         cfg = self.build_config(payload)
         return self.tasks.submit("download", cfg.model_dump(mode="json"), self._run_download)
 

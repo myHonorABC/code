@@ -88,7 +88,6 @@ class GrahamGrowthStrategy(Strategy):
             "false",
             "0",
             "no",
-            "",
         )
         self._store = FundamentalStore(
             str(p.get("fundamental_dir", "data_fundamentals_pit")),

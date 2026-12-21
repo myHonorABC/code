@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
 
     from quant_trader.engine.account import Account
     from quant_trader.data.feed import DataFeed
+
+
+logger = logging.getLogger(__name__)
 
 
 def is_index_symbol(symbol: str) -> bool:
@@ -65,6 +69,24 @@ class StrategyContext:
         #: 是否支持 O(1) 指标取值（回测的 DataFeed 支持；模拟交易的实时视图
         #: 需要把当日报价拼进窗口，走 history 兜底路径以保证口径一致）
         self._fast_indicators = hasattr(feed, "value_at") and hasattr(feed, "stamp_back")
+        # 指数历史不足的告警去重：(symbol, window)
+        self._short_history_warned: set[tuple[str, int]] = set()
+
+    def _warn_short_history(self, symbol: str, window: int, got: int) -> None:
+        """指数历史不足时告警一次：否则大盘过滤会静默放行。"""
+
+        if symbol not in self.non_tradable_symbols:
+            return
+        key = (symbol, window)
+        if key in self._short_history_warned:
+            return
+        self._short_history_warned.add(key)
+        logger.warning(
+            "指数 %s 历史仅 %d 根（需要 %d 根），相关择时/过滤条件将按放行处理",
+            symbol,
+            got,
+            window,
+        )
 
     def is_tradable(self, symbol: str) -> bool:
         """是否可交易：排除引擎注入的指数集合与代码规则判定的指数。"""
@@ -75,14 +97,20 @@ class StrategyContext:
     def history(self, symbol: str, window: int) -> pd.DataFrame:
         if self.current_dt is None:
             return pd.DataFrame()
-        return self.feed.get_history(symbol, self.current_dt, window)
+        frame = self.feed.get_history(symbol, self.current_dt, window)
+        if len(frame) < window:
+            self._warn_short_history(symbol, window, len(frame))
+        return frame
 
     def closes(self, symbol: str, window: int) -> "np.ndarray | None":
         """最近 ``window`` 根收盘价数组；无快路径或数据不足时返回 ``None``。"""
 
         if self.current_dt is None or not self._fast_indicators:
             return None
-        return self.feed.close_window(symbol, self.current_dt, window)
+        values = self.feed.close_window(symbol, self.current_dt, window)
+        if values is None:
+            self._warn_short_history(symbol, window, 0)
+        return values
 
     def bars(self, symbol: str) -> int:
         """截至当日累计的 K 线数量（用于"数据是否足够"的判断）。"""
@@ -207,6 +235,11 @@ class Strategy(ABC):
 
     def bind(self, ctx: StrategyContext) -> None:
         self.ctx = ctx
+
+    def required_history_bars(self) -> int:
+        """策略指标所需的最少历史日线根数；用于自动延长预热。"""
+
+        return 0
 
     # ---------- 生命周期钩子 ----------
     def on_init(self) -> None:

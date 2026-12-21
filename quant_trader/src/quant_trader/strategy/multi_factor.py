@@ -76,6 +76,11 @@ class MultiFactorStrategy(Strategy):
             )
 
     # ------------------------------------------------------------------ 主循环
+    def required_history_bars(self) -> int:
+        """动量 / 波动 / 均线三组窗口里最长的那个。"""
+
+        return max(self.momentum_days, self.vol_days, self.ma_days) + 10
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return

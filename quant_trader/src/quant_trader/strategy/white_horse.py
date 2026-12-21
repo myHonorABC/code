@@ -128,6 +128,11 @@ class WhiteHorseStrategy(Strategy):
                 self.index_code,
             )
 
+    def required_history_bars(self) -> int:
+        """指数温度需要 temperature_window 根日线。"""
+
+        return self.temperature_window + 10
+
     def on_bar(self, dt, bars: dict[str, Bar]) -> None:
         month_key = (dt.year, dt.month)
         if month_key == self._last_month:

@@ -41,8 +41,8 @@ FUNDAMENTAL_STRATEGIES = {"multi_factor", "graham_growth", "white_horse"}
 VOL_SMOOTH_DAYS = 5
 #: 波动率目标：实际仓位高于目标暴露多少以上才触发降仓（死区，避免频繁微调）
 VOL_TRIM_BUFFER = 0.10
-#: 年化波动率换算所用的交易日数
-TRADING_DAYS = 252
+#: 年化波动率换算所用的交易日数（与绩效指标口径保持一致）
+TRADING_DAYS = 242
 
 
 def earliest_fundamental_date(directory: str | Path) -> date | None:
@@ -511,8 +511,20 @@ class BacktestEngine:
 
         # 显式预热起点优先于配置，保留模拟回放的独立预热设置。
         warm_start = self.warm_start
+        required_bars = 0
+        auto_extended = False
         if warm_start is None:
             warm_start = self.config.start_date - timedelta(days=self.config.warmup_days)
+            # 策略指标需要的日线数换算成自然日（约 1.6 倍）后自动延长预热，
+            # 避免窗口过大时指标长期为空、过滤静默放行
+            required_bars = int(self.strategy.required_history_bars())
+            if required_bars > 0:
+                needed = self.config.start_date - timedelta(
+                    days=int(required_bars * 1.6) + 10
+                )
+                if needed < warm_start:
+                    warm_start = needed
+                    auto_extended = True
         data_start = min(self.config.start_date, warm_start)
         self._quiet = fast_forward_until is not None
         if not self._quiet:
@@ -524,6 +536,10 @@ class BacktestEngine:
             if data_start < self.config.start_date:
                 self._log_msg(
                     f"预热区间：{data_start} ~ {self.config.start_date}（仅加载行情，不交易）"
+                )
+            if auto_extended:
+                self._log_msg(
+                    f"预热已按策略需要延长：约需 {required_bars} 根日线"
                 )
             if self.calendar is not None:
                 self.calendar.is_trading_day(self.config.start_date)
@@ -553,8 +569,16 @@ class BacktestEngine:
                 f"{self.config.start_date} ~ {self.config.end_date}"
             )
 
+        non_tradable = self._ctx.non_tradable_symbols
+
+        def _has_tradable_bars(bars: dict[str, Bar]) -> bool:
+            # 指数行情可能覆盖比个股更长的区间，只有指数有行情的日期不构成交易日
+            return any(s not in non_tradable for s in bars)
+
         total_days = sum(
-            1 for dt in self._feed.timeline if dt.date() >= self.config.start_date
+            1
+            for dt, bars in self._feed.iter_bars()
+            if dt.date() >= self.config.start_date and _has_tradable_bars(bars)
         )
         if not self._quiet:
             self._log_msg(
@@ -563,6 +587,8 @@ class BacktestEngine:
             )
         done_days = 0
         stopped = False
+        # 记录每个标的最后一根可见 K 线：最后一日停牌/退市的标的也要有参考价
+        last_seen: dict[str, Bar] = {}
         progress_step = max(1, total_days // 20)
         for dt, bars in self._feed.iter_bars():
             # 预热区间只提供历史数据，不交易
@@ -570,6 +596,9 @@ class BacktestEngine:
                 continue
             # 非交易日不交易（防御数据源混入异常日期）
             if self.calendar is not None and not self.calendar.is_trading_day(dt.date()):
+                continue
+            # 指数行情可能覆盖比个股更长的区间，只有指数有行情的日期不构成交易日
+            if not _has_tradable_bars(bars):
                 continue
             # 恢复回放时，越过保存日期后才重新输出日志
             self._quiet = (
@@ -581,6 +610,7 @@ class BacktestEngine:
 
             self._ctx.current_dt = dt
             self._ctx.current_bars = bars
+            last_seen.update(bars)
 
             # 1. 更新持仓最新价
             for symbol, bar in bars.items():
@@ -658,7 +688,7 @@ class BacktestEngine:
             benchmark=self._load_benchmark(source),
             benchmarks=benchmarks,
             pending_orders=list(self._pending),
-            last_bars=dict(self._ctx.current_bars) if self._ctx else {},
+            last_bars=dict(last_seen),
         )
 
     def _feed_symbols(self) -> list[str]:

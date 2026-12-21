@@ -76,6 +76,9 @@ class MembershipFilterStrategy(Strategy):
         super().bind(ctx)
         self.inner.bind(ctx)
 
+    def required_history_bars(self) -> int:
+        return self.inner.required_history_bars()
+
     def on_init(self) -> None:
         self.inner.on_init()
 
