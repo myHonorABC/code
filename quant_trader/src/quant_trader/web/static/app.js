@@ -2302,6 +2302,14 @@ function renderNextTrades(plan) {
   const wrap = $('nextTradesWrap');
   const summary = $('nextTradeSummary');
   const trades = plan.trades || [];
+  if (plan.disabled) {
+    // 相位平均的中位净值口径是合成曲线，不对应单一账户，后端已禁用次日建议
+    summary.textContent = '相位平均 · 中位净值口径：不提供次日交易建议';
+    wrap.innerHTML = `<div class="empty-mini">${escapeHtml(
+      plan.note || '中位净值口径为各相位合成曲线，不对应单一账户，因此不提供次日交易建议；如需建议请把收益口径改为「多数投票」。'
+    )}</div>`;
+    return;
+  }
   if (!trades.length) {
     summary.textContent = plan.signal_date
       ? `信号日 ${plan.signal_date} · 次日无交易建议`

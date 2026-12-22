@@ -66,9 +66,13 @@
 
   {% if next_plan %}
   <div class="card">
-    <h2 style="font-size:16px;margin-top:0;">次日交易建议{% if next_plan.trade_date %}（预计 {{ next_plan.trade_date }}）{% endif %}</h2>
+    <h2 style="font-size:16px;margin-top:0;">次日交易建议{% if next_plan.disabled %}（已禁用）{% elif next_plan.trade_date %}（预计 {{ next_plan.trade_date }}）{% endif %}</h2>
+    {% if not next_plan.disabled %}
     <div class="meta" style="margin-bottom:12px;">信号日期 {{ next_plan.signal_date }} · {{ next_plan.execution }}</div>
-    {% if next_plan.trades %}
+    {% endif %}
+    {% if next_plan.disabled %}
+    <p style="color:#7f8c8d;font-size:13px;margin:0;">{{ next_plan.note }}</p>
+    {% elif next_plan.trades %}
     <div class="scroll">
       <table>
         <thead>

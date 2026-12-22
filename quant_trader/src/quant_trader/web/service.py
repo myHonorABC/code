@@ -3560,34 +3560,35 @@ class WebService:
             median_equity, representative_trades, cfg.initial_capital
         )
 
-        # ---- 共识组合账户：投票口径净值和次日建议都基于它 ----
-        # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
-        vote_window = max(1, n - 1)
-        signals = self._consensus_signals(all_results, window_days=vote_window)
-        total_signals = sum(len(items) for items in signals.values())
-        task.log(
-            f"共识信号：{total_signals} 条 | 覆盖 {len(signals)} 个交易日 | "
-            f"支持率 > 50%，按 {vote_window} 个交易日窗口聚类"
-        )
-        from quant_trader.strategy.consensus import (  # noqa: WPS433
-            ConsensusVoteStrategy,
-        )
-
-        vote_cfg = cfg.model_copy(update={"warmup_days": 0})
-        consensus_result = BacktestEngine(
-            vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
-        ).run()
-        if not consensus_result.snapshots:
-            consensus_result = None
-            task.log("   共识组合无有效行情，次日建议退化为空仓位")
+        # ---- 多数投票口径：共识组合账户（曲线、指标、次日建议都基于它）----
+        # 中位净值口径不需要共识账户（合成曲线不对应单一账户，次日建议已禁用）
+        consensus_result = None
+        signals: dict[date, list[tuple[str, str, int]]] = {}
         if return_mode == "vote":
-            if consensus_result is not None:
+            # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
+            vote_window = max(1, n - 1)
+            signals = self._consensus_signals(all_results, window_days=vote_window)
+            total_signals = sum(len(items) for items in signals.values())
+            task.log(
+                f"收益口径：多数投票（支持率 > 50%，按 {vote_window} 个交易日窗口聚类）| "
+                f"通过信号 {total_signals} 条 | 覆盖 {len(signals)} 个交易日"
+            )
+            from quant_trader.strategy.consensus import (  # noqa: WPS433
+                ConsensusVoteStrategy,
+            )
+
+            vote_cfg = cfg.model_copy(update={"warmup_days": 0})
+            consensus_result = BacktestEngine(
+                vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
+            ).run()
+            if consensus_result.snapshots:
                 median_equity = consensus_result.equity_curve
                 representative_trades = list(consensus_result.trades)
                 median_metrics = compute_metrics(
                     median_equity, representative_trades, cfg.initial_capital
                 )
             else:
+                consensus_result = None
                 task.log("   共识组合无有效行情，回退中位净值口径")
                 return_mode = "median"
 
@@ -3678,82 +3679,109 @@ class WebService:
                 else:
                     sell_votes[order.symbol] += 1
 
-        plan = (
-            build_next_trade_plan(consensus_result, calendar=calendar)
-            if consensus_result is not None
-            else {}
-        )
         market_rebalance_rate = rebalance_phases / total_phases if total_phases > 0 else 0
-        last_signal_day = max(signals) if signals else None
-        pending = list(plan.get("trades") or [])
-        for item in pending:
-            item.setdefault("signal_date", plan.get("signal_date") or cfg.end_date.isoformat())
-        execution = plan.get("execution")
-        if not pending and last_signal_day is not None:
-            # 非共识调仓日：把最近一次共识调仓列出来供参考（已在回测内执行）
-            pending = [
-                {
-                    "symbol": symbol,
-                    "side": side,
-                    "quantity": quantity,
-                    "order_type": "market",
-                    "reference_price": None,
-                    "limit_price": None,
-                    "amount": None,
-                    "reason": "共识信号（已在回测内执行）",
-                    "signal_date": last_signal_day.isoformat(),
-                }
-                for symbol, side, quantity in signals[last_signal_day]
-            ]
-            execution = (
-                f"次日无待执行委托；下表为最近一次共识调仓（{last_signal_day}），"
-                "已于回测内按下一交易日开盘执行，仅供参考"
-            )
-
-        next_trade: dict[str, Any] = {
-            "mode": "consensus_account",
-            "signal_date": plan.get("signal_date") or cfg.end_date.isoformat(),
-            "trade_date": plan.get("trade_date") if plan.get("trades") else None,
-            "execution": execution,
-            "trades": pending,
-            "last_rebalance_date": (
-                last_signal_day.isoformat() if last_signal_day is not None else None
-            ),
-            "rationale": None,
-            "note": (
-                "来自多数相位共识组合账户（支持率 > 50%，按调仓错峰窗口聚类），"
-                "与「多数投票」收益口径同源；非调仓日给出观望即正确结论。"
-            ),
-            # 相位投票详情（参考用）
-            "vote_summary": {
-                "total_phases": total_phases,
-                "rebalance_phases": rebalance_phases,
-                "non_rebalance_phases": non_rebalance_phases,
-                "market_rebalance_rate": round(market_rebalance_rate, 3),
-                "vote_threshold": 0.5,
-                "buy_votes": {s: c for s, c in buy_votes.most_common()},
-                "sell_votes": {s: c for s, c in sell_votes.most_common()},
-            },
+        vote_summary = {
+            "total_phases": total_phases,
+            "rebalance_phases": rebalance_phases,
+            "non_rebalance_phases": non_rebalance_phases,
+            "market_rebalance_rate": round(market_rebalance_rate, 3),
+            "vote_threshold": 0.5,
+            "buy_votes": {s: c for s, c in buy_votes.most_common()},
+            "sell_votes": {s: c for s, c in sell_votes.most_common()},
         }
 
-        pending_count = len(plan.get("trades") or [])
-        task.log(
-            f"📌 次日建议（共识组合）: 待执行 {pending_count} 笔 | "
-            f"最后一日调仓的相位 {rebalance_phases}/{total_phases}"
-        )
-        task.log(f"   大盘调仓率 {market_rebalance_rate:.0%}（越高越应操作）")
-        for item in plan.get("trades") or []:
+        if return_mode == "median":
+            # 中位净值是各相位合成曲线，不对应单一账户；给出账户级建议会与成交明细混淆
+            next_trade: dict[str, Any] = {
+                "mode": "disabled",
+                "disabled": True,
+                "signal_date": None,
+                "trade_date": None,
+                "execution": None,
+                "trades": [],
+                "last_rebalance_date": None,
+                "rationale": None,
+                "note": (
+                    "相位平均的「中位净值」口径是各相位合成中位曲线，不对应单一账户，"
+                    "因此不提供次日交易建议（成交明细为代表性相位）。"
+                    "需要次日建议请把收益口径改为「多数投票」。"
+                ),
+                "vote_summary": vote_summary,
+            }
             task.log(
-                f"   {item['side']} {item['symbol']} {item['quantity']} 股 "
-                f"参考价 {item.get('reference_price')}"
+                "📌 次日建议：中位净值口径为合成曲线，不提供次日建议"
+                "（如需建议请把收益口径改为「多数投票」）"
             )
-        if pending_count == 0:
-            task.log("   共识组合最后一日无待执行委托：建议观望")
-            if last_signal_day is not None:
-                task.log(
-                    f"   最近一次共识调仓：{last_signal_day} 共 {len(signals[last_signal_day])} 条"
-                    f"（已按下一交易日开盘在回测内执行）"
+        else:
+            plan = (
+                build_next_trade_plan(consensus_result, calendar=calendar)
+                if consensus_result is not None
+                else {}
+            )
+            last_signal_day = max(signals) if signals else None
+            pending = list(plan.get("trades") or [])
+            for item in pending:
+                item.setdefault(
+                    "signal_date", plan.get("signal_date") or cfg.end_date.isoformat()
                 )
+            execution = plan.get("execution")
+            if not pending and last_signal_day is not None:
+                # 非共识调仓日：把最近一次共识调仓列出来供参考（已在回测内执行）
+                pending = [
+                    {
+                        "symbol": symbol,
+                        "side": side,
+                        "quantity": quantity,
+                        "order_type": "market",
+                        "reference_price": None,
+                        "limit_price": None,
+                        "amount": None,
+                        "reason": "共识信号（已在回测内执行）",
+                        "signal_date": last_signal_day.isoformat(),
+                    }
+                    for symbol, side, quantity in signals[last_signal_day]
+                ]
+                execution = (
+                    f"次日无待执行委托；下表为最近一次共识调仓（{last_signal_day}），"
+                    "已于回测内按下一交易日开盘执行，仅供参考"
+                )
+
+            next_trade = {
+                "mode": "consensus_account",
+                "disabled": False,
+                "signal_date": plan.get("signal_date") or cfg.end_date.isoformat(),
+                "trade_date": plan.get("trade_date") if plan.get("trades") else None,
+                "execution": execution,
+                "trades": pending,
+                "last_rebalance_date": (
+                    last_signal_day.isoformat() if last_signal_day is not None else None
+                ),
+                "rationale": None,
+                "note": (
+                    "来自多数相位共识组合账户（支持率 > 50%，按调仓错峰窗口聚类），"
+                    "与「多数投票」收益口径同源；非调仓日给出观望即正确结论。"
+                ),
+                "vote_summary": vote_summary,
+            }
+
+            pending_count = len(pending)
+            task.log(
+                f"📌 次日建议（共识组合）: 待执行 {len(plan.get('trades') or [])} 笔 | "
+                f"最后一日调仓的相位 {rebalance_phases}/{total_phases}"
+            )
+            task.log(f"   大盘调仓率 {market_rebalance_rate:.0%}（越高越应操作）")
+            for item in plan.get("trades") or []:
+                task.log(
+                    f"   {item['side']} {item['symbol']} {item['quantity']} 股 "
+                    f"参考价 {item.get('reference_price')}"
+                )
+            if pending_count == 0:
+                task.log("   共识组合最后一日无待执行委托：建议观望")
+                if last_signal_day is not None:
+                    task.log(
+                        f"   最近一次共识调仓：{last_signal_day} 共 {len(signals[last_signal_day])} 条"
+                        f"（已按下一交易日开盘在回测内执行）"
+                    )
 
         task.set_progress(0.95, "生成 HTML 报告…")
         report_dir = self.resolve_path(cfg.report_dir)
