@@ -332,6 +332,15 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 month = payload.get("month")
                 self._send_json(service.refresh_trade_calendar(month))
                 return
+            if path.startswith("/api/tasks/"):
+                parts = path[len("/api/tasks/") :].split("/")
+                if len(parts) == 2 and parts[1] == "cancel":
+                    self._discard_body()
+                    task = service.tasks.cancel(parts[0])
+                    if task is None:
+                        raise FileNotFoundError(f"任务不存在: {parts[0]}")
+                    self._send_json(task)
+                    return
             if path.startswith("/api/reports/"):
                 parts = path[len("/api/reports/") :].split("/")
                 if len(parts) == 2 and parts[1] == "delete":

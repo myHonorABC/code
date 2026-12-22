@@ -41,6 +41,7 @@ const STATUS_TEXT = {
   running: '执行中',
   success: '已完成',
   error: '失败',
+  cancelled: '已取消',
 };
 
 const PAPER_STATUS_TEXT = {
@@ -1933,6 +1934,25 @@ async function runTask(options) {
     button.classList.add('is-loading');
   }
 
+  // 任务取消：回测 / 下载跑起来后可在任务卡片上直接取消（引擎按交易日安全退出）
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn small ghost task-cancel-btn';
+  cancelBtn.textContent = '取消任务';
+  cancelBtn.addEventListener('click', async () => {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = '取消中…';
+    try {
+      await api(`/api/tasks/${started.id}/cancel`, { method: 'POST' });
+      toast('已发送取消请求，等待当前步骤安全退出');
+    } catch (error) {
+      toast(error.message, 'error');
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = '取消任务';
+    }
+  });
+  (card.querySelector('.card-head') || card).appendChild(cancelBtn);
+
   try {
     let renderedSignature = '';
     let logLines = [];
@@ -1970,9 +1990,13 @@ async function runTask(options) {
       if (task.status === 'error') {
         throw new Error(task.error || task.message || '任务失败');
       }
+      if (task.status === 'cancelled') {
+        throw new Error('任务已取消');
+      }
       await sleep(400);
     }
   } finally {
+    cancelBtn.remove();
     if (button) {
       button.disabled = false;
       button.classList.remove('is-loading');

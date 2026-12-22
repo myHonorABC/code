@@ -22,6 +22,10 @@ class _DummyTask:
         self.logs: list[str] = []
         self.progress = 0.0
         self.message = ""
+        self.cancel_requested = False
+
+    def raise_if_cancelled(self) -> None:
+        """与 Task 保持一致：未请求取消时什么都不做。"""
 
     def log(self, message: str) -> None:
         self.logs.append(message)

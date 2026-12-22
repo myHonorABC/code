@@ -45,6 +45,7 @@ from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
 from quant_trader.engine.engine import (
     DEFAULT_TIMING_INDEX,
+    BacktestCancelled,
     BacktestEngine,
     validate_backtest_window,
 )
@@ -124,6 +125,51 @@ DOWNLOAD_WORKERS = 6
 
 #: 回测前置体检的并发数（逐只读取 Parquet 首尾日期）
 PREFLIGHT_WORKERS = 8
+
+#: 体检缓存：按文件 (路径, mtime, size) 记住解析结果，连续回测时免重复读盘
+#: 行情缓存额外包含回测区间，因为同一文件在不同区间下的结论不同
+_PREFLIGHT_PRICE_CACHE: dict[tuple[str, int, int, str, str], tuple[str, str]] = {}
+_FUND_FILE_CACHE: dict[tuple[str, int, int], dict[str, date | None]] = {}
+_PREFLIGHT_CACHE_LOCK = threading.Lock()
+_PREFLIGHT_CACHE_MAX = 4000
+
+
+def _fund_file_map(file: Path) -> dict[str, date | None]:
+    """读取单个基本面报告期文件，返回 {6 位代码: 该文件内最早公告日}（带 mtime 缓存）。"""
+
+    try:
+        stat = file.stat()
+    except OSError:
+        return {}
+    key = (str(file), stat.st_mtime_ns, stat.st_size)
+    with _PREFLIGHT_CACHE_LOCK:
+        cached = _FUND_FILE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    mapping: dict[str, date | None] = {}
+    try:
+        frame = pd.read_csv(
+            file,
+            usecols=["code", "announce_date"],
+            dtype={"code": str},
+            encoding="utf-8-sig",
+        )
+        stamps = pd.to_datetime(frame["announce_date"], errors="coerce")
+        for code, stamp in zip(frame["code"].astype(str).str.zfill(6), stamps):
+            day = None if pd.isna(stamp) else stamp.date()
+            if day is None:
+                mapping.setdefault(code, None)
+                continue
+            prev = mapping.get(code)
+            if prev is None or day < prev:
+                mapping[code] = day
+    except (OSError, ValueError):
+        mapping = {}
+    with _PREFLIGHT_CACHE_LOCK:
+        if len(_FUND_FILE_CACHE) >= _PREFLIGHT_CACHE_MAX:
+            _FUND_FILE_CACHE.clear()
+        _FUND_FILE_CACHE[key] = mapping
+    return mapping
 
 #: 相位平均的相位数量上限：每个相位都是一次完整回测，无上限会让任务长期占满线程
 MAX_PHASE_COUNT = 60
@@ -1187,7 +1233,13 @@ def _fill_strategy_param_defaults(payload: dict[str, Any]) -> None:
             params[name] = param.get("default")
 
 
-_STATUS_TEXT = {"pending": "排队中", "running": "执行中", "success": "已完成", "error": "失败"}
+_STATUS_TEXT = {
+    "pending": "排队中",
+    "running": "执行中",
+    "success": "已完成",
+    "error": "失败",
+    "cancelled": "已取消",
+}
 
 
 def _now() -> str:
@@ -1227,6 +1279,32 @@ class Task:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     #: 日志超过上限后被裁掉的行数，用于增量拉取时对齐全局序号
     _log_dropped: int = 0
+    #: 用户是否已请求取消；引擎按 20 个交易日一次检查该标志
+    cancel_requested: bool = False
+
+    def request_cancel(self) -> bool:
+        """标记取消请求；已结束的任务返回 False。"""
+
+        with self._lock:
+            if self.status not in {"pending", "running"}:
+                return False
+            self.cancel_requested = True
+            self.message = "已请求取消，等待安全退出"
+            self.updated_at = _now()
+            return True
+
+    def raise_if_cancelled(self) -> None:
+        """在长循环（如相位回测）的检查点抛出取消异常。"""
+
+        if self.cancel_requested:
+            raise BacktestCancelled("任务已取消")
+
+    def cancel(self) -> None:
+        with self._lock:
+            self.status = "cancelled"
+            self.message = "已取消"
+            self.error = "任务已取消"
+            self.updated_at = _now()
 
     def mark_running(self) -> None:
         with self._lock:
@@ -1328,12 +1406,25 @@ class TaskManager:
         task.log("任务开始")
         try:
             result = runner(payload, task)
+        except BacktestCancelled as exc:
+            task.log(f"任务已取消：{exc}")
+            task.cancel()
         except Exception as exc:  # noqa: BLE001 - 需要把异常回传前端
             traceback.print_exc()
             task.log(f"任务失败：{exc}")
             task.fail(f"{type(exc).__name__}: {exc}")
         else:
             task.finish(result)
+
+    def cancel(self, task_id: str) -> dict[str, Any] | None:
+        """请求取消任务；任务不存在返回 None，已结束返回当前状态。"""
+
+        with self._lock:
+            task = self._tasks.get(task_id)
+        if task is None:
+            return None
+        task.request_cancel()
+        return task.to_dict()
 
     def get(self, task_id: str, logs_from: int = 0) -> dict[str, Any] | None:
         with self._lock:
@@ -1358,7 +1449,9 @@ class TaskManager:
     def _prune(self) -> None:
         if len(self._tasks) <= self._MAX_TASKS:
             return
-        finished = [t for t in self._tasks.values() if t.status in {"success", "error"}]
+        finished = [
+            t for t in self._tasks.values() if t.status in {"success", "error", "cancelled"}
+        ]
         finished.sort(key=lambda t: t.created_at)
         for task in finished[: max(0, len(self._tasks) - self._MAX_TASKS)]:
             self._tasks.pop(task.id, None)
@@ -3259,6 +3352,9 @@ class WebService:
             """更新单个标的，返回 {item?, error?}；日志在锁内输出以免串行错乱。"""
 
             nonlocal done
+            if task.cancel_requested:
+                # 取消后不再发起新的网络请求，让 pool.map 尽快收敛
+                return {"cancelled": True}
             try:
                 result = cache.update(
                     source, symbol, cfg.start_date, cfg.end_date, cfg.data.adjust
@@ -3298,10 +3394,14 @@ class WebService:
         task.log(f"并发下载：{workers} 个线程 | 标的 {total} 个")
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="qt-dl") as pool:
             for outcome in pool.map(_fetch_one, cfg.universe):
+                if outcome.get("cancelled"):
+                    continue
                 if "item" in outcome:
                     downloaded.append(outcome["item"])
                 if "error" in outcome:
                     errors.append(outcome["error"])
+        if task.cancel_requested:
+            raise BacktestCancelled(f"下载已取消（成功 {len(downloaded)} 个标的）")
         downloaded.sort(key=lambda item: item["symbol"])
         cache.flush_coverage()
         task.log(f"更新完成：成功 {len(downloaded)} 个，失败 {len(errors)} 个")
@@ -3349,6 +3449,22 @@ class WebService:
             if not path.exists():
                 return "empty", symbol, "无本地缓存文件"
             try:
+                stat = path.stat()
+            except OSError:
+                return "empty", symbol, "缓存文件无法访问"
+            # 同一文件在不同回测区间下的结论不同，缓存键必须带上区间
+            key = (
+                str(path),
+                stat.st_mtime_ns,
+                stat.st_size,
+                cfg.start_date.isoformat(),
+                cfg.end_date.isoformat(),
+            )
+            with _PREFLIGHT_CACHE_LOCK:
+                cached = _PREFLIGHT_PRICE_CACHE.get(key)
+            if cached is not None:
+                return cached[0], symbol, cached[1]
+            try:
                 stamps = pd.to_datetime(
                     pd.read_parquet(path, columns=["datetime"])["datetime"]
                 )
@@ -3359,17 +3475,23 @@ class WebService:
             first, last = stamps.min().date(), stamps.max().date()
             span = f"缓存区间 {first} ~ {last}"
             if last < cfg.start_date:
-                return "empty", symbol, f"{span}，早于回测起点"
-            if first > cfg.end_date:
-                return "empty", symbol, f"{span}，晚于回测终点"
-            if first > cfg.start_date or last < cfg.end_date:
+                kind, reason = "empty", f"{span}，早于回测起点"
+            elif first > cfg.end_date:
+                kind, reason = "empty", f"{span}，晚于回测终点"
+            elif first > cfg.start_date or last < cfg.end_date:
                 gaps = []
                 if first > cfg.start_date:
                     gaps.append(f"起点晚 {(first - cfg.start_date).days} 天")
                 if last < cfg.end_date:
                     gaps.append(f"终点早 {(cfg.end_date - last).days} 天")
-                return "partial", symbol, f"{span}，{'、'.join(gaps)}"
-            return "full", symbol, span
+                kind, reason = "partial", f"{span}，{'、'.join(gaps)}"
+            else:
+                kind, reason = "full", span
+            with _PREFLIGHT_CACHE_LOCK:
+                if len(_PREFLIGHT_PRICE_CACHE) >= _PREFLIGHT_CACHE_MAX:
+                    _PREFLIGHT_PRICE_CACHE.clear()
+                _PREFLIGHT_PRICE_CACHE[key] = (kind, reason)
+            return kind, symbol, reason
 
         # 逐只读 Parquet 是纯磁盘 I/O，并发读取可显著缩短体检耗时
         workers = max(1, min(PREFLIGHT_WORKERS, len(universe)))
@@ -3483,21 +3605,12 @@ class WebService:
                 pool_codes = {symbol.split(".")[0].zfill(6) for symbol in universe}
                 usable = [day for day in dates if day <= cfg.end_date.isoformat()]
                 coverage_text = ""
-                latest_codes: set[str] = set()
-                try:
-                    latest_codes = set(
-                        pd.read_csv(
-                            files[-1],
-                            usecols=["code"],
-                            dtype={"code": str},
-                            encoding="utf-8-sig",
-                        )["code"].astype(str).str.zfill(6)
-                    )
+                latest_map = _fund_file_map(files[-1])
+                latest_codes: set[str] = set(latest_map)
+                if latest_codes:
                     hit = len(latest_codes & pool_codes) if pool_codes else len(latest_codes)
                     fundamental["coverage"] = hit
                     coverage_text = f" | 最新期覆盖标的 {hit}/{len(pool_codes) or total}"
-                except Exception:  # noqa: BLE001 - 覆盖率只是提示信息
-                    pass
                 task.log(
                     f"基本面体检: {len(files)} 个报告期（最新 {latest}，"
                     f"区间内 {len(usable)} 个）{coverage_text}"
@@ -3527,20 +3640,8 @@ class WebService:
                         warnings.append("最新基本面报告期未覆盖回测标的（明细见任务日志）")
 
                 # 财报新鲜度：最新公告日距回测结束日过远，说明数据没跟上
-                latest_announce: date | None = None
-                try:
-                    stamps = pd.to_datetime(
-                        pd.read_csv(
-                            files[-1],
-                            usecols=["announce_date"],
-                            encoding="utf-8-sig",
-                        )["announce_date"],
-                        errors="coerce",
-                    ).dropna()
-                    if not stamps.empty:
-                        latest_announce = stamps.max().date()
-                except (OSError, ValueError):
-                    latest_announce = None
+                announce_days = [day for day in latest_map.values() if day is not None]
+                latest_announce: date | None = max(announce_days) if announce_days else None
                 if latest_announce is not None:
                     stale_days = (cfg.end_date - latest_announce).days
                     fundamental["latest_announce"] = latest_announce.isoformat()
@@ -3566,25 +3667,14 @@ class WebService:
                     first_announce: dict[str, date] = {}
                     start_limit = pd.Timestamp(cfg.start_date - timedelta(days=1))
                     for file in files:
-                        try:
-                            frame = pd.read_csv(
-                                file,
-                                usecols=["code", "announce_date"],
-                                dtype={"code": str},
-                                encoding="utf-8-sig",
-                            )
-                        except (OSError, ValueError):
-                            continue
-                        stamps = pd.to_datetime(frame["announce_date"], errors="coerce")
-                        codes = frame["code"].astype(str).str.zfill(6)
-                        valid = stamps.notna() & codes.isin(pool_codes)
-                        for code, stamp in zip(codes[valid], stamps[valid]):
-                            day = stamp.date()
+                        mapping = _fund_file_map(file)
+                        for code, day in mapping.items():
+                            if day is None or code not in pool_codes:
+                                continue
                             if day < first_announce.get(code, date.max):
                                 first_announce[code] = day
-                        visible = valid & (stamps <= start_limit)
-                        if visible.any():
-                            start_codes.update(codes[visible].tolist())
+                            if pd.Timestamp(day) <= start_limit:
+                                start_codes.add(code)
 
                     hit_start = len(start_codes & pool_codes)
                     fundamental["start_coverage"] = hit_start
@@ -3707,11 +3797,16 @@ class WebService:
         used_starts: list[date] = []  # 实际成功的相位起点（可能有相位无行情/失败）
 
         for idx, start_day in enumerate(start_date_set):
+            task.raise_if_cancelled()
             task.set_progress(0.05 + 0.85 * idx / len(start_date_set),
                              f"相位 {idx+1}/{len(start_date_set)} 起点 {start_day}")
             sub_cfg = cfg.model_copy(update={"start_date": start_day})
             try:
-                engine = BacktestEngine(sub_cfg, calendar=calendar)
+                engine = BacktestEngine(
+                    sub_cfg,
+                    calendar=calendar,
+                    cancel_check=lambda: task.cancel_requested,
+                )
                 result = engine.run()
                 if not result.snapshots:
                     task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 无行情，跳过")
@@ -3726,6 +3821,8 @@ class WebService:
                 equity_curves.append(result.equity_curve)
                 all_results.append(result)
                 used_starts.append(start_day)
+            except BacktestCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - 单相位失败不阻断其他
                 task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 失败: {exc}")
                 continue
@@ -3782,7 +3879,10 @@ class WebService:
 
             vote_cfg = cfg.model_copy(update={"warmup_days": 0})
             consensus_result = BacktestEngine(
-                vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
+                vote_cfg,
+                strategy=ConsensusVoteStrategy(signals),
+                calendar=calendar,
+                cancel_check=lambda: task.cancel_requested,
             ).run()
             if not consensus_result.snapshots:
                 raise RuntimeError(
@@ -3986,6 +4086,26 @@ class WebService:
                     )
 
         task.set_progress(0.95, "生成 HTML 报告…")
+        # 基准曲线：取代表相位（多数投票口径下取共识账户）的基准，裁剪到合成曲线起点
+        # 后重新归一化，保证与净值曲线同起点（此前相位平均报告没有基准对比）
+        phase_benchmarks = None
+        bench_source = (
+            consensus_result
+            if consensus_result is not None
+            else (all_results[best_idx] if all_results else None)
+        )
+        if bench_source is not None and bench_source.benchmarks:
+            base_start = median_equity.index[0]
+            clipped: dict[str, pd.Series] = {}
+            for symbol, series in bench_source.benchmarks.items():
+                sub = series[series.index >= base_start]
+                if sub.empty:
+                    continue
+                first = float(sub.iloc[0])
+                if not math.isfinite(first) or first == 0:
+                    continue
+                clipped[symbol] = sub / first
+            phase_benchmarks = clipped or None
         report_dir = self.resolve_path(cfg.report_dir)
         report_dir.mkdir(parents=True, exist_ok=True)
         filename = f"report_{cfg.strategy}_phaseavg_{datetime.now():%Y%m%d_%H%M%S}.html"
@@ -4001,7 +4121,7 @@ class WebService:
                     f"（相位平均 × {n} · "
                     f"{'多数投票' if return_mode == 'vote' else '中位净值'}）"
                 ),
-                benchmarks=None,
+                benchmarks=phase_benchmarks,
                 next_plan=next_trade,
             )
         self.register_report(report_path)
@@ -4028,7 +4148,7 @@ class WebService:
             "metrics": metrics_data,
             "equity": self._to_points(median_equity),
             "drawdown": self._to_points(drawdown),
-            "benchmarks": [],
+            "benchmarks": self._benchmark_points(phase_benchmarks, median_equity),
             "trades": trades,
             "next_trade": next_trade,
             "preflight": preflight,
@@ -4138,7 +4258,11 @@ class WebService:
 
         calendar = self._trade_calendar(cfg.data.cache_dir)
         engine = BacktestEngine(
-            cfg, progress=task.set_progress, log=task.log, calendar=calendar
+            cfg,
+            progress=task.set_progress,
+            log=task.log,
+            calendar=calendar,
+            cancel_check=lambda: task.cancel_requested,
         )
         # 策略内部（如指数均线过滤缺数据）的警告一并展示到任务日志
         log_handler = _TaskLogHandler(task.log)

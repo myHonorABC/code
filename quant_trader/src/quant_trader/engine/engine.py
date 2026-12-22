@@ -35,6 +35,11 @@ from quant_trader.strategy.base import Strategy, StrategyContext, get_strategy, 
 
 logger = logging.getLogger(__name__)
 
+
+class BacktestCancelled(RuntimeError):
+    """回测被用户主动取消（任务层面中断，不产出部分结果）。"""
+
+
 #: 依赖基本面快照的策略：财报数据覆盖不到的区间会全程空仓，因此需要校验起始日期
 FUNDAMENTAL_STRATEGIES = {"multi_factor", "graham_growth", "white_horse"}
 
@@ -155,6 +160,7 @@ class BacktestEngine:
         log_label: str = "回测",
         calendar: TradeCalendar | None = None,
         cache_read_only: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> None:
         self.config = config
         resolve_timing_index(config)
@@ -193,6 +199,8 @@ class BacktestEngine:
         self.calendar = calendar
         # 只读缓存：不回源、不落盘，供参数优化等并行场景使用
         self.cache_read_only = cache_read_only
+        # 取消检查：返回 True 时中断回测并抛 BacktestCancelled（Web 任务取消用）
+        self._cancel_check = cancel_check
         self.orders: list[Order] = []
         self._pending: list[Order] = []
         self._feed: DataFeed | None = None
@@ -612,6 +620,15 @@ class BacktestEngine:
             if should_stop is not None and should_stop():
                 stopped = True
                 break
+            # 取消检查按 20 个交易日一次，避免逐日调用开销
+            if (
+                self._cancel_check is not None
+                and done_days % 20 == 0
+                and self._cancel_check()
+            ):
+                raise BacktestCancelled(
+                    f"回测已取消（已完成 {done_days}/{total_days} 个交易日）"
+                )
 
             self._ctx.current_dt = dt
             self._ctx.current_bars = bars
