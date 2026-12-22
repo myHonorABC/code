@@ -3402,18 +3402,22 @@ class WebService:
                 task.log(f"基本面体检: 目录 {fund_dir} 没有报告期文件，策略将无法选股")
                 warnings.append("基本面目录没有可用的报告期文件")
             else:
+                pool_codes = {symbol.split(".")[0].zfill(6) for symbol in universe}
                 usable = [day for day in dates if day <= cfg.end_date.isoformat()]
                 coverage_text = ""
+                latest_codes: set[str] = set()
                 try:
-                    codes = pd.read_csv(
-                        files[-1],
-                        usecols=["code"],
-                        dtype={"code": str},
-                        encoding="utf-8-sig",
-                    )["code"].astype(str).str.zfill(6)
-                    hit = len(set(codes) & {symbol.split(".")[0] for symbol in universe})
+                    latest_codes = set(
+                        pd.read_csv(
+                            files[-1],
+                            usecols=["code"],
+                            dtype={"code": str},
+                            encoding="utf-8-sig",
+                        )["code"].astype(str).str.zfill(6)
+                    )
+                    hit = len(latest_codes & pool_codes) if pool_codes else len(latest_codes)
                     fundamental["coverage"] = hit
-                    coverage_text = f" | 最新期覆盖标的 {hit}/{total}"
+                    coverage_text = f" | 最新期覆盖标的 {hit}/{len(pool_codes) or total}"
                 except Exception:  # noqa: BLE001 - 覆盖率只是提示信息
                     pass
                 task.log(
@@ -3421,11 +3425,28 @@ class WebService:
                     f"区间内 {len(usable)} 个）{coverage_text}"
                 )
                 if not usable:
-                    task.log("  回测区间内没有可用报告期，策略可能全程空仓")
+                    task.log(
+                        f"  回测区间 {cfg.start_date} ~ {cfg.end_date} 与报告期范围 "
+                        f"{dates[0]} ~ {dates[-1]} 没有交集，策略可能全程空仓"
+                    )
                     warnings.append("基本面报告期不覆盖回测区间")
-                elif fundamental.get("coverage") == 0:
-                    task.log("  最新报告期不含任何回测标的，选股可能失败")
-                    warnings.append("最新基本面报告期未覆盖回测标的")
+                elif latest_codes and pool_codes:
+                    missing_latest = sorted(pool_codes - latest_codes)
+                    fundamental["missing_in_latest"] = missing_latest
+                    if missing_latest:
+                        preview = "、".join(missing_latest[:15])
+                        more = (
+                            f" 等 {len(missing_latest)} 只"
+                            if len(missing_latest) > 15
+                            else ""
+                        )
+                        task.log(
+                            f"  最新报告期 {latest} 未收录 {len(missing_latest)}/{len(pool_codes)} 只标的: "
+                            f"{preview}{more}"
+                        )
+                    if not (latest_codes & pool_codes):
+                        task.log("  最新报告期不含任何回测标的，选股可能失败")
+                        warnings.append("最新基本面报告期未覆盖回测标的（明细见任务日志）")
 
                 # 财报新鲜度：最新公告日距回测结束日过远，说明数据没跟上
                 latest_announce: date | None = None
@@ -3443,52 +3464,81 @@ class WebService:
                 except (OSError, ValueError):
                     latest_announce = None
                 if latest_announce is not None:
-                    fundamental["latest_announce"] = latest_announce.isoformat()
                     stale_days = (cfg.end_date - latest_announce).days
+                    fundamental["latest_announce"] = latest_announce.isoformat()
+                    fundamental["stale_days"] = stale_days
                     if stale_days > STALE_FUNDAMENTAL_DAYS:
+                        last_period = usable[-1] if usable else dates[-1]
                         task.log(
-                            f"  最新财报公告日 {latest_announce}，距回测结束日 {cfg.end_date} "
-                            f"已 {stale_days} 天，基本面因子可能陈旧"
+                            f"  基本面数据陈旧：区间内最后可用报告期 {last_period}，"
+                            f"最新公告日 {latest_announce}，距回测结束日 {cfg.end_date} "
+                            f"已 {stale_days} 天（阈值 {STALE_FUNDAMENTAL_DAYS} 天），"
+                            f"此后基本面因子不再更新"
                         )
-                        warnings.append(f"基本面数据陈旧：最新公告日 {latest_announce}")
+                        warnings.append(
+                            f"基本面数据陈旧：最新公告日 {latest_announce}"
+                            f"（距结束 {stale_days} 天）"
+                        )
 
                 # 回测起点覆盖率：公告次日才可用（PIT），统计起点当日已能看到财报的标的数
-                start_codes: set[str] = set()
-                start_limit = pd.Timestamp(cfg.start_date - timedelta(days=1))
-                for file in files:
-                    period = re.search(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv$", file.name)
-                    if period and date.fromisoformat(period.group(1)) > cfg.start_date + timedelta(days=120):
-                        # 报告期晚于起点 4 个月以上的文件，公告日不可能落在起点之前
-                        continue
-                    try:
-                        frame = pd.read_csv(
-                            file,
-                            usecols=["code", "announce_date"],
-                            dtype={"code": str},
-                            encoding="utf-8-sig",
-                        )
-                    except (OSError, ValueError):
-                        continue
-                    stamps = pd.to_datetime(frame["announce_date"], errors="coerce")
-                    visible = stamps.notna() & (stamps <= start_limit)
-                    if visible.any():
-                        start_codes.update(
-                            frame.loc[visible, "code"].astype(str).str.zfill(6).tolist()
-                        )
-                pool_codes = {symbol.split(".")[0].zfill(6) for symbol in universe}
-                hit_start = len(start_codes & pool_codes) if pool_codes else len(start_codes)
-                fundamental["start_coverage"] = hit_start
-                if usable and pool_codes:
+                if not pool_codes:
+                    task.log("  动态标的池未在配置里列出代码，跳过起点财报覆盖率检查")
+                else:
+                    start_codes: set[str] = set()
+                    first_announce: dict[str, date] = {}
+                    start_limit = pd.Timestamp(cfg.start_date - timedelta(days=1))
+                    for file in files:
+                        try:
+                            frame = pd.read_csv(
+                                file,
+                                usecols=["code", "announce_date"],
+                                dtype={"code": str},
+                                encoding="utf-8-sig",
+                            )
+                        except (OSError, ValueError):
+                            continue
+                        stamps = pd.to_datetime(frame["announce_date"], errors="coerce")
+                        codes = frame["code"].astype(str).str.zfill(6)
+                        valid = stamps.notna() & codes.isin(pool_codes)
+                        for code, stamp in zip(codes[valid], stamps[valid]):
+                            day = stamp.date()
+                            if day < first_announce.get(code, date.max):
+                                first_announce[code] = day
+                        visible = valid & (stamps <= start_limit)
+                        if visible.any():
+                            start_codes.update(codes[visible].tolist())
+
+                    hit_start = len(start_codes & pool_codes)
+                    fundamental["start_coverage"] = hit_start
                     task.log(
                         f"  回测起点 {cfg.start_date} 可用财报标的 "
                         f"{hit_start}/{len(pool_codes)}"
                     )
-                    if hit_start == 0:
-                        warnings.append("回测起点没有任何标的可用财报，前期可能空仓")
-                    elif hit_start / len(pool_codes) < 0.5:
-                        warnings.append(
-                            f"回测起点财报覆盖不足（{hit_start}/{len(pool_codes)}）"
-                        )
+                    missing_start = sorted(pool_codes - start_codes)
+                    if missing_start:
+                        detail = []
+                        for code in missing_start:
+                            first = first_announce.get(code)
+                            reason = (
+                                f"首份财报公告日 {first}，晚于回测起点"
+                                if first is not None
+                                else "PIT 快照中没有任何财报记录"
+                            )
+                            detail.append({"symbol": code, "reason": reason})
+                        fundamental["missing_at_start"] = detail
+                        for item in detail[:15]:
+                            task.log(f"    缺失 {item['symbol']}：{item['reason']}")
+                        if len(detail) > 15:
+                            task.log(f"    ... 其余 {len(detail) - 15} 只略")
+                        if hit_start == 0:
+                            warnings.append(
+                                "回测起点没有任何标的可用财报，前期可能空仓（明细见任务日志）"
+                            )
+                        elif hit_start / len(pool_codes) < 0.5:
+                            warnings.append(
+                                f"回测起点财报覆盖不足（{hit_start}/{len(pool_codes)}，"
+                                "明细见任务日志）"
+                            )
 
         if warnings:
             task.log(f"前置检查提示 {len(warnings)} 条: " + "；".join(warnings))
