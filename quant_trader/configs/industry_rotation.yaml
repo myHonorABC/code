@@ -1,5 +1,6 @@
 # 行业动量轮动 · 龙头池 100 只 S3（均衡，union 266 只）动态成分
-# 策略默认参数：20 日动量、40 日调仓、前 6 只等权；MA200 大盘过滤开启（跌破均线清仓）
+# 策略默认参数：20 日动量、40 日调仓、前 3 只等权（单票上限 32% 以放下 95% 目标仓位）；
+# MA200 大盘过滤开启（跌破均线清仓）
 start_date: '2017-09-18'
 end_date: '2026-12-10'
 initial_capital: 1000000.0
@@ -9,12 +10,16 @@ benchmarks:
 universe: []
 membership_file: ../data_cache/leader_dyn_100_3_membership.json
 frequency: 1d
+# 相位平均默认：10 个相位起点 + 多数投票（与报告口径一致，可在前端覆盖）
+phase_average: true
+phase_count: 10
+phase_return_mode: vote
 strategy: industry_rotation
 strategy_params:
   index_symbol: 000300.SH
   momentum_days: 20
   rebalance_days: 40
-  top_n: 6
+  top_n: 3
   weight: 0.95
   ma_days: 200
   min_momentum: 0.0
@@ -32,7 +37,7 @@ cost:
   transfer_fee_rate: 1.0e-05
   slippage_bps: 5.0
 risk:
-  max_position_pct: 0.2
+  max_position_pct: 0.32
   max_total_position_pct: 0.95
   max_drawdown_stop: 1.0
   drawdown_cooldown_days: 20

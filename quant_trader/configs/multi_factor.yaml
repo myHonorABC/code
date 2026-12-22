@@ -12,6 +12,10 @@ benchmarks:
 universe: []
 membership_file: ../data_cache/leader_dyn_100_3_membership.json
 frequency: 1d
+# 相位平均默认：10 个相位起点 + 多数投票（与报告口径一致，可在前端覆盖）
+phase_average: true
+phase_count: 10
+phase_return_mode: vote
 strategy: multi_factor
 strategy_params:
   # 市场择时基准固定沪深300：全池实测优于按池指数与上证指数

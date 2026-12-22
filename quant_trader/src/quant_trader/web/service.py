@@ -177,6 +177,10 @@ MAX_PHASE_COUNT = 60
 #: 相位收益口径的中文标签（报告标题与提示文案统一取这里）
 PHASE_MODE_LABELS = {"median": "中位净值", "mean": "等权平均", "vote": "多数投票"}
 
+#: 相位平均的默认参数：10 相位 + 多数投票（可用 YAML / 前端覆盖）
+DEFAULT_PHASE_COUNT = 10
+DEFAULT_PHASE_MODE = "vote"
+
 #: 基本面陈旧判定：最新财报公告日距回测结束日超过该天数即提示数据可能没跟上
 STALE_FUNDAMENTAL_DAYS = 200
 
@@ -3758,10 +3762,13 @@ class WebService:
         }
 
     def _run_backtest(self, payload: dict[str, Any], task: Task) -> dict[str, Any]:
-        # 先 pop 控制参数（不属于 BacktestConfig 的字段）
-        phase_average = bool(payload.pop("phase_average", False))
-        phase_count = int(payload.pop("phase_count", 0) or 0)
-        return_mode = str(payload.pop("phase_return_mode", "median") or "median").strip().lower()
+        # 先 pop 控制参数（不属于 BacktestConfig 的相位口径由这里处理）
+        # 默认开启 10 相位 + 多数投票；前端传 0 表示按 rebalance_days 自动生成
+        phase_average = bool(payload.pop("phase_average", True))
+        phase_count = int(payload.pop("phase_count", DEFAULT_PHASE_COUNT) or 0)
+        return_mode = str(
+            payload.pop("phase_return_mode", DEFAULT_PHASE_MODE) or DEFAULT_PHASE_MODE
+        ).strip().lower()
         if return_mode not in PHASE_MODE_LABELS:
             raise ValueError(
                 f"phase_return_mode 只支持 median、mean 或 vote，收到 {return_mode!r}"

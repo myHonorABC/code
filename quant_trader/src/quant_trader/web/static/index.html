@@ -617,23 +617,23 @@
                 <span>稳健评估</span>
                 <div class="inline-actions">
                   <label class="inline-check">
-                    <input type="checkbox" id="cfgPhaseAverage" onchange="document.getElementById('cfgPhaseCount').disabled=!this.checked;document.getElementById('cfgPhaseReturnMode').disabled=!this.checked">
+                    <input type="checkbox" id="cfgPhaseAverage" checked onchange="document.getElementById('cfgPhaseCount').disabled=!this.checked;document.getElementById('cfgPhaseReturnMode').disabled=!this.checked">
                     相位平均（摊平起点敏感性）
                   </label>
                   <label class="field inline-field">
                     <span>起点数（0=自动）</span>
-                    <input type="number" id="cfgPhaseCount" min="0" step="1" value="0" disabled title="0 表示按 rebalance_days 自动生成完整相位（推荐）">
+                    <input type="number" id="cfgPhaseCount" min="0" step="1" value="10" title="10 = 默认取 10 个连续交易日作为相位起点；0 表示按 rebalance_days 自动生成">
                   </label>
                   <label class="field inline-field">
                     <span>收益口径</span>
-                    <select id="cfgPhaseReturnMode" disabled title="中位净值：取各相位逐日中位数；等权平均：各相位净值逐日取平均（等价 N 个账户合并）；多数投票：只执行超过半数相位支持的信号">
+                    <select id="cfgPhaseReturnMode" title="中位净值：取各相位逐日中位数；等权平均：各相位净值逐日取平均（等价 N 个账户合并）；多数投票：只执行超过半数相位支持的信号（默认）">
                       <option value="median">中位净值</option>
                       <option value="mean">等权平均</option>
-                      <option value="vote">多数投票</option>
+                      <option value="vote" selected>多数投票</option>
                     </select>
                   </label>
                 </div>
-                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。收益口径可选：中位净值（逐日取各相位中位数，抗极端）、等权平均（逐日取各相位平均，等价于 N 个子账户合并成一个账户）或多数投票（汇总各相位信号，超过半数支持才执行，更保守但交易更少）。默认跑 rebalance_days 个起点，耗时 ×N。注意：中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议；需要次日建议请选「多数投票」。</small>
+                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。默认开启 10 相位 + 多数投票。收益口径可选：多数投票（默认，汇总各相位信号、超过半数支持才执行，与次日建议同源）、中位净值（逐日取各相位中位数，抗极端）、等权平均（逐日取各相位平均，等价于 N 个子账户合并成一个账户）。注意：中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议。</small>
               </div>
             </div>
           </div>

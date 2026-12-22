@@ -265,6 +265,8 @@ def test_download_and_backtest_with_csv(
     assert download_result["errors"] == []
     assert any(item["symbol"] == symbol for item in download_result["data"])
 
+    # 默认已开启 10 相位 + 多数投票；这里验证单账户口径的次日建议，显式关闭相位平均
+    payload.update({"phase_average": False, "phase_count": 0})
     result = service.run_backtest(payload, _DummyTask())
     assert result["meta"]["strategy"] == "dual_ma"
     assert result["meta"]["warmup_days"] == 400

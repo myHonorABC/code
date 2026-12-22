@@ -8,6 +8,10 @@ benchmarks:
 universe: []
 membership_file: ../data_cache/cyb50_membership.json
 frequency: 1d
+# 相位平均默认：10 个相位起点 + 多数投票（与报告口径一致，可在前端覆盖）
+phase_average: true
+phase_count: 10
+phase_return_mode: vote
 strategy: value_rsrs
 strategy_params:
   index_symbol: 000300.SH

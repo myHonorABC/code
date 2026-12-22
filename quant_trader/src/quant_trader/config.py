@@ -127,6 +127,10 @@ class BacktestConfig(BaseSettings):
     frequency: Literal["1d", "1m"] = "1d"
     strategy: str = "dual_ma"
     strategy_params: dict[str, Any] = Field(default_factory=dict)
+    # 相位平均（起点稳健性）默认参数：10 相位 + 多数投票，可在 YAML 或前端覆盖
+    phase_average: bool = True
+    phase_count: int = Field(10, ge=0, description="相位数量，0 表示按 rebalance_days 自动生成")
+    phase_return_mode: str = "vote"
     data: DataConfig = Field(default_factory=DataConfig)
     cost: CostConfig = Field(default_factory=CostConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
