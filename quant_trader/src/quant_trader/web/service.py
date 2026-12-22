@@ -3325,36 +3325,53 @@ class WebService:
         partial: list[str] = []
         empty: list[str] = []
 
-        def _inspect(symbol: str) -> tuple[str, str]:
-            """读取单只缓存的首尾日期，返回 (分类, symbol)。"""
+        def _inspect(symbol: str) -> tuple[str, str, str]:
+            """读取单只缓存的首尾日期，返回 (分类, symbol, 原因)。"""
 
             path = cache._path(symbol, cfg.data.adjust, cfg.data.source)  # noqa: SLF001
             if not path.exists():
-                return "empty", symbol
+                return "empty", symbol, "无本地缓存文件"
             try:
                 stamps = pd.to_datetime(
                     pd.read_parquet(path, columns=["datetime"])["datetime"]
                 )
             except Exception:  # noqa: BLE001 - 损坏文件按缺失处理
-                return "empty", symbol
+                return "empty", symbol, "缓存文件损坏，无法读取"
             if stamps.empty:
-                return "empty", symbol
+                return "empty", symbol, "缓存文件没有行情记录"
             first, last = stamps.min().date(), stamps.max().date()
-            if last < cfg.start_date or first > cfg.end_date:
-                return "empty", symbol
+            span = f"缓存区间 {first} ~ {last}"
+            if last < cfg.start_date:
+                return "empty", symbol, f"{span}，早于回测起点"
+            if first > cfg.end_date:
+                return "empty", symbol, f"{span}，晚于回测终点"
             if first > cfg.start_date or last < cfg.end_date:
-                return "partial", symbol
-            return "full", symbol
+                gaps = []
+                if first > cfg.start_date:
+                    gaps.append(f"起点晚 {(first - cfg.start_date).days} 天")
+                if last < cfg.end_date:
+                    gaps.append(f"终点早 {(cfg.end_date - last).days} 天")
+                return "partial", symbol, f"{span}，{'、'.join(gaps)}"
+            return "full", symbol, span
 
         # 逐只读 Parquet 是纯磁盘 I/O，并发读取可显著缩短体检耗时
         workers = max(1, min(PREFLIGHT_WORKERS, len(universe)))
+        details: dict[str, str] = {}
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="qt-pre") as pool:
-            for kind, symbol in pool.map(_inspect, universe):
+            for kind, symbol, reason in pool.map(_inspect, universe):
                 {"full": full, "partial": partial, "empty": empty}[kind].append(symbol)
+                if kind != "full":
+                    details[symbol] = reason
 
         def _preview(items: list[str], limit: int = 12) -> str:
             head = "、".join(items[:limit])
             return f"{head} 等 {len(items)} 只" if len(items) > limit else head
+
+        def _detail_lines(items: list[str], limit: int = 15) -> None:
+            for symbol in items[:limit]:
+                task.log(f"    {symbol}：{details.get(symbol, '—')}")
+            if len(items) > limit:
+                task.log(f"    ... 其余 {len(items) - limit} 只略")
 
         total = len(universe)
         task.log(
@@ -3363,16 +3380,18 @@ class WebService:
         )
         if empty:
             task.log(f"  缺少行情（会被跳过）: {_preview(empty)}")
+            _detail_lines(empty)
         if partial:
             task.log(f"  覆盖不全（上市/退市或停牌，区间收益不完整）: {_preview(partial)}")
+            _detail_lines(partial)
         if empty or partial:
             task.log("  可在「数据下载」页补齐行情后重试；回测只会使用可用标的")
 
         warnings: list[str] = []
         if empty:
-            warnings.append(f"{len(empty)} 只标的区间内无行情，已跳过")
+            warnings.append(f"{len(empty)} 只标的区间内无行情，已跳过（明细见任务日志）")
         if partial:
-            warnings.append(f"{len(partial)} 只标的行情覆盖不完整")
+            warnings.append(f"{len(partial)} 只标的行情覆盖不完整（明细见任务日志）")
 
         meta = next((item for item in STRATEGY_META if item["name"] == cfg.strategy), None)
         params = cfg.strategy_params or {}
@@ -3552,6 +3571,9 @@ class WebService:
                 "empty": len(empty),
                 "empty_symbols": empty[:50],
                 "partial_symbols": partial[:50],
+                "details": {
+                    symbol: details[symbol] for symbol in (empty + partial)[:50]
+                },
             },
             "fundamental": fundamental,
             "warnings": warnings,
