@@ -2288,7 +2288,7 @@ function renderReport(result) {
   $('reportEmpty').classList.add('hidden');
   $('reportContent').classList.remove('hidden');
   const phaseLabel = meta.phase_average
-    ? ` · 相位平均（${meta.phase_return_mode_label || (meta.phase_return_mode === 'vote' ? '多数投票' : '中位净值')}）`
+    ? ` · 相位平均（${meta.phase_return_mode_label || ({ vote: '多数投票', mean: '等权平均' }[meta.phase_return_mode] || '中位净值')}）`
     : '';
   $('reportTitle').textContent = `回测报告 · ${meta.strategy_label || meta.strategy || '策略'}${phaseLabel}`;
   $('reportStrategyTag').textContent = meta.strategy || '—';

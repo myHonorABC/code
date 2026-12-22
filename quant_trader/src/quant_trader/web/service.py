@@ -174,6 +174,9 @@ def _fund_file_map(file: Path) -> dict[str, date | None]:
 #: 相位平均的相位数量上限：每个相位都是一次完整回测，无上限会让任务长期占满线程
 MAX_PHASE_COUNT = 60
 
+#: 相位收益口径的中文标签（报告标题与提示文案统一取这里）
+PHASE_MODE_LABELS = {"median": "中位净值", "mean": "等权平均", "vote": "多数投票"}
+
 #: 基本面陈旧判定：最新财报公告日距回测结束日超过该天数即提示数据可能没跟上
 STALE_FUNDAMENTAL_DAYS = 200
 
@@ -3733,9 +3736,9 @@ class WebService:
         phase_average = bool(payload.pop("phase_average", False))
         phase_count = int(payload.pop("phase_count", 0) or 0)
         return_mode = str(payload.pop("phase_return_mode", "median") or "median").strip().lower()
-        if return_mode not in {"median", "vote"}:
+        if return_mode not in PHASE_MODE_LABELS:
             raise ValueError(
-                f"phase_return_mode 只支持 median 或 vote，收到 {return_mode!r}"
+                f"phase_return_mode 只支持 median、mean 或 vote，收到 {return_mode!r}"
             )
 
         if phase_average:
@@ -3754,6 +3757,7 @@ class WebService:
 
         收益口径由 ``return_mode`` 决定：
         - ``median``：取各相位合成中位净值；
+        - ``mean``：取各相位等权平均净值（等价于 N 个子账户合并成一个账户）；
         - ``vote``：按交易日投票，只执行超过半数相位支持的信号。
         """
 
@@ -3788,7 +3792,7 @@ class WebService:
         task.log(f"🔄 稳健评估（相位平均模式）")
         task.log(f"   策略 {cfg.strategy} | rebalance_days={rebalance_days}")
         task.log(f"   连续交易日起点 {len(start_date_set)} 个：{start_date_set[0]} ~ {start_date_set[-1]}")
-        task.log(f"   将按合成中位净值统一计算曲线与指标，成交明细取代表相位")
+        task.log(f"   收益口径 {PHASE_MODE_LABELS[return_mode]}，成交明细取代表相位")
         task.log(f"=" * 60)
 
         all_metrics: list[Any] = []
@@ -3849,11 +3853,12 @@ class WebService:
         aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1).dropna()
         if aligned.empty:
             aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1)
-        median_equity = aligned.median(axis=1)
+        # 合成净值：中位口径取逐日中位数，等权平均口径取逐日均值（N 个子账户合并）
+        median_equity = aligned.mean(axis=1) if return_mode == "mean" else aligned.median(axis=1)
 
-        # 代表相位：收益最接近中位数的那次回测，其成交明细用于报告与成交类指标，
-        # 保证「指标 ↔ 成交列表」自洽；收益/风险指标则由合成中位净值计算
-        median_ret = rets[n // 2]
+        # 代表相位：收益最接近合成口径的那次回测，其成交明细用于报告与成交类指标，
+        # 保证「指标 ↔ 成交列表」自洽；收益/风险指标则由合成净值计算
+        median_ret = sum(rets) / n if return_mode == "mean" else rets[n // 2]
         best_idx = min(range(n), key=lambda i: abs(all_metrics[i].total_return - median_ret))
         representative_trades = list(all_results[best_idx].trades) if all_results else []
         median_metrics = compute_metrics(
@@ -3953,7 +3958,11 @@ class WebService:
             "note": (
                 "曲线、指标与成交均来自多数投票共识组合（超过半数相位支持才执行）"
                 if return_mode == "vote"
-                else "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位"
+                else (
+                    "曲线与收益/风险指标按各相位等权平均净值计算；成交明细取最接近平均收益的代表相位"
+                    if return_mode == "mean"
+                    else "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位"
+                )
             ),
         }
 
@@ -3992,8 +4001,8 @@ class WebService:
             "sell_votes": {s: c for s, c in sell_votes.most_common()},
         }
 
-        if return_mode == "median":
-            # 中位净值是各相位合成曲线，不对应单一账户；给出账户级建议会与成交明细混淆
+        if return_mode != "vote":
+            # 中位/等权平均都是各相位合成曲线，不对应单一账户；给出账户级建议会与成交明细混淆
             next_trade: dict[str, Any] = {
                 "mode": "disabled",
                 "disabled": True,
@@ -4004,14 +4013,14 @@ class WebService:
                 "last_rebalance_date": None,
                 "rationale": None,
                 "note": (
-                    "相位平均的「中位净值」口径是各相位合成中位曲线，不对应单一账户，"
+                    f"相位平均的「{PHASE_MODE_LABELS[return_mode]}」口径是各相位合成曲线，不对应单一账户，"
                     "因此不提供次日交易建议（成交明细为代表性相位）。"
                     "需要次日建议请把收益口径改为「多数投票」。"
                 ),
                 "vote_summary": vote_summary,
             }
             task.log(
-                "📌 次日建议：中位净值口径为合成曲线，不提供次日建议"
+                f"📌 次日建议：{PHASE_MODE_LABELS[return_mode]}口径为合成曲线，不提供次日建议"
                 "（如需建议请把收益口径改为「多数投票」）"
             )
         else:
@@ -4118,8 +4127,7 @@ class WebService:
                 report_path,
                 title=(
                     f"回测报告 - {strategy_label}"
-                    f"（相位平均 × {n} · "
-                    f"{'多数投票' if return_mode == 'vote' else '中位净值'}）"
+                    f"（相位平均 × {n} · {PHASE_MODE_LABELS[return_mode]}）"
                 ),
                 benchmarks=phase_benchmarks,
                 next_plan=next_trade,
@@ -4138,9 +4146,7 @@ class WebService:
                 "phase_average": True,
                 "phase_count": n,
                 "phase_return_mode": return_mode,
-                "phase_return_mode_label": (
-                    "多数投票" if return_mode == "vote" else "中位净值"
-                ),
+                "phase_return_mode_label": PHASE_MODE_LABELS[return_mode],
                 "rebalance_days": rebalance_days,
                 "universe": list(cfg.universe),
                 "generated_at": _now(),

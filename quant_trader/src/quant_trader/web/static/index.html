@@ -626,13 +626,14 @@
                   </label>
                   <label class="field inline-field">
                     <span>收益口径</span>
-                    <select id="cfgPhaseReturnMode" disabled title="中位净值：取各相位收益中位数；多数投票：只执行超过半数相位支持的信号">
+                    <select id="cfgPhaseReturnMode" disabled title="中位净值：取各相位逐日中位数；等权平均：各相位净值逐日取平均（等价 N 个账户合并）；多数投票：只执行超过半数相位支持的信号">
                       <option value="median">中位净值</option>
+                      <option value="mean">等权平均</option>
                       <option value="vote">多数投票</option>
                     </select>
                   </label>
                 </div>
-                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。收益口径可选：中位净值（取各相位合成中位曲线）或多数投票（汇总各相位信号，超过半数支持才执行，更保守但交易更少）。默认跑 rebalance_days 个起点，耗时 ×N。注意：中位净值口径是合成曲线、不对应单一账户，因此不提供次日交易建议；需要次日建议请选「多数投票」。</small>
+                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。收益口径可选：中位净值（逐日取各相位中位数，抗极端）、等权平均（逐日取各相位平均，等价于 N 个子账户合并成一个账户）或多数投票（汇总各相位信号，超过半数支持才执行，更保守但交易更少）。默认跑 rebalance_days 个起点，耗时 ×N。注意：中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议；需要次日建议请选「多数投票」。</small>
               </div>
             </div>
           </div>
