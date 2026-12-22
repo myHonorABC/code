@@ -3848,12 +3848,19 @@ class WebService:
         winrs = sorted(m.win_rate for m in all_metrics)
         trade_counts = sorted(m.trade_count for m in all_metrics)
 
-        # 各相位归一化到起始 1.0，按日期对齐后逐日取中位数；
-        # 只保留所有相位都有数据的区间，避免开头由部分相位拼出假曲线
-        aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1).dropna()
-        if aligned.empty:
-            aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1)
-        # 合成净值：中位口径取逐日中位数，等权平均口径取逐日均值（N 个子账户合并）
+        # 各相位净值归一化到各自起点 1.0 后按日期对齐
+        aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1)
+        if return_mode == "mean":
+            # 资金均分口径：起点较晚的相位在等待期仍持有现金（净值视为 1.0），
+            # 因此起点之前补 1.0、末尾缺失沿用最后净值。只取共同区间会让先启动
+            # 相位的早期收益仅停留在净值水平上、不计入总收益，导致收益被截断。
+            aligned = aligned.apply(lambda column: column.ffill().fillna(1.0))
+        else:
+            # 中位/投票口径只保留所有相位都有数据的区间，避免开头由部分相位拼出假曲线
+            aligned = aligned.dropna()
+            if aligned.empty:
+                aligned = pd.concat([eq / eq.iloc[0] for eq in equity_curves], axis=1)
+        # 合成净值：中位口径取逐日中位数，等权平均口径取逐日均值
         median_equity = aligned.mean(axis=1) if return_mode == "mean" else aligned.median(axis=1)
 
         # 代表相位：收益最接近合成口径的那次回测，其成交明细用于报告与成交类指标，
