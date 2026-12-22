@@ -124,6 +124,9 @@ PREFLIGHT_WORKERS = 8
 #: 相位平均的相位数量上限：每个相位都是一次完整回测，无上限会让任务长期占满线程
 MAX_PHASE_COUNT = 60
 
+#: 基本面陈旧判定：最新财报公告日距回测结束日超过该天数即提示数据可能没跟上
+STALE_FUNDAMENTAL_DAYS = 200
+
 
 #: 成分时间轴文件名前缀 → 指数中文名（离线兜底，优先于在线查询）。
 MEMBERSHIP_PREFIX_NAMES: dict[str, str] = {
@@ -3423,6 +3426,69 @@ class WebService:
                 elif fundamental.get("coverage") == 0:
                     task.log("  最新报告期不含任何回测标的，选股可能失败")
                     warnings.append("最新基本面报告期未覆盖回测标的")
+
+                # 财报新鲜度：最新公告日距回测结束日过远，说明数据没跟上
+                latest_announce: date | None = None
+                try:
+                    stamps = pd.to_datetime(
+                        pd.read_csv(
+                            files[-1],
+                            usecols=["announce_date"],
+                            encoding="utf-8-sig",
+                        )["announce_date"],
+                        errors="coerce",
+                    ).dropna()
+                    if not stamps.empty:
+                        latest_announce = stamps.max().date()
+                except (OSError, ValueError):
+                    latest_announce = None
+                if latest_announce is not None:
+                    fundamental["latest_announce"] = latest_announce.isoformat()
+                    stale_days = (cfg.end_date - latest_announce).days
+                    if stale_days > STALE_FUNDAMENTAL_DAYS:
+                        task.log(
+                            f"  最新财报公告日 {latest_announce}，距回测结束日 {cfg.end_date} "
+                            f"已 {stale_days} 天，基本面因子可能陈旧"
+                        )
+                        warnings.append(f"基本面数据陈旧：最新公告日 {latest_announce}")
+
+                # 回测起点覆盖率：公告次日才可用（PIT），统计起点当日已能看到财报的标的数
+                start_codes: set[str] = set()
+                start_limit = pd.Timestamp(cfg.start_date - timedelta(days=1))
+                for file in files:
+                    period = re.search(r"fundamentals_(\d{4}-\d{2}-\d{2})\.csv$", file.name)
+                    if period and date.fromisoformat(period.group(1)) > cfg.start_date + timedelta(days=120):
+                        # 报告期晚于起点 4 个月以上的文件，公告日不可能落在起点之前
+                        continue
+                    try:
+                        frame = pd.read_csv(
+                            file,
+                            usecols=["code", "announce_date"],
+                            dtype={"code": str},
+                            encoding="utf-8-sig",
+                        )
+                    except (OSError, ValueError):
+                        continue
+                    stamps = pd.to_datetime(frame["announce_date"], errors="coerce")
+                    visible = stamps.notna() & (stamps <= start_limit)
+                    if visible.any():
+                        start_codes.update(
+                            frame.loc[visible, "code"].astype(str).str.zfill(6).tolist()
+                        )
+                pool_codes = {symbol.split(".")[0].zfill(6) for symbol in universe}
+                hit_start = len(start_codes & pool_codes) if pool_codes else len(start_codes)
+                fundamental["start_coverage"] = hit_start
+                if usable and pool_codes:
+                    task.log(
+                        f"  回测起点 {cfg.start_date} 可用财报标的 "
+                        f"{hit_start}/{len(pool_codes)}"
+                    )
+                    if hit_start == 0:
+                        warnings.append("回测起点没有任何标的可用财报，前期可能空仓")
+                    elif hit_start / len(pool_codes) < 0.5:
+                        warnings.append(
+                            f"回测起点财报覆盖不足（{hit_start}/{len(pool_codes)}）"
+                        )
 
         if warnings:
             task.log(f"前置检查提示 {len(warnings)} 条: " + "；".join(warnings))
