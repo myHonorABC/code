@@ -3526,10 +3526,19 @@ function bindTaskDock() {
   tabs.forEach(tab => {
     tab.addEventListener('click', () => activateDockTab(tab.dataset.task));
   });
+  const dock = $('taskDock');
+  if (dock) {
+    // 让 body 的底部留白跟随 dock 实际高度，收起后不再保留大片空白
+    const syncDockSpace = () => {
+      document.documentElement.style.setProperty('--dock-space', `${dock.offsetHeight + 8}px`);
+    };
+    syncDockSpace();
+    if (window.ResizeObserver) new ResizeObserver(syncDockSpace).observe(dock);
+  }
   const closeBtn = $('taskDockClose');
   if (closeBtn) closeBtn.addEventListener('click', () => {
+    if (!dock) return;
     // 折叠：把 dock 收起成只有标题栏；再次点击展开
-    const dock = $('taskDock');
     const collapsed = dock.classList.toggle('collapsed');
     closeBtn.textContent = collapsed ? '▴' : '×';
     closeBtn.title = collapsed ? '展开任务面板' : '收起任务面板';

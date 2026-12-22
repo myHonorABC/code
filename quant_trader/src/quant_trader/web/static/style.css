@@ -743,5 +743,5 @@ td .link { font-weight: 600; }
   max-height: 180px;
 }
 
-/* 让主内容区为底部 dock 留空 */
-body { padding-bottom: 320px; }
+/* 让主内容区为底部 dock 留空：--dock-space 由 JS 按 dock 实际高度写入 */
+body { padding-bottom: var(--dock-space, 190px); }
