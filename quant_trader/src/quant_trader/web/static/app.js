@@ -2263,7 +2263,10 @@ function renderReport(result) {
   const meta = result.meta || {};
   $('reportEmpty').classList.add('hidden');
   $('reportContent').classList.remove('hidden');
-  $('reportTitle').textContent = `回测报告 · ${meta.strategy_label || meta.strategy || '策略'}`;
+  const phaseLabel = meta.phase_average
+    ? ` · 相位平均（${meta.phase_return_mode_label || (meta.phase_return_mode === 'vote' ? '多数投票' : '中位净值')}）`
+    : '';
+  $('reportTitle').textContent = `回测报告 · ${meta.strategy_label || meta.strategy || '策略'}${phaseLabel}`;
   $('reportStrategyTag').textContent = meta.strategy || '—';
   $('reportMeta').textContent = [
     `${meta.start_date || '—'} ~ ${meta.end_date || '—'}`,

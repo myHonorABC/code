@@ -3581,16 +3581,16 @@ class WebService:
             consensus_result = BacktestEngine(
                 vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
             ).run()
-            if consensus_result.snapshots:
-                median_equity = consensus_result.equity_curve
-                representative_trades = list(consensus_result.trades)
-                median_metrics = compute_metrics(
-                    median_equity, representative_trades, cfg.initial_capital
+            if not consensus_result.snapshots:
+                raise RuntimeError(
+                    "多数投票口径：共识组合账户在回测区间内没有可用行情，"
+                    "请检查数据覆盖与回测区间（不会自动降级为中位净值）"
                 )
-            else:
-                consensus_result = None
-                task.log("   共识组合无有效行情，回退中位净值口径")
-                return_mode = "median"
+            median_equity = consensus_result.equity_curve
+            representative_trades = list(consensus_result.trades)
+            median_metrics = compute_metrics(
+                median_equity, representative_trades, cfg.initial_capital
+            )
 
         task.set_progress(0.92, "生成综合报告…")
         task.log(f"=" * 60)
@@ -3795,8 +3795,9 @@ class WebService:
                 representative_trades,
                 report_path,
                 title=(
-                    f"回测报告 - {strategy_label}（相位平均 × {n}"
-                    f"{' · 多数投票' if return_mode == 'vote' else ''}）"
+                    f"回测报告 - {strategy_label}"
+                    f"（相位平均 × {n} · "
+                    f"{'多数投票' if return_mode == 'vote' else '中位净值'}）"
                 ),
                 benchmarks=None,
                 next_plan=next_trade,
@@ -3815,6 +3816,9 @@ class WebService:
                 "phase_average": True,
                 "phase_count": n,
                 "phase_return_mode": return_mode,
+                "phase_return_mode_label": (
+                    "多数投票" if return_mode == "vote" else "中位净值"
+                ),
                 "rebalance_days": rebalance_days,
                 "universe": list(cfg.universe),
                 "generated_at": _now(),
