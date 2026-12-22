@@ -3560,28 +3560,30 @@ class WebService:
             median_equity, representative_trades, cfg.initial_capital
         )
 
-        # ---- 可选口径：多数投票共识组合 ----
-        if return_mode == "vote":
-            # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
-            vote_window = max(1, n - 1)
-            signals = self._consensus_signals(all_results, window_days=vote_window)
-            total_signals = sum(len(items) for items in signals.values())
-            task.log(
-                f"收益口径：多数投票（支持率 > 50%，按 {vote_window} 个交易日窗口聚类）| "
-                f"通过信号 {total_signals} 条 | 覆盖 {len(signals)} 个交易日"
-            )
-            from quant_trader.strategy.consensus import (  # noqa: WPS433
-                ConsensusVoteStrategy,
-            )
+        # ---- 共识组合账户：投票口径净值和次日建议都基于它 ----
+        # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
+        vote_window = max(1, n - 1)
+        signals = self._consensus_signals(all_results, window_days=vote_window)
+        total_signals = sum(len(items) for items in signals.values())
+        task.log(
+            f"共识信号：{total_signals} 条 | 覆盖 {len(signals)} 个交易日 | "
+            f"支持率 > 50%，按 {vote_window} 个交易日窗口聚类"
+        )
+        from quant_trader.strategy.consensus import (  # noqa: WPS433
+            ConsensusVoteStrategy,
+        )
 
-            vote_cfg = cfg.model_copy(update={"warmup_days": 0})
-            vote_engine = BacktestEngine(
-                vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
-            )
-            vote_result = vote_engine.run()
-            if vote_result.snapshots:
-                median_equity = vote_result.equity_curve
-                representative_trades = list(vote_result.trades)
+        vote_cfg = cfg.model_copy(update={"warmup_days": 0})
+        consensus_result = BacktestEngine(
+            vote_cfg, strategy=ConsensusVoteStrategy(signals), calendar=calendar
+        ).run()
+        if not consensus_result.snapshots:
+            consensus_result = None
+            task.log("   共识组合无有效行情，次日建议退化为空仓位")
+        if return_mode == "vote":
+            if consensus_result is not None:
+                median_equity = consensus_result.equity_curve
+                representative_trades = list(consensus_result.trades)
                 median_metrics = compute_metrics(
                     median_equity, representative_trades, cfg.initial_capital
                 )
@@ -3673,10 +3675,10 @@ class WebService:
             ),
         }
 
-        # ---------- next_trade：多数投票机制 ----------
-        # 遍历所有相位的 result.pending_orders，统计每个建议的支持率。
-        # 好处：不靠单一相位的 pending_orders（起点选哪天是随机的），
-        # 而是把所有相位的交易建议聚合起来，展示"这一天有多大概率应该操作"。
+        # ---------- next_trade：共识组合账户最后一日仍未撮合的委托 ----------
+        # 相位起点不同，各相位的最后一天落在调仓周期内的不同位置：按「同一天」统计
+        # 支持率时只有 1/N 个相位会发单，永远无法过半。因此建议直接取共识组合账户的
+        # 待执行委托（与投票口径净值曲线同源，数量/参考价齐全），相位统计仅作参考。
         from collections import Counter
 
         total_phases = len(all_results)
@@ -3692,90 +3694,59 @@ class WebService:
                 continue
             rebalance_phases += 1
             for order in orders:
-                symbol = order.symbol
                 if order.side.value == "buy":
-                    buy_votes[symbol] += 1
+                    buy_votes[order.symbol] += 1
                 else:
-                    sell_votes[symbol] += 1
+                    sell_votes[order.symbol] += 1
 
-        vote_threshold = 0.5  # 支持率 > 50% 才采纳
-        buy_decisions = [
-            (sym, cnt / total_phases)
-            for sym, cnt in buy_votes.items()
-            if cnt / total_phases > vote_threshold
-        ]
-        sell_decisions = [
-            (sym, cnt / total_phases)
-            for sym, cnt in sell_votes.items()
-            if cnt / total_phases > vote_threshold
-        ]
-        buy_decisions.sort(key=lambda x: -x[1])
-        sell_decisions.sort(key=lambda x: -x[1])
-
-        # 从任意一个有 pending_orders 的相位拿 trade_date / signal_date
-        sample_plan = None
-        for result in all_results:
-            if result.pending_orders:
-                sample_plan = build_next_trade_plan(result, calendar=calendar)
-                break
-
-        # 构造 trades 列表（多数通过的建议）
-        trades_list: list[dict[str, Any]] = []
-        for sym, support in buy_decisions:
-            trades_list.append({
-                "symbol": sym, "side": "buy",
-                "quantity": None,
-                "support_rate": round(support, 3),
-                "vote_count": buy_votes[sym],
-            })
-        for sym, support in sell_decisions:
-            trades_list.append({
-                "symbol": sym, "side": "sell",
-                "quantity": None,
-                "support_rate": round(support, 3),
-                "vote_count": sell_votes[sym],
-            })
-
+        plan = (
+            build_next_trade_plan(consensus_result, calendar=calendar)
+            if consensus_result is not None
+            else {}
+        )
         market_rebalance_rate = rebalance_phases / total_phases if total_phases > 0 else 0
 
         next_trade: dict[str, Any] = {
-            "mode": "majority_vote",
-            "signal_date": (sample_plan or {}).get("signal_date") or cfg.end_date.isoformat(),
-            "trade_date": (sample_plan or {}).get("trade_date"),
-            "execution": (sample_plan or {}).get("execution"),
-            "trades": trades_list,
+            "mode": "consensus_account",
+            "signal_date": plan.get("signal_date") or cfg.end_date.isoformat(),
+            "trade_date": plan.get("trade_date"),
+            "execution": plan.get("execution"),
+            "trades": plan.get("trades") or [],
             "rationale": None,
-            "note": None,
-            # 投票详情（前端展示用）
+            "note": (
+                "来自多数相位共识组合账户（支持率 > 50%，按调仓错峰窗口聚类），"
+                "与「多数投票」收益口径同源；非调仓日给出观望即正确结论。"
+            ),
+            # 相位投票详情（参考用）
             "vote_summary": {
                 "total_phases": total_phases,
                 "rebalance_phases": rebalance_phases,
                 "non_rebalance_phases": non_rebalance_phases,
                 "market_rebalance_rate": round(market_rebalance_rate, 3),
-                "vote_threshold": vote_threshold,
+                "vote_threshold": 0.5,
                 "buy_votes": {s: c for s, c in buy_votes.most_common()},
                 "sell_votes": {s: c for s, c in sell_votes.most_common()},
             },
         }
 
         task.log(
-            f"📌 多数投票 next_trade: 共 {total_phases} 个相位，"
-            f"调仓日相位 {rebalance_phases} 个，非调仓日 {non_rebalance_phases} 个"
+            f"📌 次日建议（共识组合）: {len(next_trade['trades'])} 笔 | "
+            f"最后一日调仓的相位 {rebalance_phases}/{total_phases}"
         )
         task.log(f"   大盘调仓率 {market_rebalance_rate:.0%}（越高越应操作）")
-        if buy_decisions:
+        for item in next_trade["trades"]:
             task.log(
-                f"   买: {', '.join(f'{s}({r:.0%})' for s, r in buy_decisions)}"
+                f"   {item['side']} {item['symbol']} {item['quantity']} 股 "
+                f"参考价 {item.get('reference_price')}"
             )
-        if sell_decisions:
-            task.log(
-                f"   卖: {', '.join(f'{s}({r:.0%})' for s, r in sell_decisions)}"
-            )
-        if not buy_decisions and not sell_decisions:
-            if non_rebalance_phases > rebalance_phases:
-                task.log("   结论：多数相位最后一天非调仓日，建议今日观望")
-            else:
-                task.log("   结论：有调仓但无单一标的获得多数支持，建议观望")
+        if not next_trade["trades"]:
+            task.log("   共识组合最后一日无待执行委托：建议观望")
+            if signals:
+                last_signal_day = max(signals)
+                task.log(
+                    f"   最近一次共识调仓：{last_signal_day} 共 {len(signals[last_signal_day])} 条"
+                    f"（已按下一交易日开盘在回测内执行）"
+                )
 
         out = {
             "meta": {
