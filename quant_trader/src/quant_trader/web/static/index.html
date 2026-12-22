@@ -670,6 +670,17 @@
           </div>
         </div>
 
+        <div class="card preflight-card" id="preflightCard" hidden>
+          <div class="card-head">
+            <div><h2>数据体检提示</h2><p class="sub" id="preflightSummary"></p></div>
+          </div>
+          <ul class="doc-list" id="preflightWarnings"></ul>
+          <details id="preflightDetailsWrap" hidden>
+            <summary>展开缺失明细</summary>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>类别</th><th>标的</th><th>原因</th></tr></thead><tbody id="preflightDetails"></tbody></table></div>
+          </details>
+        </div>
+
         <div class="metric-grid" id="metricGrid"></div>
 
         <div class="chart-grid">

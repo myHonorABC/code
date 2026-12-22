@@ -2283,9 +2283,61 @@ function renderReport(result) {
     link.classList.add('hidden');
   }
   renderMetrics(result.metrics || {});
+  renderPreflight(result.preflight || {});
   renderNextTrades(result.next_trade || {});
   renderTrades(result.trades || []);
   window.requestAnimationFrame(() => drawReportCharts(result));
+}
+
+/* 数据体检：把行情/基本面缺失与告警展示在报告页，完整日志仍在任务面板 */
+function renderPreflight(preflight) {
+  const card = $('preflightCard');
+  if (!card) return;
+  const warnings = preflight.warnings || [];
+  const market = preflight.market || {};
+  const fundamental = preflight.fundamental || {};
+  const rows = [];
+  Object.entries(market.details || {}).forEach(([symbol, reason]) => {
+    rows.push(['行情', symbol, reason]);
+  });
+  (fundamental.missing_at_start || []).forEach((item) => {
+    rows.push(['基本面', item.symbol, item.reason]);
+  });
+  (fundamental.missing_in_latest || []).forEach((symbol) => {
+    rows.push(['基本面', symbol, '最新报告期未收录']);
+  });
+
+  if (!warnings.length && !rows.length) {
+    card.hidden = true;
+    $('preflightWarnings').innerHTML = '';
+    $('preflightDetailsWrap').hidden = true;
+    return;
+  }
+
+  card.hidden = false;
+  $('preflightWarnings').innerHTML = warnings.length
+    ? warnings.map((item) => `<li>${escapeHtml(item)}</li>`).join('')
+    : '<li>未发现数据覆盖问题，以下为明细</li>';
+  $('preflightSummary').textContent = warnings.length
+    ? `${warnings.length} 条提示${rows.length ? '，可展开缺失明细' : ''}；完整日志见任务面板`
+    : '数据覆盖正常';
+
+  const detailsWrap = $('preflightDetailsWrap');
+  if (!rows.length) {
+    detailsWrap.hidden = true;
+    $('preflightDetails').innerHTML = '';
+    return;
+  }
+  const limit = 60;
+  const body = rows
+    .slice(0, limit)
+    .map(([kind, symbol, reason]) => `<tr><td>${escapeHtml(kind)}</td><td>${escapeHtml(symbol)}</td><td>${escapeHtml(reason)}</td></tr>`)
+    .join('');
+  const more = rows.length > limit
+    ? `<tr><td colspan="3">其余 ${rows.length - limit} 只见任务日志</td></tr>`
+    : '';
+  detailsWrap.hidden = false;
+  $('preflightDetails').innerHTML = body + more;
 }
 
 function renderMetrics(metrics) {

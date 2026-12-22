@@ -43,7 +43,11 @@ from quant_trader.data.fundamentals_fetch import (
 )
 from quant_trader.data.sources import get_data_source
 from quant_trader.data.trade_calendar import TradeCalendar
-from quant_trader.engine.engine import BacktestEngine, validate_backtest_window
+from quant_trader.engine.engine import (
+    DEFAULT_TIMING_INDEX,
+    BacktestEngine,
+    validate_backtest_window,
+)
 from quant_trader.paper.session import PaperSessionManager
 from quant_trader.strategy import get_strategy  # noqa: F401  触发内置策略注册
 from quant_trader.strategy.base import _REGISTRY
@@ -3425,7 +3429,11 @@ class WebService:
         bench_codes: list[str] = []
         for code in [cfg.benchmark, *(cfg.benchmarks or []), str(params.get("index_symbol") or "")]:
             code = str(code or "").strip()
-            if code and code.lower() != "auto" and code not in bench_codes:
+            if code.lower() == "auto":
+                # 与引擎 resolve_timing_index 一致：auto 实际使用沪深300
+                code = DEFAULT_TIMING_INDEX
+                task.log(f"择时指数 auto 解析为 {code}，一并参加体检")
+            if code and code not in bench_codes:
                 bench_codes.append(code)
         bench_detail: dict[str, str] = {}
         bench_state: dict[str, str] = {}
