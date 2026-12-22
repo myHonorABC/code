@@ -238,11 +238,13 @@ a:hover { text-decoration: underline; }
 .modal-mask {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  /* 必须高于底部任务面板（.task-dock 的 z-index: 500），否则弹窗会被盖住 */
+  z-index: 1200;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
+  overflow-y: auto;
   background: rgba(15, 23, 42, 0.45);
 }
 .modal-card {
