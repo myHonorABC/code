@@ -3711,6 +3711,32 @@ class WebService:
                                 "明细见任务日志）"
                             )
 
+        # 单票上限会压低总仓位：weight/max_positions 超过 max_position_pct × N 时，
+        # 目标仓位根本落不下去（例如 3 只等权 + 单票 20% 上限只能投 60%），
+        # 这里提前算出来提示，避免把「半仓运行」误读成策略变差
+        params = cfg.strategy_params or {}
+        hold_count = next(
+            (int(params[key]) for key in ("top_n", "max_positions", "holdings", "position_count")
+             if params.get(key)),
+            0,
+        )
+        target_weight = float(params.get("weight") or cfg.risk.max_total_position_pct or 0.0)
+        if hold_count > 0 and target_weight > 0:
+            per_position = target_weight / hold_count
+            if per_position > cfg.risk.max_position_pct + 1e-9:
+                effective = min(
+                    hold_count * cfg.risk.max_position_pct, cfg.risk.max_total_position_pct
+                )
+                warnings.append(
+                    f"目标仓位 {target_weight:.0%} 等权分给 {hold_count} 只时每只需 {per_position:.1%}，"
+                    f"超过单票上限 {cfg.risk.max_position_pct:.0%}，实际仓位将被压到约 {effective:.0%}"
+                    "（需提高 max_position_pct 或减少持仓数才能落到目标仓位）"
+                )
+                task.log(
+                    f"⚠️ 仓位校验：{hold_count} 只等权 × 单票上限 {cfg.risk.max_position_pct:.0%} "
+                    f"= 最多 {effective:.0%} 仓位，低于目标 {target_weight:.0%}"
+                )
+
         if warnings:
             task.log(f"前置检查提示 {len(warnings)} 条: " + "；".join(warnings))
         else:
