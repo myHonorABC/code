@@ -3600,34 +3600,13 @@ class WebService:
         task.log(f"   所有起点年化: {', '.join(f'{a:.1%}' for a in annuals)}")
         task.log(f"=" * 60)
 
-        # 用中位数 equity 生成报告
+        # 报告在算出次日建议后才生成（见下方），保证报告里能带上建议表
         calendar = TradeCalendar(cfg.data.cache_dir)
         drawdown = median_equity / median_equity.cummax() - 1.0
         strategy_label = next(
             (meta["label"] for meta in STRATEGY_META if meta["name"] == cfg.strategy),
             cfg.strategy,
         )
-
-        task.set_progress(0.95, "生成 HTML 报告…")
-        report_dir = self.resolve_path(cfg.report_dir)
-        report_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"report_{cfg.strategy}_phaseavg_{datetime.now():%Y%m%d_%H%M%S}.html"
-        report_path = report_dir / filename
-        with self._plot_lock:
-            generate_report(
-                median_metrics,
-                median_equity,
-                representative_trades,
-                report_path,
-                title=(
-                    f"回测报告 - {strategy_label}（相位平均 × {n}"
-                    f"{' · 多数投票' if return_mode == 'vote' else ''}）"
-                ),
-                benchmarks=None,
-                next_plan=None,
-            )
-        self.register_report(report_path)
-        task.log(f"报告已生成: {report_path}")
 
         trades = [
             {
@@ -3705,13 +3684,41 @@ class WebService:
             else {}
         )
         market_rebalance_rate = rebalance_phases / total_phases if total_phases > 0 else 0
+        last_signal_day = max(signals) if signals else None
+        pending = list(plan.get("trades") or [])
+        for item in pending:
+            item.setdefault("signal_date", plan.get("signal_date") or cfg.end_date.isoformat())
+        execution = plan.get("execution")
+        if not pending and last_signal_day is not None:
+            # 非共识调仓日：把最近一次共识调仓列出来供参考（已在回测内执行）
+            pending = [
+                {
+                    "symbol": symbol,
+                    "side": side,
+                    "quantity": quantity,
+                    "order_type": "market",
+                    "reference_price": None,
+                    "limit_price": None,
+                    "amount": None,
+                    "reason": "共识信号（已在回测内执行）",
+                    "signal_date": last_signal_day.isoformat(),
+                }
+                for symbol, side, quantity in signals[last_signal_day]
+            ]
+            execution = (
+                f"次日无待执行委托；下表为最近一次共识调仓（{last_signal_day}），"
+                "已于回测内按下一交易日开盘执行，仅供参考"
+            )
 
         next_trade: dict[str, Any] = {
             "mode": "consensus_account",
             "signal_date": plan.get("signal_date") or cfg.end_date.isoformat(),
-            "trade_date": plan.get("trade_date"),
-            "execution": plan.get("execution"),
-            "trades": plan.get("trades") or [],
+            "trade_date": plan.get("trade_date") if plan.get("trades") else None,
+            "execution": execution,
+            "trades": pending,
+            "last_rebalance_date": (
+                last_signal_day.isoformat() if last_signal_day is not None else None
+            ),
             "rationale": None,
             "note": (
                 "来自多数相位共识组合账户（支持率 > 50%，按调仓错峰窗口聚类），"
@@ -3729,24 +3736,45 @@ class WebService:
             },
         }
 
+        pending_count = len(plan.get("trades") or [])
         task.log(
-            f"📌 次日建议（共识组合）: {len(next_trade['trades'])} 笔 | "
+            f"📌 次日建议（共识组合）: 待执行 {pending_count} 笔 | "
             f"最后一日调仓的相位 {rebalance_phases}/{total_phases}"
         )
         task.log(f"   大盘调仓率 {market_rebalance_rate:.0%}（越高越应操作）")
-        for item in next_trade["trades"]:
+        for item in plan.get("trades") or []:
             task.log(
                 f"   {item['side']} {item['symbol']} {item['quantity']} 股 "
                 f"参考价 {item.get('reference_price')}"
             )
-        if not next_trade["trades"]:
+        if pending_count == 0:
             task.log("   共识组合最后一日无待执行委托：建议观望")
-            if signals:
-                last_signal_day = max(signals)
+            if last_signal_day is not None:
                 task.log(
                     f"   最近一次共识调仓：{last_signal_day} 共 {len(signals[last_signal_day])} 条"
                     f"（已按下一交易日开盘在回测内执行）"
                 )
+
+        task.set_progress(0.95, "生成 HTML 报告…")
+        report_dir = self.resolve_path(cfg.report_dir)
+        report_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"report_{cfg.strategy}_phaseavg_{datetime.now():%Y%m%d_%H%M%S}.html"
+        report_path = report_dir / filename
+        with self._plot_lock:
+            generate_report(
+                median_metrics,
+                median_equity,
+                representative_trades,
+                report_path,
+                title=(
+                    f"回测报告 - {strategy_label}（相位平均 × {n}"
+                    f"{' · 多数投票' if return_mode == 'vote' else ''}）"
+                ),
+                benchmarks=None,
+                next_plan=next_trade,
+            )
+        self.register_report(report_path)
+        task.log(f"报告已生成: {report_path}")
 
         out = {
             "meta": {

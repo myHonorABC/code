@@ -72,13 +72,14 @@
     <div class="scroll">
       <table>
         <thead>
-          <tr><th>标的</th><th>方向</th><th>类型</th><th>数量</th><th>参考价</th><th>预计金额</th><th>原因</th></tr>
+          <tr><th>标的</th><th>方向</th><th>调仓日</th><th>类型</th><th>数量</th><th>参考价</th><th>预计金额</th><th>原因</th></tr>
         </thead>
         <tbody>
           {% for t in next_plan.trades %}
           <tr>
             <td>{{ t.symbol }}</td>
             <td>{{ '买入' if t.side == 'buy' else '卖出' }}</td>
+            <td>{{ t.signal_date or next_plan.last_rebalance_date or next_plan.signal_date }}</td>
             <td>{{ '市价' if t.order_type == 'market' else '限价' }}</td>
             <td>{{ t.quantity }}</td>
             <td>{{ '%.3f' | format(t.reference_price) if t.reference_price is not none else '—' }}</td>

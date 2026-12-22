@@ -2313,6 +2313,7 @@ function renderNextTrades(plan) {
   const parts = [];
   if (plan.trade_date) parts.push(`预计交易日 ${plan.trade_date}`);
   if (plan.signal_date) parts.push(`信号日 ${plan.signal_date}`);
+  if (plan.last_rebalance_date) parts.push(`最近调仓 ${plan.last_rebalance_date}`);
   parts.push(`共 ${trades.length} 笔`);
   if (plan.execution) parts.push(plan.execution);
   summary.textContent = parts.join(' · ');
@@ -2320,11 +2321,13 @@ function renderNextTrades(plan) {
     .map((trade) => {
       const isBuy = trade.side === 'buy';
       const typeText = trade.order_type === 'limit' ? '限价' : '市价';
+      const tradeDay = trade.signal_date || plan.last_rebalance_date || plan.signal_date || '—';
       const reference = trade.reference_price == null ? '—' : fmtNumber(trade.reference_price, 3);
       const amount = trade.amount == null ? '—' : fmtNumber(trade.amount, 2);
       return `<tr>
         <td>${escapeHtml(trade.symbol)}</td>
         <td><span class="side ${isBuy ? 'buy' : 'sell'}">${isBuy ? '买入' : '卖出'}</span></td>
+        <td>${escapeHtml(tradeDay)}</td>
         <td>${typeText}</td>
         <td class="num">${fmtNumber(trade.quantity, 0)}</td>
         <td class="num">${reference}</td>
@@ -2334,7 +2337,7 @@ function renderNextTrades(plan) {
     })
     .join('');
   wrap.innerHTML = `<table>
-    <thead><tr><th>标的</th><th>方向</th><th>类型</th><th>数量</th><th>参考价</th><th>预计金额</th><th>原因</th></tr></thead>
+    <thead><tr><th>标的</th><th>方向</th><th>调仓日</th><th>类型</th><th>数量</th><th>参考价</th><th>预计金额</th><th>原因</th></tr></thead>
     <tbody>${body}</tbody>
   </table>`;
 }
