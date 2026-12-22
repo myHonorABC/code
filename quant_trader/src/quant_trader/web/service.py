@@ -3445,7 +3445,11 @@ class WebService:
         # 先 pop 控制参数（不属于 BacktestConfig 的字段）
         phase_average = bool(payload.pop("phase_average", False))
         phase_count = int(payload.pop("phase_count", 0) or 0)
-        return_mode = str(payload.pop("phase_return_mode", "median") or "median").lower()
+        return_mode = str(payload.pop("phase_return_mode", "median") or "median").strip().lower()
+        if return_mode not in {"median", "vote"}:
+            raise ValueError(
+                f"phase_return_mode 只支持 median 或 vote，收到 {return_mode!r}"
+            )
 
         if phase_average:
             return self._run_backtest_phase_average(payload, task, phase_count, return_mode)
