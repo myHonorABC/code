@@ -3320,6 +3320,19 @@ class WebService:
         """
 
         universe = list(cfg.universe)
+        if not universe and cfg.membership_file:
+            # 动态成分池配置里 universe 为空，体检要按成分时间轴的并集展开，否则是空转
+            name = Path(cfg.membership_file).name
+            try:
+                raw = json.loads(
+                    self.resolve_path(cfg.membership_file).read_text(encoding="utf-8")
+                )
+                universe = sorted(
+                    {symbol for symbols in raw.values() for symbol in symbols}
+                )
+                task.log(f"体检标的：动态成分池 {name} 并集 {len(universe)} 只")
+            except (OSError, ValueError, AttributeError):
+                task.log(f"体检标的：成分时间轴 {name} 无法解析，跳过行情体检")
         cache = DataCache(self.resolve_path(cfg.data.cache_dir))
         full: list[str] = []
         partial: list[str] = []
@@ -3395,6 +3408,44 @@ class WebService:
 
         meta = next((item for item in STRATEGY_META if item["name"] == cfg.strategy), None)
         params = cfg.strategy_params or {}
+
+        # 基准与择时指数：缺行情会导致报告没有对比曲线，依赖指数的过滤器也会静默失效
+        def _candidates(code: str) -> list[str]:
+            code = code.strip().upper()
+            if "." in code:
+                return [code]
+            if code.startswith("000"):
+                return [f"{code}.SH", code]
+            if code.startswith("399"):
+                return [f"{code}.SZ", code]
+            if code.startswith("899"):
+                return [f"{code}.BJ", code]
+            return [code]
+
+        bench_codes: list[str] = []
+        for code in [cfg.benchmark, *(cfg.benchmarks or []), str(params.get("index_symbol") or "")]:
+            code = str(code or "").strip()
+            if code and code.lower() != "auto" and code not in bench_codes:
+                bench_codes.append(code)
+        bench_detail: dict[str, str] = {}
+        bench_state: dict[str, str] = {}
+        for code in bench_codes:
+            kind, reason = "empty", "无本地缓存文件"
+            for candidate in _candidates(code):
+                kind, _, reason = _inspect(candidate)
+                if kind != "empty":
+                    break
+            bench_state[code] = kind
+            bench_detail[code] = reason
+            if kind == "empty":
+                task.log(f"  基准/指数 {code} 缺少区间行情：{reason}")
+                warnings.append(f"基准/指数 {code} 缺少区间行情（报告无对比基准，指数过滤可能失效）")
+            elif kind == "partial":
+                task.log(f"  基准/指数 {code} 行情覆盖不全：{reason}")
+                warnings.append(f"基准/指数 {code} 行情覆盖不完整（{reason}）")
+        if bench_codes and all(state == "full" for state in bench_state.values()):
+            task.log(f"基准/指数体检: {len(bench_codes)} 个代码区间行情齐全")
+
         needs_fund = any(
             param.get("name") == "fundamental_dir" for param in (meta or {}).get("params", [])
         )
@@ -3632,6 +3683,9 @@ class WebService:
             task.log("相位平均：可用起点不足 2 个，降级为单次回测")
             return self._run_backtest_core(cfg, task)
 
+        task.set_progress(0.03, "前置检查数据完整性…")
+        preflight = self._preflight_backtest(cfg, task)
+
         task.log(f"=" * 60)
         task.log(f"🔄 稳健评估（相位平均模式）")
         task.log(f"   策略 {cfg.strategy} | rebalance_days={rebalance_days}")
@@ -3649,8 +3703,7 @@ class WebService:
                              f"相位 {idx+1}/{len(start_date_set)} 起点 {start_day}")
             sub_cfg = cfg.model_copy(update={"start_date": start_day})
             try:
-                sub_cal = TradeCalendar(cfg.data.cache_dir)
-                engine = BacktestEngine(sub_cfg, calendar=sub_cal)
+                engine = BacktestEngine(sub_cfg, calendar=calendar)
                 result = engine.run()
                 if not result.snapshots:
                     task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 无行情，跳过")
@@ -3744,7 +3797,6 @@ class WebService:
         task.log(f"=" * 60)
 
         # 报告在算出次日建议后才生成（见下方），保证报告里能带上建议表
-        calendar = TradeCalendar(cfg.data.cache_dir)
         drawdown = median_equity / median_equity.cummax() - 1.0
         strategy_label = next(
             (meta["label"] for meta in STRATEGY_META if meta["name"] == cfg.strategy),
@@ -3971,7 +4023,7 @@ class WebService:
             "benchmarks": [],
             "trades": trades,
             "next_trade": next_trade,
-            "preflight": {"warnings": []},
+            "preflight": preflight,
             "report": {"name": filename, "path": str(report_path)},
         }
         task.set_progress(1.0, "相位平均回测完成")
