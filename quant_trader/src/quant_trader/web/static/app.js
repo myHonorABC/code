@@ -3528,9 +3528,11 @@ function bindTaskDock() {
   });
   const closeBtn = $('taskDockClose');
   if (closeBtn) closeBtn.addEventListener('click', () => {
-    // 折叠：把 dock 高度收成只有 header
+    // 折叠：把 dock 收起成只有标题栏；再次点击展开
     const dock = $('taskDock');
-    dock.classList.toggle('collapsed');
+    const collapsed = dock.classList.toggle('collapsed');
+    closeBtn.textContent = collapsed ? '▴' : '×';
+    closeBtn.title = collapsed ? '展开任务面板' : '收起任务面板';
   });
 }
 

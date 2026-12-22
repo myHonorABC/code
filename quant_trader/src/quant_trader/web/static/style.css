@@ -728,6 +728,8 @@ td .link { font-weight: 600; }
   line-height: 1;
 }
 .task-dock-close:hover { color: var(--text); }
+/* 「×」折叠任务面板：只保留标题栏，内容区隐藏（再次点击展开） */
+.task-dock.collapsed .task-dock-body { display: none; }
 
 .task-dock-body {
   border: none !important;
