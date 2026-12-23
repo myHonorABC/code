@@ -1967,7 +1967,9 @@ class WebService:
                     default_label = membership_file_label(path.stem)
 
                 # --- 预热覆盖率（通用：基于并集 symbols 最早日期前推 400 自然日）---
-                coverage_info = self._compute_coverage_raw(raw, symbols, store, warmup_days=400)
+                coverage_info = self._compute_coverage_raw(
+                    raw, symbols, store, warmup_days=400, cache_dir=cache_dir
+                )
 
                 items.append(
                     {
@@ -1999,6 +2001,7 @@ class WebService:
         store: dict,
         warmup_days: int = 400,
         adjust: str = "qfq",
+        cache_dir: Path | None = None,
     ) -> dict[str, Any]:
         """通用：基于 membership JSON + union symbols 计算预热区间覆盖率。"""
         from datetime import timedelta
@@ -2028,6 +2031,33 @@ class WebService:
             code = bare
             ckey = f"{code}_{exchange}_{adjust}_xueqiu.parquet"
             entry = store.get(ckey)
+            # 覆盖率记录可能与缓存文件不同步（批量写入没落记录、记录被重建、文件被外部改写）：
+            # 一旦 mtime 对不上就直接读文件头尾重建区间，避免把「本地有数据」误报成缺失
+            if cache_dir is not None:
+                file_path = Path(cache_dir) / ckey
+                if file_path.exists():
+                    try:
+                        file_mtime = file_path.stat().st_mtime
+                    except OSError:
+                        file_mtime = None
+                    stale = (
+                        entry is None
+                        or abs(float(entry.get("mtime") or 0.0) - (file_mtime or 0.0)) > 1e-6
+                    )
+                    if stale and file_mtime is not None:
+                        try:
+                            stamps = pd.read_parquet(file_path, columns=["datetime"])["datetime"]
+                        except Exception:  # noqa: BLE001 - 读不出来就沿用旧记录
+                            stamps = None
+                        if stamps is not None and len(stamps):
+                            entry = {
+                                "ranges": [[
+                                    stamps.min().date().isoformat(),
+                                    stamps.max().date().isoformat(),
+                                ]],
+                                "mtime": file_mtime,
+                            }
+                            store[ckey] = entry
             hit = False
             local_first: str = "—"
             local_last: str = "—"
@@ -2999,7 +3029,9 @@ class WebService:
         symbols = sorted({s for values in payload.values() if isinstance(values, list) for s in values})
         cache_dir = self.resolve_path("data_cache")
         store = _coverage_store(cache_dir)
-        result = self._compute_coverage_raw(payload, symbols, store, warmup_days, adjust)
+        result = self._compute_coverage_raw(
+            payload, symbols, store, warmup_days, adjust, cache_dir=cache_dir
+        )
         result["adjust"] = adjust
         result["source"] = "xueqiu"
         return result

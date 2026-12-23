@@ -176,6 +176,10 @@ class DataCache:
                 spans = [(cached_start, cached_end), *consulted]
                 if _hull_covers(spans, start, end):
                     self.mark_coverage(path, start, end)
+            else:
+                # 本地已覆盖请求区间、本次没有回源：仍按文件实际区间补记一次，
+                # 否则覆盖率统计会把「文件早就完整」的标的当成无缓存记录
+                self.mark_coverage(path, cached_start, cached_end)
 
         merged = pd.DataFrame()
         if path.exists():
