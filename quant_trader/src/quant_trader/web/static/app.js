@@ -428,6 +428,8 @@ function bindEvents() {
     syncStrategyIndexSymbol();
     applyStrategyPhaseDefault($('cfgStrategy').value);
   });
+  $('cfgPhaseAverage').addEventListener('change', syncPhaseInputsState);
+  $('cfgPhaseReturnMode').addEventListener('change', syncVoteThresholdState);
   $('tradeSearch').addEventListener('input', () => renderTrades(state.trades));
   $('gotoConfigBtn').addEventListener('click', () => switchTab('config'));
 
@@ -554,7 +556,6 @@ function populateConfig(config) {
   $('cfgPhaseAverage').checked = Boolean(config.phase_average);
   setValue('cfgPhaseCount', config.phase_count ?? 10);
   setValue('cfgPhaseReturnMode', config.phase_return_mode || 'vote');
-  syncPhaseInputsState();
 
   const data = config.data || {};
   setValue('cfgSource', data.source || 'xueqiu');
@@ -579,6 +580,8 @@ function populateConfig(config) {
   setValue('cfgVoteThreshold', risk.vote_threshold ?? 0.5);
   setValue('cfgVolTarget', config.portfolio_vol_target);
   setValue('cfgVolWindow', config.vol_window ?? 20);
+  // 放在最后：按相位平均勾选与收益口径锁定/清空那些不生效的输入
+  syncPhaseInputsState();
 }
 
 /* 相位数量/收益口径只在勾选「相位平均」时可用，与勾选框的 onchange 保持一致 */
@@ -586,6 +589,20 @@ function syncPhaseInputsState() {
   const on = $('cfgPhaseAverage').checked;
   $('cfgPhaseCount').disabled = !on;
   $('cfgPhaseReturnMode').disabled = !on;
+  syncVoteThresholdState();
+}
+
+/* 投票支持率阈值只在「相位平均 + 多数投票」下可改，其余情况清空并锁定 */
+function syncVoteThresholdState() {
+  const el = $('cfgVoteThreshold');
+  if (!el) return;
+  const enabled = $('cfgPhaseAverage').checked && valueOf('cfgPhaseReturnMode') === 'vote';
+  el.disabled = !enabled;
+  if (!enabled) {
+    el.value = '';
+    return;
+  }
+  if (!valueOf('cfgVoteThreshold')) el.value = '0.5';
 }
 
 /* 切换策略时把「起点数」带到该策略配置里的默认相位数量（momentum 为 20，其余 10） */
@@ -699,7 +716,10 @@ function collectConfig() {
       drawdown_cooldown_days: numberValue('cfgDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('cfgStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('cfgTakeProfit', { optional: true, label: '个股止盈' }),
-      vote_threshold: numberValue('cfgVoteThreshold', { label: '投票支持率阈值' }),
+      vote_threshold: numberValue('cfgVoteThreshold', {
+        optional: true,
+        label: '投票支持率阈值',
+      }) ?? 0.5,
       
     },
     portfolio_vol_target: numberValue('cfgVolTarget', { optional: true, label: '波动率目标' }),
@@ -1948,9 +1968,10 @@ async function runTask(options) {
   });
 
   card.classList.remove('hidden');
-  // 自动激活对应的 dock tab
+  // 自动激活对应的 dock tab，并把折叠的任务面板展开（无任务时保持折叠）
   const tabKey = card.id.replace('TaskCard', '');
   activateDockTab(tabKey);
+  setDockCollapsed(false);
   messageEl.textContent = '任务已提交，等待执行…';
   badge.textContent = '排队中';
   badge.className = 'task-badge';
@@ -3565,19 +3586,21 @@ function bindTaskDock() {
   const closeBtn = $('taskDockClose');
   if (closeBtn) closeBtn.addEventListener('click', () => {
     if (!dock) return;
-    // 折叠：把 dock 收起成只有标题栏；再次点击展开
-    const collapsed = dock.classList.toggle('collapsed');
+    // 折叠：把 dock 收起成只有标题栏；再次点击展开（展开后与改动前一致，完整显示日志）
+    setDockCollapsed(!dock.classList.contains('collapsed'));
+  });
+}
+
+/* 任务面板折叠状态：收起时只留标题栏，展开时显示进度与完整日志 */
+function setDockCollapsed(collapsed) {
+  const dock = $('taskDock');
+  const closeBtn = $('taskDockClose');
+  if (!dock) return;
+  dock.classList.toggle('collapsed', collapsed);
+  if (closeBtn) {
     closeBtn.textContent = collapsed ? '▴' : '×';
     closeBtn.title = collapsed ? '展开任务面板' : '收起任务面板';
-  });
-  // 日志默认折叠；展开时滚到底部，避免停留在折叠前的旧位置
-  document.querySelectorAll('.console-fold').forEach((fold) => {
-    fold.addEventListener('toggle', () => {
-      if (!fold.open) return;
-      const pre = fold.querySelector('.console');
-      if (pre) pre.scrollTop = pre.scrollHeight;
-    });
-  });
+  }
 }
 
 function activateDockTab(key) {

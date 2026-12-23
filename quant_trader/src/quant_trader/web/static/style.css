@@ -404,25 +404,21 @@ td .link { font-weight: 600; }
   background: linear-gradient(90deg, #3b82f6, #6366f1);
   transition: width 0.25s ease;
 }
-/* 任务日志默认折叠：只显示「运行日志」一行，点击展开 */
-.console-fold { margin-top: 14px; }
-.console-fold > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0;
+/* 卡片顶部的参数说明：风控等卡片把字段注释集中放在这里，字段本身不再挂注释 */
+.card-note {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+}
+.card-note p {
+  margin: 0 0 6px;
   color: var(--muted);
   font-size: 12px;
-  cursor: pointer;
-  user-select: none;
+  line-height: 1.7;
 }
-.console-fold > summary:hover { color: var(--text); }
-.console-fold .console { margin-top: 8px; }
-/* 卡片形态的折叠（模拟交易页「运行日志」）：标题行即 summary */
-.console-fold.console-card-fold { margin-top: 0; padding: 14px 16px; }
-.console-card-fold > summary { display: block; margin-top: 0; }
-.console-card-fold > summary h2 { display: inline; font-size: 15px; color: var(--text); }
-.console-card-fold > summary .sub { display: inline; margin-left: 8px; }
+.card-note p:last-child { margin-bottom: 0; }
 
 .console {
   max-height: 220px;

@@ -534,7 +534,14 @@
             <div class="card-head">
               <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断、个股止损止盈、调出处理与行情预热</p></div>
             </div>
-            <small class="field-hint">回撤熔断填 1.0（默认）表示关闭；启用波动率目标时实际仓位以波动率目标为准（优先于仓位上限）；均值回归（默认 8%）、利弗莫尔（默认 10%）、个股趋势突破（ATR 倍数）自带单笔止损，与下方「个股止损」叠加时以先触发者为准。</small>
+            <div class="card-note">
+              <p>回撤熔断填 1.0（默认）表示关闭；启用波动率目标时实际仓位以波动率目标为准（优先于仓位上限）；均值回归（默认 8%）、利弗莫尔（默认 10%）、个股趋势突破（ATR 倍数）自带单笔止损，与「个股止损」叠加时以先触发者为准。</p>
+              <p>买单延迟：勾选后同日调仓的买单推迟到卖单成交后提交，成交晚一根 K 线。同日卖买：勾选后买单的总仓位上限扣除待成交卖单市值，模拟卖出资金当日可用于买入。</p>
+              <p>调出处理（动态模式专用）：不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</p>
+              <p>行情预热：回测起点前只加载历史行情，不推进策略、不交易、不计净值，让均线、动量、RSRS 等指标在首日即为有效值，避免「指标未就绪」带来的起点敏感性；0 或关闭则不预热，建议 400 天以覆盖常见指标窗口。</p>
+              <p>稳健评估：在连续交易日上跑多次回测摊平起点漂移。起点数填 0 表示按 rebalance_days 自动生成，默认 10（动量策略为 20）。收益口径：多数投票＝汇总各相位信号、支持率超过阈值才执行，与次日建议同源；中位净值＝逐日取各相位中位数，抗极端；等权平均＝逐日取各相位平均，等价 N 个子账户合并。中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议。</p>
+              <p>投票支持率阈值：仅「相位平均 + 多数投票」可改，支持率需高于该比例才采纳信号，0.5 表示过半（20 相位即需 ≥11 票）；其他组合下该参数不生效，输入框锁定为空。</p>
+            </div>
             <div class="form-grid six">
               <label class="field">
                 <span>单票最大仓位</span>
@@ -555,7 +562,6 @@
               <label class="field">
                 <span>投票支持率阈值</span>
                 <input type="number" id="cfgVoteThreshold" step="0.05" min="0" max="1" placeholder="0.5">
-                <small class="field-hint">仅「相位平均 · 多数投票」生效：支持率需高于该比例才采纳信号，0.5 表示过半。</small>
               </label>
               <label class="field">
                 <span>个股止损（可空）</span>
@@ -580,7 +586,6 @@
                     <input type="checkbox" id="cfgDeferBuy">
                     卖单成交后再提交买单
                   </label>
-                  <small class="field-hint">勾选后，同日调仓的买单推迟到卖单成交后提交，成交晚一根 K 线。</small>
                 </div>
               </label>
               <label class="field">
@@ -590,7 +595,6 @@
                     <input type="checkbox" id="cfgRiskAfterSell">
                     仓位校验按卖出后计算
                   </label>
-                  <small class="field-hint">勾选后，买单的总仓位上限扣除待成交卖单市值，模拟卖出资金当日可用于买入。</small>
                 </div>
               </label>
               <div class="field span-2">
@@ -600,7 +604,6 @@
                     <input type="checkbox" id="cfgMembershipForceSell">
                     调出成分次日强制清仓
                   </label>
-                  <small class="field-hint">不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</small>
                 </div>
               </div>
               <div class="field span-2">
@@ -612,33 +615,31 @@
                   </label>
                   <label class="field inline-field">
                     <span>预热天数（自然日）</span>
-                    <input type="number" id="cfgWarmupDays" min="1" step="1" value="400" required title="仅加载历史行情，不推进策略、不交易、不计净值；建议 400 天覆盖均线/动量/RSRS 指标窗口">
+                    <input type="number" id="cfgWarmupDays" min="1" step="1" value="400" required>
                   </label>
                 </div>
-                <small class="field-hint">回测起点前预加载历史行情，让均线、动量、RSRS 等指标在回测首日即为有效值，避免因"指标未就绪"产生起点敏感性。0 或关闭则不预热。</small>
               </div>
 
               <div class="form-row">
                 <span>稳健评估</span>
                 <div class="inline-actions">
                   <label class="inline-check">
-                    <input type="checkbox" id="cfgPhaseAverage" checked onchange="document.getElementById('cfgPhaseCount').disabled=!this.checked;document.getElementById('cfgPhaseReturnMode').disabled=!this.checked">
+                    <input type="checkbox" id="cfgPhaseAverage" checked>
                     相位平均（摊平起点敏感性）
                   </label>
                   <label class="field inline-field">
                     <span>起点数（0=自动）</span>
-                    <input type="number" id="cfgPhaseCount" min="0" step="1" value="10" title="10 = 默认取 10 个连续交易日作为相位起点；0 表示按 rebalance_days 自动生成">
+                    <input type="number" id="cfgPhaseCount" min="0" step="1" value="10">
                   </label>
                   <label class="field inline-field">
                     <span>收益口径</span>
-                    <select id="cfgPhaseReturnMode" title="中位净值：取各相位逐日中位数；等权平均：各相位净值逐日取平均（等价 N 个账户合并）；多数投票：只执行超过半数相位支持的信号（默认）">
+                    <select id="cfgPhaseReturnMode">
                       <option value="median">中位净值</option>
                       <option value="mean">等权平均</option>
                       <option value="vote" selected>多数投票</option>
                     </select>
                   </label>
                 </div>
-                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。默认开启相位平均 + 多数投票，起点数默认 10（动量策略为 20 相位）。收益口径可选：多数投票（默认，汇总各相位信号、超过半数支持才执行，与次日建议同源）、中位净值（逐日取各相位中位数，抗极端）、等权平均（逐日取各相位平均，等价于 N 个子账户合并成一个账户）。注意：中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议。</small>
               </div>
             </div>
           </div>
@@ -1099,12 +1100,12 @@
             <div class="table-wrap tall" id="paperTradesWrap"></div>
           </div>
         </div>
-        <details class="card console-fold console-card-fold">
-          <summary>
-            <div><h2>运行日志</h2><p class="sub">最近 1000 条，点击展开</p></div>
-          </summary>
+        <div class="card">
+          <div class="card-head">
+            <div><h2>运行日志</h2><p class="sub">最近 1000 条</p></div>
+          </div>
           <pre class="console" id="paperConsole"></pre>
-        </details>
+        </div>
       </div>
 
       <div class="card">
@@ -1126,7 +1127,7 @@
 </div>
 
 <!-- 统一任务面板（固定页面底部） -->
-<div class="task-dock" id="taskDock">
+<div class="task-dock collapsed" id="taskDock">
   <div class="task-dock-header">
     <span class="task-dock-title">后台任务</span>
     <div class="task-dock-tabs">
@@ -1137,7 +1138,7 @@
       <button class="task-dock-tab" type="button" data-task="leaderPool">龙头池</button>
       <button class="task-dock-tab" type="button" data-task="paper">模拟盘</button>
     </div>
-    <button class="task-dock-close" type="button" id="taskDockClose">×</button>
+    <button class="task-dock-close" type="button" id="taskDockClose" title="展开任务面板">▴</button>
   </div>
 
   <div class="card task-card task-dock-body" id="downloadTaskCard">
@@ -1149,10 +1150,7 @@
       <span class="task-badge" id="downloadTaskBadge">排队中</span>
     </div>
     <div class="progress"><div class="progress-bar" id="downloadProgress"></div></div>
-    <details class="console-fold">
-      <summary>运行日志</summary>
-      <pre class="console" id="downloadConsole"></pre>
-    </details>
+    <pre class="console" id="downloadConsole"></pre>
   </div>
 
   <div class="card task-card task-dock-body hidden" id="fundTaskCard">
@@ -1164,10 +1162,7 @@
       <span class="task-badge" id="fundTaskBadge">排队中</span>
     </div>
     <div class="progress"><div class="progress-bar" id="fundProgress"></div></div>
-    <details class="console-fold">
-      <summary>运行日志</summary>
-      <pre class="console" id="fundConsole"></pre>
-    </details>
+    <pre class="console" id="fundConsole"></pre>
   </div>
 
   <div class="card task-card task-dock-body hidden" id="backtestTaskCard">
@@ -1179,10 +1174,7 @@
       <span class="task-badge" id="backtestTaskBadge">排队中</span>
     </div>
     <div class="progress"><div class="progress-bar" id="backtestProgress"></div></div>
-    <details class="console-fold">
-      <summary>运行日志</summary>
-      <pre class="console" id="backtestConsole"></pre>
-    </details>
+    <pre class="console" id="backtestConsole"></pre>
   </div>
 
   <div class="card task-card task-dock-body hidden" id="membershipTaskCard">
@@ -1194,10 +1186,7 @@
       <span class="task-badge" id="membershipTaskBadge">排队中</span>
     </div>
     <div class="progress"><div class="progress-bar" id="membershipProgress"></div></div>
-    <details class="console-fold">
-      <summary>运行日志</summary>
-      <pre class="console" id="membershipConsole"></pre>
-    </details>
+    <pre class="console" id="membershipConsole"></pre>
   </div>
 
   <div class="card task-card task-dock-body hidden" id="leaderPoolTaskCard">
@@ -1209,10 +1198,7 @@
       <span class="task-badge" id="leaderPoolTaskBadge">排队中</span>
     </div>
     <div class="progress"><div class="progress-bar" id="leaderPoolProgress"></div></div>
-    <details class="console-fold">
-      <summary>运行日志</summary>
-      <pre class="console" id="leaderPoolConsole"></pre>
-    </details>
+    <pre class="console" id="leaderPoolConsole"></pre>
   </div>
 
   <div class="card task-card task-dock-body hidden" id="paperTaskCard">
@@ -1224,10 +1210,7 @@
       <span class="task-badge" id="paperTaskBadge">排队中</span>
     </div>
     <div class="progress"><div class="progress-bar" id="paperProgress"></div></div>
-    <details class="console-fold">
-      <summary>运行日志</summary>
-      <pre class="console" id="paperConsole"></pre>
-    </details>
+    <pre class="console" id="paperConsole"></pre>
   </div>
 </div>
 
