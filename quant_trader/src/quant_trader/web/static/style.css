@@ -404,6 +404,21 @@ td .link { font-weight: 600; }
   background: linear-gradient(90deg, #3b82f6, #6366f1);
   transition: width 0.25s ease;
 }
+/* 任务日志默认折叠：只显示「运行日志」一行，点击展开 */
+.console-fold { margin-top: 14px; }
+.console-fold > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.console-fold > summary:hover { color: var(--text); }
+.console-fold .console { margin-top: 8px; }
+
 .console {
   max-height: 220px;
   margin: 14px 0 0;

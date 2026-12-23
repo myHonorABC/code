@@ -3545,6 +3545,14 @@ function bindTaskDock() {
     closeBtn.textContent = collapsed ? '▴' : '×';
     closeBtn.title = collapsed ? '展开任务面板' : '收起任务面板';
   });
+  // 日志默认折叠；展开时滚到底部，避免停留在折叠前的旧位置
+  document.querySelectorAll('.console-fold').forEach((fold) => {
+    fold.addEventListener('toggle', () => {
+      if (!fold.open) return;
+      const pre = fold.querySelector('.console');
+      if (pre) pre.scrollTop = pre.scrollHeight;
+    });
+  });
 }
 
 function activateDockTab(key) {
