@@ -577,47 +577,43 @@
               </label>
               <label class="field">
                 <span>买单延迟 <em>可选</em></span>
-                <div class="inline-actions">
-                  <label class="inline-check">
-                    <input type="checkbox" id="cfgDeferBuy">
-                    卖单成交后再提交买单
-                  </label>
-                </div>
+                <span class="chip">
+                  <input type="checkbox" id="cfgDeferBuy">
+                  <span>卖单成交后提交</span>
+                </span>
               </label>
               <label class="field">
                 <span>同日卖买 <em>可选</em></span>
-                <div class="inline-actions">
-                  <label class="inline-check">
-                    <input type="checkbox" id="cfgRiskAfterSell">
-                    仓位校验按卖出后计算
-                  </label>
-                </div>
+                <span class="chip">
+                  <input type="checkbox" id="cfgRiskAfterSell">
+                  <span>卖出后计算仓位</span>
+                </span>
               </label>
               <label class="field">
                 <span>调出处理 <em>动态模式专用</em></span>
-                <div class="inline-actions">
-                  <label class="inline-check">
-                    <input type="checkbox" id="cfgMembershipForceSell">
-                    调出成分次日强制清仓
-                  </label>
-                </div>
+                <span class="chip">
+                  <input type="checkbox" id="cfgMembershipForceSell">
+                  <span>调出次日清仓</span>
+                </span>
               </label>
-              <div class="field warmup-cell">
-                <div class="warmup-controls">
-                  <label class="inline-check">
-                    <input type="checkbox" id="cfgWarmupEnable" checked onchange="document.getElementById('cfgWarmupDays').disabled=!this.checked">
-                    启用预热
-                  </label>
-                  <input type="number" id="cfgWarmupDays" class="warmup-days" min="1" step="1" value="400" required placeholder="天数">
-                </div>
-              </div>
+              <label class="field">
+                <span>预热天数（自然日）</span>
+                <span class="chip">
+                  <input type="checkbox" id="cfgWarmupEnable" checked onchange="document.getElementById('cfgWarmupDays').disabled=!this.checked">
+                  <span>启用</span>
+                  <input type="number" id="cfgWarmupDays" class="chip-input" min="1" step="1" value="400" required>
+                </span>
+              </label>
 
               <div class="field span-6 phase-block">
                 <span>稳健评估</span>
                 <div class="phase-grid">
-                  <label class="phase-toggle">
-                    <input type="checkbox" id="cfgPhaseAverage" checked>
-                    <span>相位平均<em>摊平起点敏感性</em></span>
+                  <label class="field">
+                    <span>相位平均</span>
+                    <span class="chip">
+                      <input type="checkbox" id="cfgPhaseAverage" checked>
+                      <span>摊平起点敏感性</span>
+                    </span>
                   </label>
                   <label class="field">
                     <span>起点数（0=自动）</span>

@@ -152,21 +152,56 @@ a:hover { text-decoration: underline; }
 .form { display: flex; flex-direction: column; gap: 18px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .form-grid.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.form-grid.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+/* 风控：列数按断点取 6 / 4 / 2，保证 12 个字段每排都排满、不留半排 */
+.form-grid.six { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (min-width: 1280px) {
+  .form-grid.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 860px) {
+  .form-grid.six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .form-grid .span-2 { grid-column: span 2; }
-.form-grid .span-6 { grid-column: span 6; }
-/* 行内复选框（调出处理 / 启用预热）：无字段标题时与同排输入框底部对齐 */
-.warmup-cell { justify-content: flex-end; }
-.warmup-controls {
+.form-grid .span-6 { grid-column: 1 / -1; }
+/* 复选框控件：与同排输入框同高同描边，避免整排错位 */
+/* 复选框控件：与同排输入框同高同描边；.field 下的 input 规则会撑满整格，这里按需覆盖 */
+.field > .chip {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 38px;
+  box-sizing: border-box;
+  height: 39px;
+  padding: 0 10px;
+  border: 1px solid #dbe1ec;
+  border-radius: 9px;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
 }
-.warmup-controls input[type='number'] {
-  width: 72px;
-  padding: 9px 8px;
+.field > .chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.field > .chip > input[type='checkbox'] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  accent-color: var(--primary);
+}
+.field > .chip > input.chip-input {
+  flex: none;
+  width: 62px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 6px;
+  background: #f1f5f9;
+  font-size: 13px;
+  text-align: center;
 }
 /* 稳健评估：整行浅底面板，四个控件同排等宽 */
 .phase-block {
@@ -181,23 +216,8 @@ a:hover { text-decoration: underline; }
   gap: 12px;
   align-items: end;
 }
-.phase-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 0 11px;
-  border: 1px solid #dbe1ec;
-  border-radius: 9px;
-  background: #fff;
-  font-size: 13px;
-  cursor: pointer;
-}
-.phase-toggle em {
-  margin-left: 4px;
-  color: #94a3b8;
-  font-size: 11px;
-  font-style: normal;
+@media (max-width: 860px) {
+  .phase-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
