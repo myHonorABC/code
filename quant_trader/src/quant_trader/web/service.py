@@ -2021,8 +2021,11 @@ class WebService:
         missing: list[str] = []
         missing_detail: list[dict[str, Any]] = []
         for symbol in symbols:
-            exchange = "SH" if symbol.endswith(".SH") else "SZ"
-            code = symbol.replace(".SH", "").replace(".SZ", "")
+            # 交易所后缀要按标的自身取（北交所 .BJ 的缓存名也是 *_BJ_*，
+            # 早期写成「非 SH 即 SZ」会让北交所池的覆盖率恒为 0）
+            bare, _, suffix = symbol.partition(".")
+            exchange = suffix.upper() or "SZ"
+            code = bare
             ckey = f"{code}_{exchange}_{adjust}_xueqiu.parquet"
             entry = store.get(ckey)
             hit = False
