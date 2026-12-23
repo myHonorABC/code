@@ -4277,13 +4277,15 @@ class WebService:
     def _consensus_signals(
         phase_results: list[Any], threshold: float = 0.5, window_days: int = 1
     ) -> dict[date, list[tuple[str, str, int]]]:
-        """汇总各相位委托：同一窗口内超过阈值相位支持才采纳，数量取中位数。
+        """汇总各相位委托：窗口内支持率首次过半时采纳，数量取已投票中位数。
 
         相位起点相差若干交易日，同一笔调仓在不同相位里落在不同日期（例如 20 日
         调仓、起点相差 1 天的两个相位，调仓日各不相同）。若严格要求同一天，支持率
-        永远只有 1/N，永远无法过半。因此按 ``window_days`` 个交易日的窗口聚类：
-        同一 ``(标的, 方向)`` 在窗口内由多少相位提出视为支持票数，每个相位只投一票，
-        窗口起点取该簇最早信号日。
+        永远只有 1/N，永远无法过半。因此按 ``window_days`` 个交易日的窗口累积投票：
+        同一 ``(标的, 方向)`` 在窗口内由多少相位提出视为支持票数，每个相位只投一票。
+
+        为避免前视，信号日取窗口内**支持率首次过半的那一天**（只用当日及之前已发生
+        的委托）；窗口内始终攒不够票则视为无效信号。
         """
 
         total = len(phase_results)
@@ -4316,18 +4318,25 @@ class WebService:
             cursor = 0
             while cursor < len(rows):
                 anchor = rows[cursor][0]
+                end = anchor + span
                 votes: dict[int, int] = {}
-                while cursor < len(rows) and rows[cursor][0] <= anchor + span:
-                    _, quantity, phase_no = rows[cursor]
-                    votes.setdefault(phase_no, quantity)  # 每个相位只投一票
-                    cursor += 1
-                if len(votes) / total <= threshold:
+                filled_at: int | None = None
+                scan = cursor
+                while scan < len(rows) and rows[scan][0] <= end:
+                    _, quantity, phase_no = rows[scan]
+                    if phase_no not in votes:  # 每个相位只投一票
+                        votes[phase_no] = quantity
+                        if filled_at is None and len(votes) / total > threshold:
+                            filled_at = rows[scan][0]
+                    scan += 1
+                if filled_at is None:
+                    cursor = scan  # 窗口内票数不足，这一簇作废
                     continue
                 ordered = sorted(votes.values())
                 quantity = int(ordered[len(ordered) // 2] // 100 * 100)
-                if quantity <= 0:
-                    continue
-                signals.setdefault(days[anchor], []).append((symbol, side, quantity))
+                if quantity > 0:
+                    signals.setdefault(days[filled_at], []).append((symbol, side, quantity))
+                cursor = scan
         return signals
 
     def _run_backtest_core(self, cfg: BacktestConfig, task: Task) -> dict[str, Any]:
