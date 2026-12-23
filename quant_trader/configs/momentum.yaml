@@ -8,9 +8,10 @@ benchmarks:
 universe: []
 membership_file: ../data_cache/leader_dyn_100_3_membership.json
 frequency: 1d
-# 相位平均默认：10 个相位起点 + 多数投票（与报告口径一致，可在前端覆盖）
+# 相位平均：20 个相位起点 + 多数投票（相位敏感性实测：20 相位比 10 相位年化高约 6.9pp、
+# 回撤低约 17pp，是各策略中唯一明确受益于更多相位的；其余策略保持 10 相位）
 phase_average: true
-phase_count: 10
+phase_count: 20
 phase_return_mode: vote
 strategy: momentum
 strategy_params:
