@@ -602,8 +602,8 @@ class PaperSessionManager:
             raise ValueError("回放速度不能为负数")
         if poll_seconds < 1:
             raise ValueError("实时轮询间隔不能小于 1 秒")
-        if not 60 <= warmup_days <= 1500:
-            raise ValueError("预热天数需在 60 ~ 1500 之间")
+        if not 0 <= warmup_days <= 1500:
+            raise ValueError("预热天数需在 0 ~ 1500 之间（0 表示不预热）")
         return {
             "mode": mode,
             "quote_source": quote_source,

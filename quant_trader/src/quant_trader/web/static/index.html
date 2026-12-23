@@ -850,7 +850,7 @@
             <div class="card-head">
               <div>
                 <h2>模拟交易参数</h2>
-                <p class="sub">日线回放逐日推进；实时行情按最新报价撮合</p>
+                <p class="sub">日线回放逐日推进；实时行情次日首次报价撮合（T+1）</p>
               </div>
             </div>
             <div class="form-grid">
@@ -887,10 +887,6 @@
                   <option value="snowball">雪球</option>
                   <option value="qmt">QMT 推送</option>
                 </select>
-              </label>
-              <label class="field">
-                <span>指标预热天数</span>
-                <input type="number" id="paperWarmup" min="60" max="1500" step="20" value="400">
               </label>
               <label class="field span-2">
                 <span>标的列表 <em>每行或用逗号分隔</em></span>
@@ -1013,27 +1009,36 @@
                 </label>
                 <label class="field">
                   <span>买单延迟 <em>可选</em></span>
-                  <div class="inline-actions">
-                    <label class="inline-check">
-                      <input type="checkbox" id="paperDeferBuy">
-                      卖单成交后再提交买单
-                    </label>
-                    <small class="field-hint">勾选后，同日调仓的买单推迟到卖单成交后提交，成交晚一根 K 线。</small>
-                  </div>
+                  <span class="chip">
+                    <input type="checkbox" id="paperDeferBuy">
+                    <span>卖单成交后提交</span>
+                  </span>
                 </label>
                 <label class="field">
                   <span>同日卖买 <em>可选</em></span>
-                  <div class="inline-actions">
-                    <label class="inline-check">
-                      <input type="checkbox" id="paperRiskAfterSell">
-                      仓位校验按卖出后计算
-                    </label>
-                    <small class="field-hint">勾选后，买单的总仓位上限扣除待成交卖单市值，模拟卖出资金当日可用于买入。</small>
-                  </div>
+                  <span class="chip">
+                    <input type="checkbox" id="paperRiskAfterSell">
+                    <span>卖出后计算仓位</span>
+                  </span>
+                </label>
+                <label class="field">
+                  <span>调出处理 <em>动态模式专用</em></span>
+                  <span class="chip">
+                    <input type="checkbox" id="paperMembershipForceSell">
+                    <span>调出次日清仓</span>
+                  </span>
+                </label>
+                <label class="field">
+                  <span>预热天数（自然日）</span>
+                  <span class="chip">
+                    <input type="checkbox" id="paperWarmupEnable" checked onchange="document.getElementById('paperWarmup').disabled=!this.checked">
+                    <span>启用</span>
+                    <input type="number" id="paperWarmup" class="chip-input" min="60" max="1500" step="20" value="400">
+                  </span>
                 </label>
               </div>
             </details>
-            <p class="note">实时模式仅雪球支持盘中报价；其他数据源或报价失败时自动回退到最新日线收盘价。</p>
+            <p class="note">实时模式仅雪球支持盘中报价，报价失败时回退到最新日线收盘价；信号当日只挂单，次一交易日首次报价按最新价成交（与回测「T 日信号、T+1 开盘成交」一致）。</p>
           </div>
         </div>
 

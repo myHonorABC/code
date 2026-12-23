@@ -169,7 +169,7 @@ def run_live(
     session.log(
         f"标的 {len(config.universe)} 个 | 策略 {config.strategy} | "
         f"数据源 {config.data.source} | 复权 {config.data.adjust} | "
-        f"预热 {warmup_days} 天"
+        f"{'预热 ' + str(warmup_days) + ' 天' if warmup_days else '不预热'}"
     )
     session.log("正在加载历史行情用于策略指标…")
 
@@ -355,7 +355,10 @@ def run_live(
                     # 止损止盈每轮询检查一次，盘中价格变化也能及时触发
                     core.check_stops(now, bars)
                     if new_signal_day:
-                        session.log(f"当日信号完成：待成交 {len(core.pending)} 笔")
+                        session.log(
+                            f"当日信号完成：待成交 {len(core.pending)} 笔"
+                            f"（次一交易日首次报价撮合）"
+                        )
 
             core.risk.update_equity(
                 core.account.total_value,

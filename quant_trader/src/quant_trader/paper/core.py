@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
@@ -55,6 +55,8 @@ class PaperTradingCore:
 
         self.pending: list[Order] = []
         self.orders: list[Order] = []
+        # 信号交易日：与回测「T 日信号、T+1 开盘成交」口径一致，当日下单当日不成交
+        self._signal_dates: dict[str, date] = {}
         # 成分时间轴热加载：文件更新（新调样生效）后无需重启会话
         self._membership_path = (
             Path(config.membership_file) if config.membership_file else None
@@ -191,12 +193,20 @@ class PaperTradingCore:
                 )
                 return
 
+        self._mark_signal_date(order)
         self.pending.append(order)
         self.orders.append(order)
         self._log_msg(
             f"委托提交：{side_text} {order.symbol} {order.quantity} 股 | "
-            f"参考价 {bar.close:.3f}，等待下一轮报价撮合"
+            f"参考价 {bar.close:.3f}，等待次一交易日行情撮合"
         )
+
+    def _mark_signal_date(self, order: Order) -> None:
+        """记录信号交易日：订单只在更晚的交易日撮合（与回测 T+1 口径一致）。"""
+
+        dt = self._ctx.current_dt if self._ctx else None
+        if dt is not None:
+            self._signal_dates[order.order_id] = dt.date()
 
     def _pending_sell_value(self) -> float:
         """队列中待成交卖单的市值，用于按「卖出后仓位」校验买入。"""
@@ -220,6 +230,11 @@ class PaperTradingCore:
             if bar is None:
                 self.pending.append(order)
                 continue
+            # 回测在 T 日收盘后下单、T+1 开盘成交；实时模式同日只挂单不成交
+            signal_date = self._signal_dates.get(order.order_id)
+            if signal_date is not None and dt.date() <= signal_date:
+                self.pending.append(order)
+                continue
             side_text = "买入" if order.side == OrderSide.BUY else "卖出"
             if order.side == OrderSide.SELL:
                 available = self.account.get_position(order.symbol).available
@@ -227,6 +242,7 @@ class PaperTradingCore:
                 if order.quantity <= 0:
                     order.status = OrderStatus.REJECTED
                     order.reason = "可卖数量不足"
+                    self._signal_dates.pop(order.order_id, None)
                     self.strategy.on_order(order)
                     self._log_msg(
                         f"成交失败：{side_text} {order.symbol} | 可卖数量不足（T+1）"
@@ -252,6 +268,8 @@ class PaperTradingCore:
                 self._log_msg(
                     f"成交失败：{side_text} {order.symbol} {order.quantity} 股 | {order.reason}"
                 )
+            if order.status != OrderStatus.PENDING:
+                self._signal_dates.pop(order.order_id, None)
             self.strategy.on_order(order)
 
         # 卖单已成交，把挂起的买单放回队列，下一轮报价撮合
@@ -288,6 +306,7 @@ class PaperTradingCore:
                     retry_until_filled=True,
                 )
                 order.reason = reason
+                self._signal_dates[order.order_id] = dt.date()
                 self.pending.append(order)
                 self.orders.append(order)
                 self._log_msg(

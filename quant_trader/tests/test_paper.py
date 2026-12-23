@@ -420,6 +420,80 @@ def test_paper_core_matches_at_latest_price() -> None:
     assert abs(trade.price - 10.8 * (1 - 2 / 10_000)) < 1e-6
 
 
+def test_paper_core_defers_fill_to_next_trading_day() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        initial_capital=100_000,
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        risk={"max_position_pct": 0.5, "max_drawdown_stop": 0.9},
+    )
+    core = PaperTradingCore(config)
+
+    class _Feed:
+        symbols: list[str] = []
+
+    ctx = core.bind(_Feed())
+    signal_at = datetime(2026, 12, 10, 14, 50)
+    ctx.current_dt = signal_at
+    bars = {
+        "000001.SZ": Bar(
+            symbol="000001.SZ",
+            datetime=signal_at,
+            open=10.0,
+            high=10.2,
+            low=9.9,
+            close=10.0,
+            volume=1_000_000,
+            amount=10_000_000,
+        )
+    }
+    ctx.current_bars = bars
+    core._submit_order(
+        Order(
+            order_id="t1-buy",
+            symbol="000001.SZ",
+            side=OrderSide.BUY,
+            quantity=100,
+            created_at=signal_at,
+        )
+    )
+    assert len(core.pending) == 1
+
+    # 信号当日不成交：与回测「T 日信号、T+1 开盘成交」口径一致
+    core.match_pending(signal_at, bars)
+    assert core.account.trades == []
+    assert len(core.pending) == 1
+
+    # 次一交易日首次报价成交，价格基准为撮合时的最新价
+    next_day = datetime(2026, 12, 11, 9, 31)
+    next_bars = {
+        "000001.SZ": Bar(
+            symbol="000001.SZ",
+            datetime=next_day,
+            open=10.5,
+            high=10.6,
+            low=10.4,
+            close=10.5,
+            volume=1_000_000,
+            amount=10_500_000,
+        )
+    }
+    core.match_pending(next_day, next_bars)
+    assert core.account.trades
+    trade = core.account.trades[-1]
+    assert abs(trade.price - 10.5 * (1 + 2 / 10_000)) < 1e-6
+    assert core.pending == []
+
+
+def test_paper_normalize_options_allows_zero_warmup() -> None:
+    options = PaperSessionManager._normalize_options(
+        {"mode": "replay", "speed": 0, "warmup_days": 0}
+    )
+    assert options["warmup_days"] == 0
+
+
 def test_live_checks_stops_every_poll(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(TradeCalendar, "is_trading_time", lambda self, now: True)
     cache_dir = tmp_path / "cache"

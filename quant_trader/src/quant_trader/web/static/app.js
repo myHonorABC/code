@@ -2622,6 +2622,17 @@ function populatePaperFromConfig(config) {
   if ($('paperRiskAfterSell')) {
     $('paperRiskAfterSell').checked = Boolean(config.risk_check_after_sell);
   }
+  if ($('paperMembershipForceSell')) {
+    $('paperMembershipForceSell').checked = Boolean(config.membership_force_sell);
+  }
+  // 预热开关与回测一致：天数 0 视为关闭；关闭时保留输入框数值，便于再次启用
+  const paperWarmupDays = Number(config.warmup_days ?? 400);
+  const paperWarmupOn = paperWarmupDays > 0;
+  if ($('paperWarmupEnable')) {
+    $('paperWarmupEnable').checked = paperWarmupOn;
+    setValue('paperWarmup', paperWarmupOn ? paperWarmupDays : 400);
+    $('paperWarmup').disabled = !paperWarmupOn;
+  }
 
   setValue('paperStart', config.start_date || todayString());
   setValue('paperEnd', config.end_date || config.start_date || todayString());
@@ -2683,20 +2694,33 @@ function collectPaperConfig() {
   });
 
   const token = valueOf('paperToken');
-  const base = state.defaultConfig || {};
+  // 优先沿用「复制回测配置」带入的配置，其次当前回测配置：基准与数据口径与回测保持一致
+  const base = state.paperSourceConfig || state.currentConfig || state.defaultConfig || {};
+  const benchmark = base.benchmark || '000300.SH';
+  const configuredBenchmarks = base.benchmarks || [];
+  const benchmarks = configuredBenchmarks.length ? configuredBenchmarks : [benchmark];
+  const warmupOn = $('paperWarmupEnable') ? $('paperWarmupEnable').checked : true;
+  const warmupDays = warmupOn ? numberValue('paperWarmup', { label: '预热天数' }) : 0;
+  if (warmupOn && (!Number.isInteger(warmupDays) || warmupDays < 60 || warmupDays > 1500)) {
+    throw new Error('预热天数需为 60 ~ 1500 的整数');
+  }
   return {
     start_date: start,
     end_date: end,
     initial_capital: numberValue('paperCapital', { label: '初始资金' }),
-    benchmark: base.benchmark || '000300.SH',
-    benchmarks: base.benchmarks || ['000300.SH', '000016.SH'],
+    benchmark,
+    benchmarks,
     frequency: '1d',
     universe,
     membership_file,
+    membership_force_sell: membership_file
+      ? Boolean($('paperMembershipForceSell') && $('paperMembershipForceSell').checked)
+      : false,
     strategy: valueOf('paperStrategy'),
     strategy_params: params,
 
     data: {
+      ...(base.data || {}),
       source: valueOf('paperSource'),
       cache_dir: valueOf('paperCacheDir') || 'data_cache',
       adjust: valueOf('paperAdjust'),
@@ -2716,14 +2740,15 @@ function collectPaperConfig() {
       drawdown_cooldown_days: numberValue('paperDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('paperStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('paperTakeProfit', { optional: true, label: '个股止盈' }),
-      
+      // 模拟交易不做相位投票，沿用复制来源的阈值以保持配置一致
+      vote_threshold: Number((base.risk || {}).vote_threshold ?? 0.5),
     },
     paper: {
       mode,
       quote_source: valueOf('paperQuoteSource') || 'snowball',
       speed: Number(valueOf('paperSpeed') || 0),
       poll_seconds: Number(valueOf('paperPoll') || 30),
-      warmup_days: Number(valueOf('paperWarmup') || 400),
+      warmup_days: warmupDays,
     },
     portfolio_vol_target: numberValue('paperVolTarget', { optional: true, label: '波动率目标' }),
     vol_window: numberValue('paperVolWindow', { label: '波动窗口' }),
