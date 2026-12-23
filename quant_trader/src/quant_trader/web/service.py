@@ -3944,13 +3944,18 @@ class WebService:
         # 中位净值口径不需要共识账户（合成曲线不对应单一账户，次日建议已禁用）
         consensus_result = None
         signals: dict[date, list[tuple[str, str, int]]] = {}
+        # 投票支持率阈值来自风控配置（默认 0.5 = 过半），中位/等权口径下也会用于报告标注
+        vote_threshold = float(getattr(cfg.risk, "vote_threshold", 0.5) or 0.5)
         if return_mode == "vote":
             # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
             vote_window = max(1, n - 1)
-            signals = self._consensus_signals(all_results, window_days=vote_window)
+            signals = self._consensus_signals(
+                all_results, threshold=vote_threshold, window_days=vote_window
+            )
             total_signals = sum(len(items) for items in signals.values())
             task.log(
-                f"收益口径：多数投票（支持率 > 50%，按 {vote_window} 个交易日窗口聚类）| "
+                f"收益口径：多数投票（支持率 > {vote_threshold:.0%}，"
+                f"按 {vote_window} 个交易日窗口聚类）| "
                 f"通过信号 {total_signals} 条 | 覆盖 {len(signals)} 个交易日"
             )
             from quant_trader.strategy.consensus import (  # noqa: WPS433
@@ -4071,7 +4076,7 @@ class WebService:
             "rebalance_phases": rebalance_phases,
             "non_rebalance_phases": non_rebalance_phases,
             "market_rebalance_rate": round(market_rebalance_rate, 3),
-            "vote_threshold": 0.5,
+            "vote_threshold": round(vote_threshold, 3),
             "buy_votes": {s: c for s, c in buy_votes.most_common()},
             "sell_votes": {s: c for s, c in sell_votes.most_common()},
         }
@@ -4144,7 +4149,7 @@ class WebService:
                 ),
                 "rationale": None,
                 "note": (
-                    "来自多数相位共识组合账户（支持率 > 50%，按调仓错峰窗口聚类），"
+                    f"来自多数相位共识组合账户（支持率 > {vote_threshold:.0%}，按调仓错峰窗口聚类），"
                     "与「多数投票」收益口径同源；非调仓日给出观望即正确结论。"
                 ),
                 "vote_summary": vote_summary,

@@ -67,6 +67,12 @@ class RiskConfig(BaseModel):
     )
     stop_loss_pct: float | None = Field(None, description="个股止损比例")
     take_profit_pct: float | None = Field(None, description="个股止盈比例")
+    vote_threshold: float = Field(
+        0.5,
+        ge=0.0,
+        le=1.0,
+        description="多相位投票的支持率阈值：> 该比例才采纳信号，0.5 表示过半",
+    )
 
 
 class BacktestConfig(BaseSettings):

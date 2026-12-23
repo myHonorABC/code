@@ -567,6 +567,7 @@ function populateConfig(config) {
   setValue('cfgDrawdownCooldown', risk.drawdown_cooldown_days);
   setValue('cfgStopLoss', risk.stop_loss_pct);
   setValue('cfgTakeProfit', risk.take_profit_pct);
+  setValue('cfgVoteThreshold', risk.vote_threshold ?? 0.5);
   setValue('cfgVolTarget', config.portfolio_vol_target);
   setValue('cfgVolWindow', config.vol_window ?? 20);
 }
@@ -673,6 +674,7 @@ function collectConfig() {
       drawdown_cooldown_days: numberValue('cfgDrawdownCooldown', { label: '熔断冷却' }),
       stop_loss_pct: numberValue('cfgStopLoss', { optional: true, label: '个股止损' }),
       take_profit_pct: numberValue('cfgTakeProfit', { optional: true, label: '个股止盈' }),
+      vote_threshold: numberValue('cfgVoteThreshold', { label: '投票支持率阈值' }),
       
     },
     portfolio_vol_target: numberValue('cfgVolTarget', { optional: true, label: '波动率目标' }),
