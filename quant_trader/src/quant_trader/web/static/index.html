@@ -560,10 +560,6 @@
                 <input type="number" id="cfgDrawdownCooldown" step="1" min="0" max="250">
               </label>
               <label class="field">
-                <span>投票支持率阈值</span>
-                <input type="number" id="cfgVoteThreshold" step="0.05" min="0" max="1" placeholder="0.5">
-              </label>
-              <label class="field">
                 <span>个股止损（可空）</span>
                 <input type="number" id="cfgStopLoss" step="0.01" min="0" max="1" placeholder="不启用">
               </label>
@@ -620,24 +616,28 @@
                 </div>
               </div>
 
-              <div class="form-row">
+              <div class="field span-6 phase-block">
                 <span>稳健评估</span>
-                <div class="inline-actions">
+                <div class="phase-grid">
                   <label class="inline-check">
                     <input type="checkbox" id="cfgPhaseAverage" checked>
                     相位平均（摊平起点敏感性）
                   </label>
-                  <label class="field inline-field">
+                  <label class="field">
                     <span>起点数（0=自动）</span>
                     <input type="number" id="cfgPhaseCount" min="0" step="1" value="10">
                   </label>
-                  <label class="field inline-field">
+                  <label class="field">
                     <span>收益口径</span>
                     <select id="cfgPhaseReturnMode">
                       <option value="median">中位净值</option>
                       <option value="mean">等权平均</option>
                       <option value="vote" selected>多数投票</option>
                     </select>
+                  </label>
+                  <label class="field">
+                    <span>投票支持率阈值</span>
+                    <input type="number" id="cfgVoteThreshold" step="0.05" min="0" max="1" placeholder="0.5">
                   </label>
                 </div>
               </div>
