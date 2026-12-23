@@ -593,7 +593,7 @@
                   </label>
                 </div>
               </label>
-              <div class="field span-2">
+              <label class="field">
                 <span>调出处理 <em>动态模式专用</em></span>
                 <div class="inline-actions">
                   <label class="inline-check">
@@ -601,27 +601,23 @@
                     调出成分次日强制清仓
                   </label>
                 </div>
-              </div>
-              <div class="field span-2">
-                <span>行情预热</span>
-                <div class="inline-actions">
+              </label>
+              <div class="field warmup-cell">
+                <div class="warmup-controls">
                   <label class="inline-check">
                     <input type="checkbox" id="cfgWarmupEnable" checked onchange="document.getElementById('cfgWarmupDays').disabled=!this.checked">
                     启用预热
                   </label>
-                  <label class="field inline-field">
-                    <span>预热天数（自然日）</span>
-                    <input type="number" id="cfgWarmupDays" min="1" step="1" value="400" required>
-                  </label>
+                  <input type="number" id="cfgWarmupDays" class="warmup-days" min="1" step="1" value="400" required placeholder="天数">
                 </div>
               </div>
 
               <div class="field span-6 phase-block">
                 <span>稳健评估</span>
                 <div class="phase-grid">
-                  <label class="inline-check">
+                  <label class="phase-toggle">
                     <input type="checkbox" id="cfgPhaseAverage" checked>
-                    相位平均（摊平起点敏感性）
+                    <span>相位平均<em>摊平起点敏感性</em></span>
                   </label>
                   <label class="field">
                     <span>起点数（0=自动）</span>

@@ -156,12 +156,48 @@ a:hover { text-decoration: underline; }
 .form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .form-grid .span-2 { grid-column: span 2; }
 .form-grid .span-6 { grid-column: span 6; }
-/* 稳健评估整行：相位平均 / 起点数 / 收益口径 / 投票支持率阈值 同排四列对齐 */
+/* 行内复选框（调出处理 / 启用预热）：无字段标题时与同排输入框底部对齐 */
+.warmup-cell { justify-content: flex-end; }
+.warmup-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+}
+.warmup-controls input[type='number'] {
+  width: 72px;
+  padding: 9px 8px;
+}
+/* 稳健评估：整行浅底面板，四个控件同排等宽 */
+.phase-block {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfe;
+}
 .phase-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
   align-items: end;
+}
+.phase-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 11px;
+  border: 1px solid #dbe1ec;
+  border-radius: 9px;
+  background: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+.phase-toggle em {
+  margin-left: 4px;
+  color: #94a3b8;
+  font-size: 11px;
+  font-style: normal;
 }
 
 .field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
