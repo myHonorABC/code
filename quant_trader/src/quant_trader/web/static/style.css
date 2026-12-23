@@ -418,6 +418,11 @@ td .link { font-weight: 600; }
 }
 .console-fold > summary:hover { color: var(--text); }
 .console-fold .console { margin-top: 8px; }
+/* 卡片形态的折叠（模拟交易页「运行日志」）：标题行即 summary */
+.console-fold.console-card-fold { margin-top: 0; padding: 14px 16px; }
+.console-card-fold > summary { display: block; margin-top: 0; }
+.console-card-fold > summary h2 { display: inline; font-size: 15px; color: var(--text); }
+.console-card-fold > summary .sub { display: inline; margin-left: 8px; }
 
 .console {
   max-height: 220px;

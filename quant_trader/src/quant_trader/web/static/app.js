@@ -67,6 +67,7 @@ const state = {
   leaderPools: [],
   poolDetail: null,
   configLabels: {},
+  strategyPhaseDefaults: {},
   activeTab: 'download',
   paper: { session: null, timer: null, selected: new Set(), history: [], quoteSignature: '' },
   report: { selected: new Set(), items: [] },
@@ -281,6 +282,7 @@ async function init() {
     state.strategies = boot.strategies || [];
     state.configs = boot.configs || [];
     state.configLabels = boot.config_labels || {};
+    state.strategyPhaseDefaults = boot.strategy_phase_defaults || {};
     state.defaultConfig = boot.default_config || null;
 
     $('rootPill').textContent = `工作目录：${boot.root}`;
@@ -424,6 +426,7 @@ function bindEvents() {
   $('cfgStrategy').addEventListener('change', () => {
     renderStrategyParams($('cfgStrategy').value, {});
     syncStrategyIndexSymbol();
+    applyStrategyPhaseDefault($('cfgStrategy').value);
   });
   $('tradeSearch').addEventListener('input', () => renderTrades(state.trades));
   $('gotoConfigBtn').addEventListener('click', () => switchTab('config'));
@@ -547,6 +550,12 @@ function populateConfig(config) {
   renderStrategyParams(config.strategy, config.strategy_params || {});
   syncStrategyIndexSymbol();
 
+  // 相位设置按配置回填，否则切换 YAML 后仍显示页面上的上一档数字
+  $('cfgPhaseAverage').checked = Boolean(config.phase_average);
+  setValue('cfgPhaseCount', config.phase_count ?? 10);
+  setValue('cfgPhaseReturnMode', config.phase_return_mode || 'vote');
+  syncPhaseInputsState();
+
   const data = config.data || {};
   setValue('cfgSource', data.source || 'xueqiu');
   setValue('cfgAdjust', data.adjust || 'qfq');
@@ -570,6 +579,22 @@ function populateConfig(config) {
   setValue('cfgVoteThreshold', risk.vote_threshold ?? 0.5);
   setValue('cfgVolTarget', config.portfolio_vol_target);
   setValue('cfgVolWindow', config.vol_window ?? 20);
+}
+
+/* 相位数量/收益口径只在勾选「相位平均」时可用，与勾选框的 onchange 保持一致 */
+function syncPhaseInputsState() {
+  const on = $('cfgPhaseAverage').checked;
+  $('cfgPhaseCount').disabled = !on;
+  $('cfgPhaseReturnMode').disabled = !on;
+}
+
+/* 切换策略时把「起点数」带到该策略配置里的默认相位数量（momentum 为 20，其余 10） */
+function applyStrategyPhaseDefault(strategy) {
+  const defaults = state.strategyPhaseDefaults || {};
+  setValue('cfgPhaseCount', Object.prototype.hasOwnProperty.call(defaults, strategy)
+    ? defaults[strategy]
+    : 10);
+  syncPhaseInputsState();
 }
 
 function syncDownloadFromConfig(config) {

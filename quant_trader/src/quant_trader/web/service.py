@@ -1721,6 +1721,36 @@ class WebService:
             self._label_cache = (signature, result)
         return dict(result)
 
+    def strategy_phase_defaults(self) -> dict[str, int]:
+        """策略 → 默认相位数量（取自 configs/<策略名>.yaml，缺失时回退 10）。
+
+        前端切换策略时用它把「起点数」带到该策略的默认档位，
+        否则所有策略都停在同一个数字上（例如 momentum 应为 20 相位）。
+        """
+
+        defaults: dict[str, int] = {meta["name"]: DEFAULT_PHASE_COUNT for meta in STRATEGY_META}
+        for name in defaults:
+            path = self.configs_dir / f"{name}.yaml"
+            if not path.exists():
+                alt = self.configs_dir / f"{name}.yml"
+                path = alt if alt.exists() else path
+            if not path.exists():
+                continue
+            try:
+                raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            except (OSError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            count = raw.get("phase_count")
+            if count is None:
+                continue
+            try:
+                defaults[name] = int(count)
+            except (TypeError, ValueError):
+                continue
+        return defaults
+
     def _configs_signature(self) -> tuple[tuple[str, float], ...]:
         """配置文件集合 + 修改时间，用于判断标签缓存是否失效。"""
 
@@ -4497,6 +4527,7 @@ class WebService:
             "default_config": self.default_config(),
             "configs": self.list_configs(),
             "config_labels": self.config_labels(),
+            "strategy_phase_defaults": self.strategy_phase_defaults(),
             "data": self.list_data(),
             "reports": self.list_reports(),
             "paper_sessions": self.list_paper_sessions(),

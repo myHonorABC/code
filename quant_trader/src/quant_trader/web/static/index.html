@@ -638,7 +638,7 @@
                     </select>
                   </label>
                 </div>
-                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。默认开启 10 相位 + 多数投票。收益口径可选：多数投票（默认，汇总各相位信号、超过半数支持才执行，与次日建议同源）、中位净值（逐日取各相位中位数，抗极端）、等权平均（逐日取各相位平均，等价于 N 个子账户合并成一个账户）。注意：中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议。</small>
+                <small class="field-hint">在连续交易日上跑多次回测摊平起点漂移。默认开启相位平均 + 多数投票，起点数默认 10（动量策略为 20 相位）。收益口径可选：多数投票（默认，汇总各相位信号、超过半数支持才执行，与次日建议同源）、中位净值（逐日取各相位中位数，抗极端）、等权平均（逐日取各相位平均，等价于 N 个子账户合并成一个账户）。注意：中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议。</small>
               </div>
             </div>
           </div>
@@ -1099,12 +1099,12 @@
             <div class="table-wrap tall" id="paperTradesWrap"></div>
           </div>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <div><h2>运行日志</h2><p class="sub">最近 1000 条</p></div>
-          </div>
+        <details class="card console-fold console-card-fold">
+          <summary>
+            <div><h2>运行日志</h2><p class="sub">最近 1000 条，点击展开</p></div>
+          </summary>
           <pre class="console" id="paperConsole"></pre>
-        </div>
+        </details>
       </div>
 
       <div class="card">
