@@ -66,6 +66,9 @@ COLUMNS = [
     "net_profit",
 ]
 
+#: 只补该报告期及之后的数据：回测 2017-09-18 起、预热 400 天，2016 中报已够用
+REPORT_FROM = "2016-06-30"
+
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 
 #: 巨潮定期报告分类 → 报告期日
@@ -191,7 +194,7 @@ def cninfo_reports(code: str, org: str) -> list[dict]:
                     "tabName": "fulltext",
                     "stock": f"{code},{org}",
                     "category": category,
-                    "seDate": "2005-01-01~2026-12-31",
+                    "seDate": "2016-01-01~2026-12-31",
                     "isHLtitle": "true",
                 },
             )
@@ -300,6 +303,13 @@ def fetch_cninfo(codes: list[str]) -> pd.DataFrame:
         entries = cninfo_reports(code, org)
         print(f"[{index}/{len(codes)}] {code} 报告 {len(entries)} 份")
         for entry in entries:
+            # 报告期早于预热窗口的报告直接跳过，不必下载 PDF
+            match = re.search(r"(\d{4})\s*年", entry["title"])
+            if not match:
+                continue
+            report_end = f"{match.group(1)}-{CNINFO_CATEGORIES[entry['kind']][1]}"
+            if report_end < REPORT_FROM:
+                continue
             digest = hashlib.md5(entry["url"].encode()).hexdigest()[:16]
             path = PDF_CACHE / f"{digest}.pdf"
             try:
@@ -308,10 +318,6 @@ def fetch_cninfo(codes: list[str]) -> pd.DataFrame:
                 parsed = parse_report(path)
             except Exception:  # noqa: BLE001 - 单份失败不影响其他报告
                 continue
-            match = re.search(r"(\d{4})\s*年", entry["title"])
-            if not match:
-                continue
-            report_end = f"{match.group(1)}-{CNINFO_CATEGORIES[entry['kind']][1]}"
             scale = 10000.0 if parsed["wan"] else 1.0
             rows.append(
                 {
