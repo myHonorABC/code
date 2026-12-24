@@ -6,7 +6,8 @@
 3. 调用策略 ``on_bar``（策略可下单，订单进入下一根 K 线撮合）
 4. 风控止损止盈检查（基于本根收盘，生成平仓单，次日开盘撮合）
 5. 波动率目标仓位调整（可选：实际仓位明显高于目标暴露时按比例降仓）
-6. 日终结算（T+1）与净值快照，并更新下一日的暴露系数
+6. 现金计息（可选：闲置资金按年化收益率逐日累积，默认关闭）
+7. 日终结算（T+1）与净值快照，并更新下一日的暴露系数
 """
 
 from __future__ import annotations
@@ -216,6 +217,9 @@ class BacktestEngine:
         # 波动率目标：下一日买入下单使用的暴露系数与平滑历史
         self._vol_scaler = 1.0
         self._vol_history: deque[float] = deque(maxlen=VOL_SMOOTH_DAYS)
+        # 现金计息：把年化收益率折成逐日复利利率（0 表示不计息）
+        rate = max(float(getattr(config, "cash_annual_rate", 0.0) or 0.0), 0.0)
+        self._cash_daily_rate = (1.0 + rate) ** (1.0 / TRADING_DAYS) - 1.0 if rate > 0 else 0.0
         # 延迟买入：等待卖单成交后再提交的买单
         self._deferred_buys: list[Order] = []
         self._deferred_ids: set[str] = set()
@@ -650,7 +654,11 @@ class BacktestEngine:
             # 5. 波动率目标降仓（实际仓位明显高于目标暴露时，次日开盘撮合）
             self._apply_vol_target(dt, bars)
 
-            # 6. 日终结算与快照，并更新下一日的暴露系数
+            # 6. 现金计息：闲置资金按日累积货币收益（cash_annual_rate=0 时跳过）
+            if self._cash_daily_rate > 0:
+                self.account.cash *= 1.0 + self._cash_daily_rate
+
+            # 7. 日终结算与快照，并更新下一日的暴露系数
             self.account.settle()
             snap = self.account.snapshot(dt)
             self.risk.update_equity(snap.total_value, dt.date())

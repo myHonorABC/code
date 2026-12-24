@@ -61,6 +61,39 @@ class _HistoryProbe(Strategy):
             self.first_bar_history[symbol] = len(self.ctx.history(symbol, 50))
 
 
+class _Idle(Strategy):
+    """测试策略：从不下单，用于验证现金计息。"""
+
+    name = "test_idle"
+
+    def on_bar(self, dt: datetime, bars: dict) -> None:
+        return None
+
+
+def test_cash_annual_rate_accrues_on_idle_cash(
+    tmp_path: Path, sample_bars: pd.DataFrame, monkeypatch
+) -> None:
+    """空仓现金按年化收益率计息：10% 年化、全年 242 个交易日应接近 10% 复利。"""
+
+    monkeypatch.setattr(BacktestEngine, "_load_benchmark_series", lambda *args: None)
+    symbol = "000001.SZ"
+    _write_csv(tmp_path, symbol, sample_bars)
+    finals = []
+    days = 0
+    for rate in (0.0, 0.10):
+        cfg = _config(tmp_path, symbol)
+        cfg.benchmark = ""
+        cfg.benchmarks = []
+        cfg.cash_annual_rate = rate
+        result = BacktestEngine(cfg, strategy=_Idle()).run()
+        days = len(result.snapshots)
+        finals.append(float(result.snapshots[-1].total_value))
+
+    assert finals[0] == pytest.approx(1_000_000)
+    # 逐日复利：10% 年化在有效交易日上应精确等于 (1+10%)^(天数/242)
+    assert finals[1] == pytest.approx(1_000_000 * 1.10 ** (days / 242), rel=1e-9)
+
+
 def test_backtest_runs_end_to_end(tmp_path: Path, sample_bars: pd.DataFrame) -> None:
     symbol = "000001.SZ"
     _write_csv(tmp_path, symbol, sample_bars)

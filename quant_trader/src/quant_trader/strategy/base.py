@@ -12,23 +12,46 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import TYPE_CHECKING, Callable
 
+import numpy as np
 import pandas as pd
 
+from quant_trader.analysis.metrics import TRADING_DAYS
 from quant_trader.data.models import Bar, Order, OrderSide, OrderType
 
 if TYPE_CHECKING:
-    import numpy as np
-
     from quant_trader.engine.account import Account
     from quant_trader.data.feed import DataFeed
 
 
 logger = logging.getLogger(__name__)
+
+#: 行业映射缓存：文件路径 → {6 位代码: 行业名}，多个策略实例共用，避免重复读盘
+_INDUSTRY_CACHE: dict[str, dict[str, str]] = {}
+
+
+def _load_industry_map(file: str) -> dict[str, str]:
+    """读取申万行业成分 CSV（``code, name, industry_code, industry_name``）。"""
+
+    cached = _INDUSTRY_CACHE.get(file)
+    if cached is not None:
+        return cached
+    mapping: dict[str, str] = {}
+    try:
+        frame = pd.read_csv(file, dtype={"code": str})
+        for code, name in zip(
+            frame["code"].astype(str).str.zfill(6), frame["industry_name"].astype(str)
+        ):
+            mapping[code] = name.strip()
+    except (OSError, ValueError, KeyError):
+        mapping = {}
+    _INDUSTRY_CACHE[file] = mapping
+    return mapping
 
 
 def is_index_symbol(symbol: str) -> bool:
@@ -173,6 +196,25 @@ class StrategyContext:
             return None
         return float(close.iloc[-1] / base - 1.0)
 
+    def avg_amount(self, symbol: str, window: int) -> float | None:
+        """近 ``window`` 日平均成交额（元）；数据不足返回 ``None``。
+
+        流动性过滤用：成交额过低的标的一是冲击成本高，二是容易被少数资金
+        拉抬，回测里看起来能成交、实盘却买不进也卖不出。
+        """
+
+        if self.current_dt is None or window <= 0:
+            return None
+        if self._fast_indicators:
+            values = self.feed.field_window(symbol, self.current_dt, "amount", window)
+            if values is None or len(values) < window:
+                return None
+            return float(sum(values) / len(values))
+        hist = self.history(symbol, window)
+        if len(hist) < window or "amount" not in hist.columns:
+            return None
+        return float(hist["amount"].mean())
+
     def _shifted(self, symbol: str, offset: int) -> datetime | None:
         """当前时间向前推进 ``offset`` 个交易日（仅用于指标取值）。"""
 
@@ -232,6 +274,132 @@ class Strategy(ABC):
     def __init__(self, params: dict | None = None) -> None:
         self.params = params or {}
         self.ctx: StrategyContext | None = None
+        self._init_risk_controls()
+
+    # ------------------------------------------------------ 通用风控（所有策略共用）
+    def _init_risk_controls(self) -> None:
+        """解析三个策略共用的风控参数，默认全部关闭，不影响历史结果。"""
+
+        p = self.params
+        # 流动性过滤：日均成交额低于阈值（元）的标的不入池
+        self.min_avg_amount = float(p.get("min_avg_amount", 0.0))
+        self.liquidity_days = max(int(p.get("liquidity_days", 20)), 1)
+        # 波动率目标：按组合已实现波动缩放总仓位
+        self.vol_target = float(p.get("vol_target", 0.0))
+        self.vol_lookback = max(int(p.get("vol_lookback", 20)), 2)
+        self.vol_tolerance = max(float(p.get("vol_tolerance", 0.10)), 0.0)
+        self.trim_tolerance = max(float(p.get("trim_tolerance", 0.25)), 0.0)
+        # 行业分散约束：同一行业最多入选只数，0 表示不约束（各策略自行决定缺省值）
+        self.max_per_industry = max(int(p.get("max_per_industry", 0)), 0)
+        self.industry_file = str(p.get("industry_file", "data_industry/sw_members.csv"))
+        self._industry_map: dict[str, str] | None = None
+        self._equity: list[float] = []
+        self._applied_weight: float | None = None
+
+    def reset_risk_controls(self) -> None:
+        """同一策略实例被多个相位复用时，开跑前清空风控状态。"""
+
+        self._equity.clear()
+        self._applied_weight = None
+
+    def _industry_of(self, symbol: str) -> str | None:
+        """标的所属申万一级行业；无映射返回 ``None``。"""
+
+        if self._industry_map is None:
+            self._industry_map = _load_industry_map(self.industry_file)
+        return self._industry_map.get(symbol.split(".")[0].zfill(6))
+
+    def _apply_industry_cap(self, ranked: list[str], cap: int | None = None) -> list[str]:
+        """按给定顺序保留标的，同一行业不超过 ``cap`` 只。
+
+        Args:
+            ranked: 已按分数从高到低排好的标的列表。
+            cap: 单行业上限，缺省取 ``max_per_industry``；``<=0`` 时原样返回。
+
+        Returns:
+            过滤后的列表。无行业映射的标的归入「未分类」并同样受限，
+            避免未收录的股票绕过分散约束。
+        """
+
+        limit = self.max_per_industry if cap is None else cap
+        if limit <= 0:
+            return ranked
+        industries = [self._industry_of(symbol) for symbol in ranked]
+        # 整池都查不到行业（如行业/主题 ETF 这类非股票池）时不施加约束，
+        # 否则所有标的会被归成同一个「未分类」行业而误杀
+        if not any(industries):
+            return ranked
+        counts: dict[str, int] = {}
+        kept: list[str] = []
+        for symbol, industry in zip(ranked, industries):
+            key = industry or "未分类"
+            if counts.get(key, 0) >= limit:
+                continue
+            counts[key] = counts.get(key, 0) + 1
+            kept.append(symbol)
+        return kept
+
+    def _liquid_enough(self, symbol: str) -> bool:
+        """流动性过滤：日均成交额达不到阈值（或数据不足）的标的不入池。"""
+
+        if self.min_avg_amount <= 0:
+            return True
+        if self.ctx is None:
+            return True
+        avg = self.ctx.avg_amount(symbol, self.liquidity_days)
+        return avg is not None and avg >= self.min_avg_amount
+
+    def _track_equity(self) -> None:
+        """逐日记录账户总值，供波动率目标估算组合已实现波动。"""
+
+        if self.vol_target <= 0 or self.ctx is None:
+            return
+        self._equity.append(float(self.ctx.total_value))
+
+    def _realized_vol(self) -> float | None:
+        """组合近 ``vol_lookback`` 日的年化已实现波动（指数加权）；样本不足返回 ``None``。"""
+
+        need = self.vol_lookback + 1
+        if len(self._equity) < need:
+            return None
+        recent = np.asarray(self._equity[-need:], dtype=float)
+        if np.any(recent <= 0):
+            return None
+        returns = np.diff(recent) / recent[:-1]
+        if returns.size == 0:
+            return None
+        alpha = 2.0 / (self.vol_lookback + 1.0)
+        weights = (1.0 - alpha) ** np.arange(returns.size - 1, -1, -1)
+        total = float(weights.sum())
+        mean = float((weights * returns).sum() / total)
+        var = float((weights * (returns - mean) ** 2).sum() / total)
+        return float(math.sqrt(max(var, 0.0)) * math.sqrt(TRADING_DAYS))
+
+    def _effective_weight(self, base: float | None = None) -> float:
+        """按波动率目标缩放后的总仓位。
+
+        Args:
+            base: 策略自身的总仓位上限，缺省取 ``self.weight``。
+
+        Returns:
+            缩放后的仓位；未启用、样本不足或仍在死区内时返回 ``base`` 或上次生效值。
+        """
+
+        cap = float(base if base is not None else getattr(self, "weight", 1.0))
+        if self.vol_target <= 0:
+            return cap
+        realized = self._realized_vol()
+        if realized is None or realized <= 1e-9:
+            return cap
+        raw = cap * min(1.0, self.vol_target / realized)
+        applied = self._applied_weight
+        if applied is None:
+            self._applied_weight = raw
+            return raw
+        if abs(raw - applied) <= self.vol_tolerance * applied:
+            return applied
+        self._applied_weight = raw
+        return raw
 
     def bind(self, ctx: StrategyContext) -> None:
         self.ctx = ctx

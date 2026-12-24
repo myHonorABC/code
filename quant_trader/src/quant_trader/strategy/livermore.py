@@ -59,9 +59,16 @@ class LivermoreStrategy(Strategy):
         self._stage: dict[str, int] = {}
 
     # ------------------------------------------------------------------ 主循环
+    def on_init(self) -> None:
+        # 同一实例会被多个相位复用：净值缓存、生效仓位与建仓阶段都必须清空，
+        # 否则上一相位残留的 _stage 会让新相位误判「已加满」而不再加仓
+        self.reset_risk_controls()
+        self._stage.clear()
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return
+        self._track_equity()
         self._exit_positions(bars)
         if self.use_market_filter and not self._market_ok():
             return
@@ -116,7 +123,7 @@ class LivermoreStrategy(Strategy):
     def _add_positions(self, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return
-        slot_value = self.ctx.total_value * self.weight / self.max_positions
+        slot_value = self.ctx.total_value * self._effective_weight() / self.max_positions
         for symbol, stage in list(self._stage.items()):
             if stage != 1:
                 continue
@@ -187,6 +194,8 @@ class LivermoreStrategy(Strategy):
                 atr = self._atr(hist)
                 if atr <= 0 or atr / float(close[-1]) < self.min_atr_pct:
                     continue
+            if not self._liquid_enough(symbol):
+                continue
             prior_high = float(high[-self.entry_days - 1 : -1].max())
             if close[-1] <= prior_high:
                 continue
@@ -196,8 +205,10 @@ class LivermoreStrategy(Strategy):
             return
 
         candidates.sort(key=lambda item: item[1], reverse=True)
-        slot_value = self.ctx.total_value * self.weight / self.max_positions
-        for symbol, _ in candidates[:slots]:
+        # 先做行业分散约束再截断：同行业超过上限的标的被跳过，由后续标的补位
+        ranked = self._apply_industry_cap([symbol for symbol, _ in candidates])[:slots]
+        slot_value = self.ctx.total_value * self._effective_weight() / self.max_positions
+        for symbol in ranked:
             bar = bars[symbol]
             budget = slot_value * self.initial_weight
             quantity = int(budget / bar.close // 100 * 100)

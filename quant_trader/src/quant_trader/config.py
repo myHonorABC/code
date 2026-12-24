@@ -95,6 +95,9 @@ class BacktestConfig(BaseSettings):
         400, ge=0, description="行情预热自然日数，仅加载历史，不推进策略、不交易、不计净值"
     )
     initial_capital: float = 1_000_000.0
+    # 空仓现金的年化收益率：按交易日折算逐日计息（默认 0 关闭，历史结果不受影响）。
+    # 择时类策略长期有 20%~30% 的闲置资金，开启后更贴近货币基金的真实收益
+    cash_annual_rate: float = Field(0.0, ge=0.0, description="现金年化收益率，0 表示不计息")
     benchmark: str = "000300.SH"
     # 额外对比基准（只用于报告图表，不参与超额收益计算）
     benchmarks: list[str] = Field(default_factory=list)

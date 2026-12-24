@@ -49,9 +49,13 @@ class IndustryRotationStrategy(Strategy):
         self._counter = 0
 
     # ------------------------------------------------------------------ 主循环
+    def on_init(self) -> None:
+        self.reset_risk_controls()
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return
+        self._track_equity()
         self._counter += 1
         if self._counter < self.rebalance_days:
             return
@@ -67,18 +71,23 @@ class IndustryRotationStrategy(Strategy):
             for symbol in universe:
                 if symbol not in bars:
                     continue
+                if not self._liquid_enough(symbol):
+                    continue
                 momentum = self._momentum(symbol)
                 if momentum is None or momentum <= self.min_momentum:
                     continue
                 scores.append((momentum, symbol))
             scores.sort(reverse=True)
-            targets = [symbol for _, symbol in scores[: self.top_n]]
+            # 先做行业分散约束再截断：同行业超过上限的标的被跳过，由后续标的补位
+            ranked = [symbol for _, symbol in scores]
+            targets = self._apply_industry_cap(ranked)[: self.top_n]
+            momentum_of = {symbol: m for m, symbol in scores}
             if targets:
                 logger.info(
                     "行业轮动 %s | 目标=%s | 动量=%s",
                     dt.date(),
                     targets,
-                    [round(m, 4) for m, _ in scores[: self.top_n]],
+                    [round(momentum_of[symbol], 4) for symbol in targets],
                 )
         self._rebalance(targets, bars)
 
@@ -197,7 +206,8 @@ class IndustryRotationStrategy(Strategy):
             scores.append((m, sym))
 
         scores.sort(reverse=True)
-        top = scores[:top_n]
+        kept = set(self._apply_industry_cap([s for _, s in scores])[:top_n])
+        top = [item for item in scores if item[1] in kept]
         targets = [s for _, s in top]
 
         # 3. 对比持仓，得到 sell/buy
@@ -239,7 +249,7 @@ class IndustryRotationStrategy(Strategy):
 
         if not targets:
             return
-        per_value = self.ctx.total_value * self.weight / len(targets)
+        per_value = self.ctx.total_value * self._effective_weight() / len(targets)
         for symbol in targets:
             bar = bars.get(symbol)
             if bar is None or bar.is_limit_up or bar.close <= 0:
@@ -250,3 +260,10 @@ class IndustryRotationStrategy(Strategy):
             if quantity >= 100:
                 self.ctx.buy(symbol, quantity)
                 logger.info("行业轮动买入 %s %d", symbol, quantity)
+            elif self.vol_target > 0 and delta < 0 and not bar.is_limit_down:
+                # 波动率目标降仓：超配不足死区则不动，避免每期削平上涨的持仓
+                if -delta < self.trim_tolerance * per_value:
+                    continue
+                trim = min(int(-delta / bar.close // 100 * 100), pos.available)
+                if trim >= 100:
+                    self.ctx.sell(symbol, trim)

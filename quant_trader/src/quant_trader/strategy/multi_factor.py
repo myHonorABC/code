@@ -58,6 +58,8 @@ class MultiFactorStrategy(Strategy):
         self.ma_days = int(p.get("ma_days", 200))
         raw_filter = p.get("use_market_filter", "true")
         self.use_market_filter = str(raw_filter).strip().lower() not in ("false", "0", "no")
+        # 多因子按基本面打分选股，行业分散可明显降低集中度风险，本策略缺省开启 cap2
+        self.max_per_industry = max(int(p.get("max_per_industry", 2)), 0)
         self._store = FundamentalStore(
             str(p.get("fundamental_dir", "data_fundamentals_pit")),
             index_code=self.index_code,
@@ -68,6 +70,8 @@ class MultiFactorStrategy(Strategy):
         self._codes: dict[str, str] = {}
 
     def on_init(self) -> None:
+        # 同一策略实例可能被多个相位复用，开跑前清空净值与仓位状态
+        self.reset_risk_controls()
         if not self._store.dates:
             logger.warning(
                 "未找到指数 %s 的基本面快照，策略将无法选股；"
@@ -79,11 +83,12 @@ class MultiFactorStrategy(Strategy):
     def required_history_bars(self) -> int:
         """动量 / 波动 / 均线三组窗口里最长的那个。"""
 
-        return max(self.momentum_days, self.vol_days, self.ma_days) + 10
+        return max(self.momentum_days, self.vol_days, self.ma_days, self.liquidity_days) + 10
 
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return
+        self._track_equity()
         self._counter += 1
         if self._counter < self.rebalance_days:
             return
@@ -92,7 +97,12 @@ class MultiFactorStrategy(Strategy):
         targets: list[str] = []
         if self._market_ok():
             targets = self._select(dt, bars)
-        logger.info("多因子调仓 %s | 目标 %d 只", dt.date(), len(targets))
+        logger.info(
+            "多因子调仓 %s | 目标 %d 只 | 目标仓位 %.2f",
+            dt.date(),
+            len(targets),
+            self._effective_weight(),
+        )
         self._rebalance(targets, bars)
 
     def _market_ok(self) -> bool:
@@ -150,6 +160,8 @@ class MultiFactorStrategy(Strategy):
             factors = self._price_factors(symbol)
             if factors is None:
                 continue
+            if not self._liquid_enough(symbol):
+                continue
             momentum, volatility = factors
             rows.append(
                 {"code": code, "momentum": momentum, "volatility": volatility}
@@ -159,8 +171,8 @@ class MultiFactorStrategy(Strategy):
 
         price = pd.DataFrame(rows).set_index("code")
         scores = self._score(df.loc[price.index], price)
-        picked = scores.sort_values(ascending=False).head(self.num_stocks)
-        return [candidates[code] for code in picked.index]
+        ordered = [candidates[code] for code in scores.sort_values(ascending=False).index]
+        return self._apply_industry_cap(ordered)[: self.num_stocks]
 
     def _price_factors(self, symbol: str) -> tuple[float, float] | None:
         ctx = self.ctx
@@ -230,7 +242,7 @@ class MultiFactorStrategy(Strategy):
 
         if not targets:
             return
-        per_value = self.ctx.total_value * self.weight / len(targets)
+        per_value = self.ctx.total_value * self._effective_weight() / len(targets)
         for symbol in targets:
             bar = bars.get(symbol)
             if bar is None or bar.is_limit_up or bar.close <= 0:
@@ -240,6 +252,14 @@ class MultiFactorStrategy(Strategy):
             quantity = int(delta / bar.close // 100 * 100)
             if quantity >= 100:
                 self.ctx.buy(symbol, quantity)
+            elif self.vol_target > 0 and delta < 0 and not bar.is_limit_down:
+                # 波动率目标降仓时按目标市值卖出超配部分；单只偏离不足死区则不动，
+                # 否则每期都把上涨的股票 trim 回去，换手翻倍且系统性削弱动量
+                if -delta < self.trim_tolerance * per_value:
+                    continue
+                trim = min(int(-delta / bar.close // 100 * 100), pos.available)
+                if trim >= 100:
+                    self.ctx.sell(symbol, trim)
 
     # ------------------------------------------------------------------ 独立选股
     def select_targets_via_history(self, feed, end_date, holdings=None):
@@ -302,6 +322,12 @@ class MultiFactorStrategy(Strategy):
             symbol = candidates.get(code)
             if symbol is None:
                 continue
+            if self.min_avg_amount > 0:
+                amounts = feed.field_window(symbol, dt_ref, "amount", self.liquidity_days)
+                if amounts is None or len(amounts) < self.liquidity_days:
+                    continue
+                if float(sum(amounts) / len(amounts)) < self.min_avg_amount:
+                    continue
             window = max(self.momentum_days + self.momentum_skip, self.vol_days) + 1
             closes = feed.close_window(symbol, dt_ref, window)
             if closes is None or len(closes) < window:
@@ -325,18 +351,19 @@ class MultiFactorStrategy(Strategy):
 
         price = pd.DataFrame(rows).set_index("code")
         scores = self._score(df.loc[price.index], price)
-        picked = scores.sort_values(ascending=False).head(self.num_stocks)
-        targets = [candidates[code] for code in picked.index]
+        ordered = [candidates[code] for code in scores.sort_values(ascending=False).index]
+        targets = self._apply_industry_cap(ordered)[: self.num_stocks]
+        picked_codes = [bare_code(symbol) for symbol in targets]
 
         sell = [s for s in holdings_set if s not in targets]
         buy = [s for s in targets if s not in holdings_set]
 
         rationale_parts.append(
-            f"universe={len(feed.symbols)}, 过滤后={len(df)}, 打分后={len(picked)}, "
+            f"universe={len(feed.symbols)}, 过滤后={len(df)}, 打分后={len(ordered)}, "
             f"top_n={self.num_stocks}"
         )
         return {
             "targets": targets, "sell": sell, "buy": buy,
             "market_ok": True, "rationale": "；".join(rationale_parts),
-            "scores": {candidates[code]: float(scores[code]) for code in picked.index},
+            "scores": {candidates[code]: float(scores[code]) for code in picked_codes},
         }

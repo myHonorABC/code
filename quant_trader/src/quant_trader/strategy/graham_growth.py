@@ -97,6 +97,8 @@ class GrahamGrowthStrategy(Strategy):
         self._warned_mismatch = False
 
     def on_init(self) -> None:
+        # 同一策略实例可能被多个相位复用，开跑前清空净值与仓位状态
+        self.reset_risk_controls()
         if not self._store.dates:
             logger.warning(
                 "未找到指数 %s 的基本面快照，策略将无法选股；"
@@ -105,9 +107,13 @@ class GrahamGrowthStrategy(Strategy):
             )
 
     # ------------------------------------------------------------------ 主循环
+    def required_history_bars(self) -> int:
+        return max(self.ma_days, self.liquidity_days) + 10
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
         if self.ctx is None:
             return
+        self._track_equity()
         self._counter += 1
         if self._counter < self.rebalance_days:
             return
@@ -116,7 +122,12 @@ class GrahamGrowthStrategy(Strategy):
         targets: list[str] = []
         if self._market_ok():
             targets = self._select(dt, bars)
-        logger.info("格雷厄姆成长股调仓 %s | 目标 %d 只", dt.date(), len(targets))
+        logger.info(
+            "格雷厄姆成长股调仓 %s | 目标 %d 只 | 目标仓位 %.2f",
+            dt.date(),
+            len(targets),
+            self._effective_weight(),
+        )
         self._rebalance(targets, bars)
 
     def _market_ok(self) -> bool:
@@ -172,12 +183,13 @@ class GrahamGrowthStrategy(Strategy):
         if df.empty:
             return []
 
-        picked = df.sort_values("ratio", ascending=False).head(self.num_stocks)
+        ordered_codes = list(df.sort_values("ratio", ascending=False).index)
+        symbols = [candidates[code] for code in ordered_codes if code in candidates]
+        symbols = [symbol for symbol in symbols if self._liquid_enough(symbol)]
+        # 行业分散约束在多因子上的验证结论同样适用于基本面选股，缺省值由策略层给定
+        symbols = self._apply_industry_cap(symbols)[: self.num_stocks]
         targets: list[str] = []
-        for code in picked.index:
-            symbol = candidates.get(code)
-            if symbol is None:
-                continue
+        for symbol in symbols:
             bar = bars.get(symbol)
             if bar is None or bar.is_limit_up or bar.is_limit_down:
                 continue
@@ -203,7 +215,7 @@ class GrahamGrowthStrategy(Strategy):
 
         if not targets:
             return
-        per_value = self.ctx.total_value * self.weight / len(targets)
+        per_value = self.ctx.total_value * self._effective_weight() / len(targets)
         for symbol in targets:
             bar = bars.get(symbol)
             if bar is None or bar.is_limit_up or bar.close <= 0:
@@ -213,6 +225,13 @@ class GrahamGrowthStrategy(Strategy):
             quantity = int(delta / bar.close // 100 * 100)
             if quantity >= 100:
                 self.ctx.buy(symbol, quantity)
+            elif self.vol_target > 0 and delta < 0 and not bar.is_limit_down:
+                # 波动率目标降仓：超配不足死区则不动，避免每期削平上涨的持仓
+                if -delta < self.trim_tolerance * per_value:
+                    continue
+                trim = min(int(-delta / bar.close // 100 * 100), pos.available)
+                if trim >= 100:
+                    self.ctx.sell(symbol, trim)
 
     # ------------------------------------------------------------------ 独立选股
     def select_targets_via_history(self, feed, end_date, holdings=None):
@@ -281,9 +300,15 @@ class GrahamGrowthStrategy(Strategy):
                 "market_ok": True, "rationale": "；".join(rationale_parts), "scores": {},
             }
 
-        picked = df.sort_values("ratio", ascending=False).head(self.num_stocks)
-        targets = [candidates.get(code, code) for code in picked.index]
-        targets = [t for t in targets if t in feed.symbols]  # 确保在行情池里
+        ordered = [
+            candidates[code]
+            for code in df.sort_values("ratio", ascending=False).index
+            if code in candidates
+        ]
+        targets = [
+            t for t in self._apply_industry_cap(ordered)[: self.num_stocks] if t in feed.symbols
+        ]
+        picked = df.loc[[code for code in df.sort_values("ratio", ascending=False).index if candidates.get(code) in targets]]
 
         sell = [s for s in holdings_set if s not in targets]
         buy = [s for s in targets if s not in holdings_set]

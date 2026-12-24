@@ -133,6 +133,78 @@ _FUND_FILE_CACHE: dict[tuple[str, int, int], dict[str, date | None]] = {}
 _PREFLIGHT_CACHE_LOCK = threading.Lock()
 _PREFLIGHT_CACHE_MAX = 4000
 
+#: 各标的行情文件的首个交易日缓存：相位起点对齐时只关心「池内最早哪天有行情」
+_FIRST_BAR_CACHE: dict[tuple[str, int, int], date | None] = {}
+
+
+def _first_bar_date(path: Path) -> date | None:
+    """读取单个行情文件的首个交易日（带 mtime 缓存）；文件缺失或损坏返回 None。"""
+
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _PREFLIGHT_CACHE_LOCK:
+        if key in _FIRST_BAR_CACHE:
+            return _FIRST_BAR_CACHE[key]
+    day: date | None = None
+    try:
+        frame = pd.read_parquet(path, columns=["datetime"])
+        if not frame.empty:
+            day = pd.to_datetime(frame["datetime"]).min().date()
+    except (OSError, ValueError):
+        day = None
+    with _PREFLIGHT_CACHE_LOCK:
+        if len(_FIRST_BAR_CACHE) >= _PREFLIGHT_CACHE_MAX:
+            _FIRST_BAR_CACHE.clear()
+        _FIRST_BAR_CACHE[key] = day
+    return day
+
+
+def _first_tradable_day(
+    universe: list[str], cache_dir: str, adjust: str = "qfq", source: str = "xueqiu"
+) -> date | None:
+    """标的池内最早出现行情的那一天；池为空或无缓存时返回 None。
+
+    引擎会跳过「当日没有任何可交易标的」的交易日，不会调用策略。若回测起点早于
+    这个日期，所有相位都会被压缩到同一天开始计数，相位平均退化为单次回测。
+    """
+
+    if not universe:
+        return None
+    cache = DataCache(cache_dir)
+    earliest: date | None = None
+    for symbol in universe:
+        day = _first_bar_date(cache._path(symbol, adjust, source))
+        if day is None:
+            continue
+        if earliest is None or day < earliest:
+            earliest = day
+    return earliest
+
+
+def align_phase_base(start: date, first_tradable: date | None) -> date:
+    """相位基准起点不能早于池内首个可交易日，否则各相位会被引擎压到同一天。"""
+
+    if first_tradable is not None and start < first_tradable:
+        return first_tradable
+    return start
+
+
+def phase_start_dates(
+    base: date, count: int, calendar: Any, end: date
+) -> list[date]:
+    """从 ``base`` 起连续生成 ``count`` 个交易日作为相位起点。"""
+
+    starts: list[date] = []
+    cursor = base
+    while len(starts) < count and cursor <= end:
+        if calendar.is_trading_day(cursor):
+            starts.append(cursor)
+        cursor += timedelta(days=1)
+    return starts
+
 
 def _fund_file_map(file: Path) -> dict[str, date | None]:
     """读取单个基本面报告期文件，返回 {6 位代码: 该文件内最早公告日}（带 mtime 缓存）。"""
@@ -448,6 +520,14 @@ STRATEGY_META: list[dict[str, Any]] = [
             },
             {"name": "lookback", "label": "动量回看天数", "default": 20, "min": 2, "max": 250, "step": 1},
             {
+                "name": "momentum_skip",
+                "label": "跳过最近交易日（0=不跳过）",
+                "default": 0,
+                "min": 0,
+                "max": 60,
+                "step": 1,
+            },
+            {
                 "name": "max_positions",
                 "label": "最大持仓数",
                 "default": 10,
@@ -484,6 +564,14 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "label": "启用指数过滤（true/false）",
                 "type": "text",
                 "default": "true",
+            },
+            {
+                "name": "max_per_industry",
+                "label": "单行业最多持仓数（0=不约束）",
+                "default": 0,
+                "min": 0,
+                "max": 10,
+                "step": 1,
             },
         ],
     },
@@ -903,6 +991,14 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "max": 1.0,
                 "step": 0.05,
             },
+            {
+                "name": "max_per_industry",
+                "label": "单行业最多持仓数（0=不约束）",
+                "default": 0,
+                "min": 0,
+                "max": 10,
+                "step": 1,
+            },
         ],
     },
     {
@@ -1024,6 +1120,68 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "type": "text",
                 "default": "true",
             },
+            {
+                "name": "min_avg_amount",
+                "label": "最低日均成交额（元，0=不限制）",
+                "default": 0,
+                "min": 0,
+                "max": 2000000000,
+                "step": 10000000,
+            },
+            {
+                "name": "liquidity_days",
+                "label": "成交额统计天数",
+                "default": 20,
+                "min": 5,
+                "max": 60,
+                "step": 1,
+            },
+            {
+                "name": "vol_target",
+                "label": "目标年化波动（0=关闭）",
+                "default": 0,
+                "min": 0,
+                "max": 0.6,
+                "step": 0.01,
+            },
+            {
+                "name": "vol_lookback",
+                "label": "组合波动估算窗口",
+                "default": 20,
+                "min": 5,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "vol_tolerance",
+                "label": "仓位调整死区（0.1=偏离10%才调）",
+                "default": 0.1,
+                "min": 0.0,
+                "max": 0.5,
+                "step": 0.05,
+            },
+            {
+                "name": "trim_tolerance",
+                "label": "单只减仓死区（0.25=超配25%才卖）",
+                "default": 0.25,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "max_per_industry",
+                "label": "单行业最多入选只数（0=不限制）",
+                "default": 2,
+                "min": 0,
+                "max": 10,
+                "step": 1,
+            },
+            {
+                "name": "industry_file",
+                "label": "行业映射文件",
+                "default": "data_industry/sw_members.csv",
+                "type": "text",
+            },
         ],
     },
     {
@@ -1121,6 +1279,14 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "type": "text",
                 "default": "true",
             },
+            {
+                "name": "max_per_industry",
+                "label": "单行业最多持仓数（0=不约束）",
+                "default": 0,
+                "min": 0,
+                "max": 10,
+                "step": 1,
+            },
         ],
     },
     {
@@ -1211,6 +1377,14 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "label": "启用大盘过滤（true/false）",
                 "type": "text",
                 "default": "true",
+            },
+            {
+                "name": "max_per_industry",
+                "label": "单行业最多持仓数（0=不约束）",
+                "default": 0,
+                "min": 0,
+                "max": 10,
+                "step": 1,
             },
         ],
     },
@@ -3871,13 +4045,19 @@ class WebService:
             N = MAX_PHASE_COUNT
 
         # 生成连续交易日起点：从 cfg.start_date 起 N 个交易日
-        base = cfg.start_date
-        start_date_set: list[date] = []
-        cursor = base
-        while len(start_date_set) < N and cursor <= cfg.end_date:
-            if calendar.is_trading_day(cursor):
-                start_date_set.append(cursor)
-            cursor += timedelta(days=1)
+        # 起点若早于池内首个可交易日，引擎会跳过空窗期、把各相位压缩到同一天开始，
+        # 相位平均会静默退化成单次回测，因此先把基准起点抬到首个有效交易日。
+        first_tradable = _first_tradable_day(
+            list(cfg.universe), cfg.data.cache_dir, cfg.data.adjust, cfg.data.source
+        )
+        base = align_phase_base(cfg.start_date, first_tradable)
+        if base != cfg.start_date:
+            task.log(
+                f"相位起点对齐：起始日 {cfg.start_date} 早于池内首个可交易日 {base}，"
+                f"相位区间改为从 {base} 开始（否则各相位会集中在同一天，相位平均失效）"
+            )
+            cfg = cfg.model_copy(update={"start_date": base})
+        start_date_set = phase_start_dates(base, N, calendar, cfg.end_date)
 
         if len(start_date_set) < 2:
             task.log("相位平均：可用起点不足 2 个，降级为单次回测")

@@ -279,6 +279,9 @@ class MomentumStrategy(Strategy):
     def __init__(self, params: dict | None = None) -> None:
         super().__init__(params)
         self.lookback = int(self.params.get("lookback", 20))
+        # 跳过最近 N 个交易日再算动量（经典 12-1 动量口径），用于规避短期反转；
+        # 0 表示直接从最新收盘价算起，与历史结果一致
+        self.momentum_skip = max(int(self.params.get("momentum_skip", 0)), 0)
         self.weight = float(self.params.get("weight", 0.9))
         self.max_positions = int(self.params.get("max_positions", 10))
         self.rebalance_days = int(self.params.get("rebalance_days", 20))
@@ -293,7 +296,11 @@ class MomentumStrategy(Strategy):
         )
         self._bars = 0
 
+    def on_init(self) -> None:
+        self.reset_risk_controls()
+
     def on_bar(self, dt: datetime, bars: dict[str, Bar]) -> None:
+        self._track_equity()
         tradable = _tradable_bars(self.ctx, bars)
         if len(tradable) <= 1:
             self._on_bar_single(tradable)
@@ -303,10 +310,28 @@ class MomentumStrategy(Strategy):
             return
         self._on_bar_portfolio(tradable)
 
+    def _momentum(self, symbol: str) -> float | None:
+        """近 ``lookback`` 日收益；``momentum_skip`` > 0 时跳过最近若干交易日。"""
+
+        ctx = self.ctx
+        if ctx is None:
+            return None
+        if self.momentum_skip <= 0:
+            return ctx.change(symbol, self.lookback)
+        need = self.lookback + self.momentum_skip + 1
+        hist = ctx.history(symbol, need)
+        if len(hist) < need:
+            return None
+        close = hist["close"].to_numpy(dtype=float)
+        base = close[-1 - self.momentum_skip - self.lookback]
+        if base <= 0:
+            return None
+        return float(close[-1 - self.momentum_skip] / base - 1.0)
+
     def _on_bar_single(self, bars: dict[str, Bar]) -> None:
         ctx = self.ctx
         for symbol, bar in bars.items():
-            ret = ctx.change(symbol, self.lookback)
+            ret = self._momentum(symbol)
             if ret is None:
                 continue
             pos = ctx.position(symbol)
@@ -325,13 +350,18 @@ class MomentumStrategy(Strategy):
         scores: list[tuple[float, str, float]] = []
         if allow_entry:
             for symbol, bar in bars.items():
-                ret = ctx.change(symbol, self.lookback)
+                ret = self._momentum(symbol)
                 if ret is None:
+                    continue
+                if not self._liquid_enough(symbol):
                     continue
                 if ret > 0:
                     scores.append((ret, symbol, bar.close))
         scores.sort(reverse=True)
-        selected = scores[: max(1, self.max_positions)]
+        # 先做行业分散约束再截断：同行业超过上限的标的被跳过，由后续标的补位
+        ranked = [symbol for _, symbol, _ in scores]
+        kept = set(self._apply_industry_cap(ranked)[: max(1, self.max_positions)])
+        selected = [item for item in scores if item[1] in kept]
         targets = {symbol for _, symbol, _ in selected}
 
         for symbol, pos in list(ctx.account.positions.items()):
@@ -339,13 +369,23 @@ class MomentumStrategy(Strategy):
                 ctx.sell(symbol, pos.available)
         if not selected:
             return
-        per_value = ctx.total_value * self.weight / len(selected)
+        per_value = ctx.total_value * self._effective_weight() / len(selected)
         for _, symbol, price in selected:
             target_qty = int(per_value / price // 100 * 100) if price > 0 else 0
             pos = ctx.position(symbol)
             delta = target_qty - pos.quantity
             if delta >= 100:
                 ctx.buy(symbol, delta)
+            elif self.vol_target > 0 and delta < 0 and pos.available > 0:
+                # 波动率目标降仓：超配不足死区则不动，避免每期削平上涨的持仓
+                bar = bars.get(symbol)
+                if bar is None or bar.is_limit_down:
+                    continue
+                if -delta * price < self.trim_tolerance * per_value:
+                    continue
+                trim = min(int(-delta // 100 * 100), pos.available)
+                if trim >= 100:
+                    ctx.sell(symbol, trim)
 
     # ------------------------------------------------------------------ 独立选股
     def select_targets_via_history(self, feed, end_date, holdings=None):
@@ -381,22 +421,28 @@ class MomentumStrategy(Strategy):
                 "market_ok": False, "rationale": "；".join(rationale_parts), "scores": {},
             }
 
-        # 动量排名
+        # 动量排名（momentum_skip > 0 时跳过最近若干交易日，与 on_bar 口径一致）
+        momentum_skip = max(int(p.get("momentum_skip", 0)), 0)
+        need = lookback + momentum_skip + 1
         universe = [s for s in feed.symbols if s != index_sym]
         scores = []
         skip = {"short": 0, "no_data": 0, "non_positive": 0}
         for sym in universe:
-            closes = feed.close_window(sym, dt_ref, lookback + 2)
+            closes = feed.close_window(sym, dt_ref, need + 1)
             if closes is None:
                 skip["no_data"] += 1; continue
-            if len(closes) < lookback + 1:
+            if len(closes) < need:
                 skip["short"] += 1; continue
-            m = closes[-1] / closes[-1 - lookback] - 1.0
+            base = closes[-1 - momentum_skip - lookback]
+            if base <= 0:
+                skip["no_data"] += 1; continue
+            m = closes[-1 - momentum_skip] / base - 1.0
             if m <= 0:
                 skip["non_positive"] += 1; continue
             scores.append((m, sym))
         scores.sort(reverse=True)
-        top = scores[:max_positions]
+        kept = set(self._apply_industry_cap([s for _, s in scores])[:max_positions])
+        top = [item for item in scores if item[1] in kept]
         targets = [s for _, s in top]
 
         holdings_set = set(holdings or {})
