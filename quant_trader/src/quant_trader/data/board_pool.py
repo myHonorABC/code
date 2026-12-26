@@ -35,7 +35,13 @@ BOARD_PREFIXES: dict[str, tuple[str, tuple[str, ...]]] = {
     "csi": ("沪深全市场", ("00", "30", "60", "68")),
     "mom": ("动量大盘", ("00", "30", "60", "68")),
     "mom_y": ("动量年更", ("00", "30", "60", "68")),
+    "mom_r": ("动量年度", ("00", "30", "60", "68")),
 }
+
+#: 动量年度池（``board_mom_r_*``）：按过去一年收益率排名取前 N
+MOM_R_LOOKBACK = 252
+#: 价格快照允许的最大滞后天数（超过视为停牌 / 数据缺失）
+MOM_R_MAX_LAG_DAYS = 60
 
 #: 动量宽池（``board_mom_*``）的选样规则，与 scripts/build_momentum_pool.py 共用
 MOM_INDUSTRY_SHARE = 0.05
@@ -75,6 +81,7 @@ def parse_pool_stem(stem: str) -> dict[str, Any] | None:
         label = {
             "mom": f"动量大盘宽池{board.group('size')}只",
             "mom_y": f"动量年更宽池{board.group('size')}只",
+            "mom_r": f"动量年度池{board.group('size')}只（前一年动量前{board.group('size')}）",
         }.get(board.group("board")) or f"{name}市值池{board.group('size')}只"
         return {
             "kind": "board",
@@ -255,6 +262,58 @@ def _momentum_top(
     return sorted(picked)
 
 
+def _load_closes(cache_dir: Path) -> dict[str, tuple[list, list]]:
+    """一次性读入全部前复权收盘价序列（symbol → (日期列表, 收盘价列表)）。"""
+
+    out: dict[str, tuple[list, list]] = {}
+    for path in cache_dir.glob("*_qfq_*.parquet"):
+        parts = path.stem.split("_")
+        if len(parts) < 3:
+            continue
+        code, market = parts[0], parts[1]
+        try:
+            frame = pd.read_parquet(path, columns=["datetime", "close"]).sort_values(
+                "datetime"
+            )
+        except (OSError, ValueError):
+            continue
+        if frame.empty:
+            continue
+        out[f"{code}{_MARKET_SUFFIX.get(market, '.' + market)}"] = (
+            frame["datetime"].tolist(),
+            frame["close"].tolist(),
+        )
+    return out
+
+
+def _momentum_rank_top(
+    closes: dict[str, tuple[list, list]],
+    day: date,
+    size: int,
+    prefixes: tuple[str, ...],
+    lookback: int = MOM_R_LOOKBACK,
+) -> list[str]:
+    """过去 ``lookback`` 个交易日收益率排名前 ``size`` 只（不含当日之后的数据）。"""
+
+    moment = pd.Timestamp(day)
+    rows: list[tuple[str, float]] = []
+    for symbol, (dates, values) in closes.items():
+        if not _is_stock(symbol) or not symbol.split(".")[0].startswith(prefixes):
+            continue
+        index = bisect.bisect_right(dates, moment) - 1
+        if index < lookback:
+            continue
+        if (day - pd.Timestamp(dates[index]).date()).days > MOM_R_MAX_LAG_DAYS:
+            continue
+        latest = float(values[index])
+        base = float(values[index - lookback])
+        if latest <= 0 or base <= 0:
+            continue
+        rows.append((symbol, latest / base - 1.0))
+    rows.sort(key=lambda item: item[1], reverse=True)
+    return sorted(symbol for symbol, _ret in rows[:size])
+
+
 def rebuild(
     pool_path: Path,
     cache_dir: Path,
@@ -308,7 +367,7 @@ def rebuild(
         }
 
     # 板块池：保留已有期别，按规则补到最新
-    annual = spec["board"] == "mom_y"
+    annual = spec["board"] in ("mom_y", "mom_r")
     schedule = _annual_dates if annual else _semi_dates
     anchor = date.fromisoformat(dates[-1]) if dates else first
     plan = list(dates) + [
@@ -320,11 +379,15 @@ def rebuild(
     momentum = spec["board"] in ("mom", "mom_y")
     industry = _load_industry(cache_dir) if momentum else {}
     quote_starts = _load_quote_starts(cache_dir) if momentum else {}
+    rank_mom = spec["board"] == "mom_r"
+    closes = _load_closes(cache_dir) if rank_mom else {}
 
     rebuilt: dict[str, list[str]] = {}
     for text in plan:
         day = date.fromisoformat(text)
-        if momentum:
+        if rank_mom:
+            picked = _momentum_rank_top(closes, day, spec["size"], spec["prefixes"])
+        elif momentum:
             picked = _momentum_top(caps, day, spec["size"], industry, quote_starts)
         else:
             pool = _snapshot(caps, day)

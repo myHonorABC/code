@@ -48,9 +48,15 @@ SCHEMES: list[tuple[str, tuple[float, float, float, float]]] = [
     ("S5 质量主导", (0.25, 0.25, 0.30, 0.20)),
 ]
 
-#: 龙头重检频率：annual = 每年首个交易日；semi = 每半年（1 月 + 7 月）首个交易日
-DETECT_LABELS = {"annual": "年度重检", "semi": "半年度重检"}
-DETECT_CHOICES = ("annual", "semi")
+#: 龙头重检频率：annual = 每年首个交易日；semi = 每半年（1 月 + 7 月）首个交易日；
+#: biennial = 每两年首个交易日（只在锚点年起算的偶数年重排）
+DETECT_LABELS = {
+    "annual": "年度重检",
+    "semi": "半年度重检",
+    "biennial": "两年重检",
+    "m18": "1.5 年重检",
+}
+DETECT_CHOICES = ("annual", "semi", "biennial", "m18")
 
 #: 入池过滤：上市够早、最新行情够新、K 线够多，避免次新股噪声
 POOL_MIN_LAST_BAR = date(2026, 9, 1)
@@ -122,6 +128,10 @@ class LeaderPoolSpec:
             )
             if self.detect == "semi":
                 base += "_semi"
+            elif self.detect == "biennial":
+                base += "_biennial"
+            elif self.detect == "m18":
+                base += "_m18"
             name = f"{base}_membership.json"
         if not name.lower().endswith(".json"):
             name += ".json"
@@ -398,7 +408,7 @@ def _rebalance_days(
     anchor: date,
     detect: str,
 ) -> list[pd.Timestamp]:
-    """检测日：锚点日 + 区间内每年（或每半年）首个交易日。"""
+    """检测日：锚点日 + 区间内每年 / 每半年 / 每两年 / 每 18 个月的首个交易日。"""
 
     stamps = pd.DatetimeIndex(panel.index)
     days: list[pd.Timestamp] = []
@@ -407,18 +417,38 @@ def _rebalance_days(
         days.append(earlier[-1])
     elif len(stamps):
         days.append(stamps[0])
-    months = (1, 7) if detect == "semi" else (1,)
-    for year in range(start.year, end.year + 1):
-        for month in months:
-            later = stamps[stamps >= pd.Timestamp(date(year, month, 1))]
-            if len(later) == 0:
-                continue
-            day = later[0]
-            if day > pd.Timestamp(end):
-                continue
-            if days and day <= days[-1]:
-                continue
-            days.append(day)
+    if detect == "m18":
+        # 锚点所在月起，每 18 个月的首个交易日
+        targets: list[tuple[int, int]] = []
+        base = anchor.year * 12 + anchor.month - 1
+        step_index = 0
+        while True:
+            index = base + 18 * step_index
+            year, month0 = divmod(index, 12)
+            if year > end.year:
+                break
+            if year >= start.year:
+                targets.append((year, month0 + 1))
+            step_index += 1
+    else:
+        months = (1, 7) if detect == "semi" else (1,)
+        step = 2 if detect == "biennial" else 1
+        targets = [
+            (year, month)
+            for year in range(start.year, end.year + 1)
+            if not (year - anchor.year) % step
+            for month in months
+        ]
+    for year, month in targets:
+        later = stamps[stamps >= pd.Timestamp(date(year, month, 1))]
+        if len(later) == 0:
+            continue
+        day = later[0]
+        if day > pd.Timestamp(end):
+            continue
+        if days and day <= days[-1]:
+            continue
+        days.append(day)
     return days
 
 

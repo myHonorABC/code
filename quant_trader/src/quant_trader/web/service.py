@@ -464,15 +464,23 @@ def membership_file_label(stem: str) -> str | None:
             return f"动量大盘宽池{board_pool.group(2)}只（半年度重建）"
         if board_pool.group(1) == "mom_y":
             return f"动量年更宽池{board_pool.group(2)}只（年度重建）"
+        if board_pool.group(1) == "mom_r":
+            return f"动量年度池{board_pool.group(2)}只（年度重检·前一年动量）"
         board_name = {
             "sh_main": "上证主板", "sz_main": "深证主板", "cyb": "创业板",
             "star": "科创板", "bj": "北证", "csi": "全市场",
         }.get(board_pool.group(1), board_pool.group(1))
         return f"{board_name}市值池{board_pool.group(2)}只（半年度重建）"
-    leader = re.fullmatch(r"leader_(?:dyn|custom)_(\d+)(?:_(\d+))?(_semi)?", prefix)
+    leader = re.fullmatch(
+        r"leader_(?:dyn|custom)_(\d+)(?:_(\d+))?(_semi|_biennial|_m18)?", prefix
+    )
     if leader:
         scheme = f"S{leader.group(2)}" if leader.group(2) else "自定义权重"
-        detect = "半年度" if leader.group(3) else "年度"
+        detect = {
+            "_semi": "半年度",
+            "_biennial": "两年",
+            "_m18": "1.5 年",
+        }.get(leader.group(3) or "", "年度")
         return f"行业龙头{leader.group(1)}只（{scheme}·{detect}重检）"
     code = MEMBERSHIP_PREFIX_CODES.get(prefix)
     if code is None and re.fullmatch(r"\d{6}", prefix):
@@ -3775,7 +3783,9 @@ class WebService:
 
         detect = str(payload.get("detect") or "annual").strip().lower()
         if detect not in DETECT_CHOICES:
-            raise ValueError("重检频率只能选 annual（年度）或 semi（半年度）")
+            raise ValueError(
+                "重检频率只能选 annual（年度）、semi（半年度）、biennial（两年）或 m18（1.5 年）"
+            )
 
         raw_weights = payload.get("weights")
         weights: list[float] | None = None
