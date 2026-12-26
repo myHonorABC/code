@@ -28,7 +28,11 @@ import pandas as pd
 import yaml
 from pydantic import ValidationError
 
-from quant_trader.analysis.metrics import compute_metrics
+from quant_trader.analysis.metrics import (
+    TRADING_DAYS,
+    closed_trade_outcomes,
+    compute_metrics,
+)
 from quant_trader.analysis.report import build_next_trade_plan, generate_report
 from quant_trader.config import BacktestConfig, load_config
 from quant_trader.data.cache import DataCache
@@ -247,7 +251,19 @@ def _fund_file_map(file: Path) -> dict[str, date | None]:
 MAX_PHASE_COUNT = 60
 
 #: 相位收益口径的中文标签（报告标题与提示文案统一取这里）
-PHASE_MODE_LABELS = {"median": "中位净值", "mean": "等权平均", "vote": "多数投票"}
+PHASE_MODE_LABELS = {
+    "median": "中位净值",
+    "mean": "等权平均",
+    "vote": "多数投票",
+    "weighted_vote": "绩效加权投票",
+    "smooth_weighted_vote": "平滑绩效加权投票",
+}
+#: 快速绩效加权投票的冷启动要求
+PHASE_WEIGHT_MIN_HISTORY = 60
+PHASE_WEIGHT_MIN_CLOSED = 10
+#: 平滑绩效加权：252 日滚动夏普/卡玛，60 日 EMA 逐渐靠拢目标权重
+PHASE_SMOOTH_LOOKBACK = 252
+PHASE_SMOOTH_DAYS = 60
 
 #: 相位平均的默认参数：10 相位 + 多数投票（可用 YAML / 前端覆盖）
 DEFAULT_PHASE_COUNT = 10
@@ -438,6 +454,10 @@ def membership_file_label(stem: str) -> str | None:
         return f"静态随机池{static_pool.group(1)}只（种子{static_pool.group(2)}）"
     board_pool = re.fullmatch(r"board_([a-z_]+?)_(\d+)", prefix)
     if board_pool:
+        if board_pool.group(1) == "mom":
+            return f"动量大盘宽池{board_pool.group(2)}只（半年度重建）"
+        if board_pool.group(1) == "mom_y":
+            return f"动量年更宽池{board_pool.group(2)}只（年度重建）"
         board_name = {
             "sh_main": "上证主板", "sz_main": "深证主板", "cyb": "创业板",
             "star": "科创板", "bj": "北证", "csi": "全市场",
@@ -932,6 +952,145 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "max": 120,
                 "step": 1,
             },
+            {
+                "name": "industry_filter",
+                "label": "行业宽度择时 true/false（需先有行业指数缓存）",
+                "default": "false",
+                "type": "text",
+            },
+            {
+                "name": "industry_days",
+                "label": "行业动量天数",
+                "default": 20,
+                "min": 5,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "industry_breadth_min",
+                "label": "行业正动量占比门槛",
+                "default": 0.5,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "industry_dir",
+                "label": "行业指数目录",
+                "default": "data_cache/industry_index",
+                "type": "text",
+            },
+        ],
+    },
+    {
+        "name": "momentum_breakout",
+        "label": "动量突破",
+        "description": "120 日动量选观察池，40 日通道突破买入、跌破卖出；调出观察池不强制卖出，沪深300 低于 MA200 时只出不进。",
+        "params": [
+            {
+                "name": "index_symbol",
+                "label": "指数代码",
+                "default": "000300.SH",
+                "type": "text",
+            },
+            {
+                "name": "momentum_days",
+                "label": "动量周期",
+                "default": 120,
+                "min": 20,
+                "max": 250,
+                "step": 10,
+            },
+            {
+                "name": "top_n",
+                "label": "观察池只数",
+                "default": 10,
+                "min": 1,
+                "max": 30,
+                "step": 1,
+            },
+            {
+                "name": "rebalance_days",
+                "label": "调仓间隔（交易日）",
+                "default": 20,
+                "min": 1,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "entry_days",
+                "label": "突破周期",
+                "default": 40,
+                "min": 5,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "exit_days",
+                "label": "跌破周期",
+                "default": 40,
+                "min": 3,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "max_positions",
+                "label": "最大持仓数",
+                "default": 10,
+                "min": 1,
+                "max": 30,
+                "step": 1,
+            },
+            {
+                "name": "weight",
+                "label": "总仓位上限",
+                "default": 0.95,
+                "min": 0.1,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "ma_days",
+                "label": "市场均线",
+                "default": 200,
+                "min": 50,
+                "max": 250,
+                "step": 10,
+            },
+            {
+                "name": "use_market_filter",
+                "label": "市场过滤 true/false",
+                "default": "true",
+                "type": "text",
+            },
+            {
+                "name": "industry_filter",
+                "label": "行业宽度择时 true/false（需先有行业指数缓存）",
+                "default": "false",
+                "type": "text",
+            },
+            {
+                "name": "industry_days",
+                "label": "行业动量天数",
+                "default": 20,
+                "min": 5,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "industry_breadth_min",
+                "label": "行业正动量占比门槛",
+                "default": 0.4,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "industry_dir",
+                "label": "行业指数目录",
+                "default": "data_cache/industry_index",
+                "type": "text",
+            },
         ],
     },
     {
@@ -1021,7 +1180,7 @@ STRATEGY_META: list[dict[str, Any]] = [
             {
                 "name": "num_stocks",
                 "label": "持仓股票数",
-                "default": 20,
+                "default": 10,
                 "min": 5,
                 "max": 50,
                 "step": 1,
@@ -1099,6 +1258,22 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "step": 0.05,
             },
             {
+                "name": "w_earnings_accel",
+                "label": "盈利加速度权重（本期-上期净利润同比）",
+                "default": 0.0,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "w_amplitude",
+                "label": "振幅权重（20 日高低振幅，越低越好）",
+                "default": 0.0,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
                 "name": "weight",
                 "label": "总仓位上限",
                 "default": 0.95,
@@ -1119,6 +1294,34 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "label": "启用大盘过滤（true/false）",
                 "type": "text",
                 "default": "true",
+            },
+            {
+                "name": "industry_filter",
+                "label": "启用行业宽度择时（false/true，与均线条件同时满足才开仓）",
+                "type": "text",
+                "default": "false",
+            },
+            {
+                "name": "industry_days",
+                "label": "行业宽度动量回看天数",
+                "default": 20,
+                "min": 5,
+                "max": 120,
+                "step": 1,
+            },
+            {
+                "name": "industry_breadth_min",
+                "label": "行业宽度阈值（正收益行业占比，0.5=半数）",
+                "default": 0.5,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+            },
+            {
+                "name": "industry_dir",
+                "label": "行业指数目录",
+                "default": "data_cache/industry_index",
+                "type": "text",
             },
             {
                 "name": "min_avg_amount",
@@ -1175,6 +1378,14 @@ STRATEGY_META: list[dict[str, Any]] = [
                 "min": 0,
                 "max": 10,
                 "step": 1,
+            },
+            {
+                "name": "industry_penalty",
+                "label": "行业软惩罚强度（0=关闭，>0 时替代硬上限）",
+                "default": 0.0,
+                "min": 0.0,
+                "max": 3.0,
+                "step": 0.1,
             },
             {
                 "name": "industry_file",
@@ -1427,6 +1638,106 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _same_param(left: Any, right: Any) -> bool:
+    """参数默认值比较：``20`` 与 ``"20"``、``0.5`` 与 ``0.50`` 视为相同。"""
+
+    try:
+        return abs(float(left) - float(right)) < 1e-12
+    except (TypeError, ValueError):
+        return str(left).strip().lower() == str(right).strip().lower()
+
+
+def _run_config_items(
+    cfg,
+    *,
+    strategy_label: str | None = None,
+    phase_count: int | None = None,
+    return_mode: str | None = None,
+) -> list[tuple[str, str]]:
+    """把本次回测的运行口径整理成「(标签, 值)」列表，写进报告头部。
+
+    报告不记录配置时，事后无法判断某份结果是用什么参数跑出来的（尤其相位档位与
+    调仓间隔对结果影响极大），这里只列关键项，策略参数仅列与默认值不同的项。
+    """
+
+    items: list[tuple[str, str]] = []
+    label = strategy_label or cfg.strategy
+    items.append(
+        ("策略", f"{label}（{cfg.strategy}）" if label != cfg.strategy else cfg.strategy)
+    )
+    if cfg.membership_file:
+        pool = Path(cfg.membership_file).name
+        items.append(("标的池", f"动态成分 {pool}（当日 {len(cfg.universe)} 只）"))
+    else:
+        items.append(("标的池", f"自选 {len(cfg.universe)} 只"))
+    items.append(("回测区间", f"{cfg.start_date} ~ {cfg.end_date}"))
+    items.append(("初始资金", f"{cfg.initial_capital:,.0f} 元 · 预热 {cfg.warmup_days} 日"))
+    items.append(("数据", f"{cfg.data.source} · {cfg.data.adjust} · 基准 {cfg.benchmark}"))
+    cost = cfg.cost
+    items.append(
+        (
+            "交易成本",
+            f"佣金 {cost.commission_rate * 100:.3f}%（最低 {cost.min_commission:.0f} 元）"
+            f" · 印花税 {cost.stamp_tax_rate * 100:.2f}%"
+            f" · 过户费 {cost.transfer_fee_rate * 100:.4f}%"
+            f" · 滑点 {cost.slippage_bps:.1f}bp",
+        )
+    )
+    risk_bits = [
+        f"单票 {cfg.risk.max_position_pct:.0%}",
+        f"总仓位 {cfg.risk.max_total_position_pct:.0%}",
+    ]
+    if cfg.risk.stop_loss_pct:
+        risk_bits.append(f"止损 {cfg.risk.stop_loss_pct:.0%}")
+    if cfg.risk.take_profit_pct:
+        risk_bits.append(f"止盈 {cfg.risk.take_profit_pct:.0%}")
+    if cfg.risk.max_drawdown_stop and cfg.risk.max_drawdown_stop < 1:
+        risk_bits.append(f"回撤熔断 {cfg.risk.max_drawdown_stop:.0%}")
+    if cfg.portfolio_vol_target:
+        if cfg.dynamic_vol_target:
+            risk_bits.append(
+                f"目标波动 绩效动态（252 日夏普/卡玛，60 日 EMA；初始 "
+                f"{cfg.portfolio_vol_target:.0%}） · 组合 {cfg.vol_window} 日窗口"
+            )
+        elif cfg.pool_vol_auto:
+            risk_bits.append(
+                f"目标波动 自动（池 {cfg.pool_vol_window} 日定标 ×0.8，边界 10%~25%；"
+                f"冷启动 {cfg.portfolio_vol_target:.0%}） · 组合 {cfg.vol_window} 日窗口"
+            )
+        else:
+            risk_bits.append(
+                f"目标波动 {cfg.portfolio_vol_target:.0%}（{cfg.vol_window} 日窗口）"
+            )
+    if cfg.cash_annual_rate:
+        risk_bits.append(f"现金计息 {cfg.cash_annual_rate:.1%}")
+    items.append(("风控", " · ".join(risk_bits)))
+    if phase_count:
+        mode_label = PHASE_MODE_LABELS.get(return_mode or "", return_mode or "")
+        items.append(
+            (
+                "相位平均",
+                f"{phase_count} 相位 · {mode_label} · 投票阈值 {cfg.risk.vote_threshold:.0%}",
+            )
+        )
+    else:
+        items.append(("相位平均", "关闭（单相位回测）"))
+
+    meta = next((m for m in STRATEGY_META if m.get("name") == cfg.strategy), {})
+    defaults = {p["name"]: p.get("default") for p in meta.get("params", [])}
+    overrides = [
+        f"{key}={value}"
+        for key, value in cfg.strategy_params.items()
+        if key not in defaults or not _same_param(value, defaults[key])
+    ]
+    items.append(
+        (
+            "策略参数",
+            "、".join(overrides) if overrides else "全部使用默认值",
+        )
+    )
+    return items
+
+
 class _TaskLogHandler(logging.Handler):
     """把 WARNING 及以上日志转发进任务日志，避免关键提示只留在终端。"""
 
@@ -1557,6 +1868,9 @@ class TaskManager:
     def __init__(self) -> None:
         self._tasks: dict[str, Task] = {}
         self._lock = threading.Lock()
+        # 每个回测都会把整池行情载入内存，并行执行会让内存峰值叠加（曾直接把内存打满）。
+        # 这里让回测任务排队，同一时间只保留一个回测的峰值内存。
+        self._backtest_gate = threading.Semaphore(1)
 
     def submit(
         self,
@@ -1585,6 +1899,14 @@ class TaskManager:
     ) -> None:
         task.mark_running()
         task.log("任务开始")
+        gate = self._backtest_gate if task.kind == "backtest" else None
+        if gate is not None and not gate.acquire(blocking=False):
+            task.log("已有回测在运行，排队等待前一个回测结束…")
+            while not gate.acquire(timeout=0.5):
+                if task.cancel_requested:
+                    task.cancel()
+                    task.log("任务在排队阶段被取消")
+                    return
         try:
             result = runner(payload, task)
         except BacktestCancelled as exc:
@@ -1596,6 +1918,9 @@ class TaskManager:
             task.fail(f"{type(exc).__name__}: {exc}")
         else:
             task.finish(result)
+        finally:
+            if gate is not None:
+                gate.release()
 
     def cancel(self, task_id: str) -> dict[str, Any] | None:
         """请求取消任务；任务不存在返回 None，已结束返回当前状态。"""
@@ -2918,23 +3243,29 @@ class WebService:
         return sorted(symbols)
 
     def delete_custom_pool(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """删除自建池（指数成分 / 龙头池 / 板块池 / 静态抽样不允许删除）。"""
+        """删除股票池文件（``data_cache`` 下任意 ``*_membership.json`` 都可删除）。
+
+        为保证不会误删行情 / 基本面 / 配置等文件，只允许删除 data_cache 目录内、
+        文件名以 ``_membership.json`` 结尾的成分池文件。
+        """
 
         membership_file = str(payload.get("membership_file") or "").strip()
         if not membership_file:
-            raise ValueError("请选择要删除的自建池")
+            raise ValueError("请选择要删除的股票池")
         path = self.resolve_path(membership_file)
         if not path.is_file():
             raise FileNotFoundError(f"池文件不存在：{path.name}")
-        stem = path.stem
-        if index_code_from_membership_file(stem) or stem.startswith(
-            ("leader_", "static_", "board_")
-        ):
+        cache_dir = self.resolve_path("data_cache")
+        try:
+            path.resolve().relative_to(cache_dir.resolve())
+        except ValueError:
             raise ValueError(
-                "只能删除自建池：指数成分 / 龙头池 / 板块池 / 静态抽样不支持删除"
-            )
+                f"只能删除 data_cache 目录下的成分池文件：{path.name}"
+            ) from None
+        if not path.name.endswith("_membership.json"):
+            raise ValueError(f"不是成分池文件：{path.name}")
         path.unlink()
-        label = stem[: -len("_membership")] if stem.endswith("_membership") else stem
+        label = path.stem[: -len("_membership")]
         return {"deleted": path.name, "label": label}
 
     # ------------------------------------------------------------------ 板块池 / 静态池
@@ -4010,7 +4341,7 @@ class WebService:
         ).strip().lower()
         if return_mode not in PHASE_MODE_LABELS:
             raise ValueError(
-                f"phase_return_mode 只支持 median、mean 或 vote，收到 {return_mode!r}"
+                f"phase_return_mode 只支持 median、mean、vote、weighted_vote 或 smooth_weighted_vote，收到 {return_mode!r}"
             )
 
         if phase_average:
@@ -4030,12 +4361,16 @@ class WebService:
         收益口径由 ``return_mode`` 决定：
         - ``median``：取各相位合成中位净值；
         - ``mean``：取各相位等权平均净值（等价于 N 个子账户合并成一个账户）；
-        - ``vote``：按交易日投票，只执行超过半数相位支持的信号。
+        - ``vote``：按交易日投票，只执行超过半数相位支持的信号；
+        - ``weighted_vote``：按历史夏普、卡玛、胜率排名加权投票；
+        - ``smooth_weighted_vote``：按 252 日夏普、卡玛和 60 日 EMA 缓慢调权。
         """
 
         from quant_trader.data.trade_calendar import TradeCalendar  # noqa: WPS433
 
         cfg = BacktestConfig(**payload)
+        if cfg.dynamic_vol_target and return_mode != "vote":
+            raise ValueError("绩效动态目标仅支持静态多数投票（phase_return_mode=vote）")
         calendar = TradeCalendar(cfg.data.cache_dir)
         rebalance_days = int(cfg.strategy_params.get("rebalance_days", 20)) if cfg.strategy_params else 20
         # 用户没指定时，默认完整覆盖 rebalance_days 个相位
@@ -4077,19 +4412,28 @@ class WebService:
         equity_curves: list[pd.Series] = []
         all_results: list[Any] = []  # 保存每个相位的 result，用于 next_trade
         used_starts: list[date] = []  # 实际成功的相位起点（可能有相位无行情/失败）
+        # 首个相位加载的行情会被后续相位复用，避免每个相位重建整池行情
+        shared_feed = None
 
         for idx, start_day in enumerate(start_date_set):
             task.raise_if_cancelled()
             task.set_progress(0.05 + 0.85 * idx / len(start_date_set),
                              f"相位 {idx+1}/{len(start_date_set)} 起点 {start_day}")
-            sub_cfg = cfg.model_copy(update={"start_date": start_day})
+            # 动态目标只在最终静态共识账户执行，避免每个相位重复跑整套候选账户。
+            sub_cfg = cfg.model_copy(
+                update={"start_date": start_day, "dynamic_vol_target": False}
+            )
             try:
                 engine = BacktestEngine(
                     sub_cfg,
                     calendar=calendar,
                     cancel_check=lambda: task.cancel_requested,
+                    shared_feed=shared_feed,
                 )
                 result = engine.run()
+                if shared_feed is None:
+                    # 首个相位的加载区间最早，天然覆盖后续更晚起点，后面直接复用
+                    shared_feed = engine._feed
                 if not result.snapshots:
                     task.log(f"  [{idx+1}/{len(start_date_set)}] {start_day} 无行情，跳过")
                     continue
@@ -4154,34 +4498,66 @@ class WebService:
         # 中位净值口径不需要共识账户（合成曲线不对应单一账户，次日建议已禁用）
         consensus_result = None
         signals: dict[date, list[tuple[str, str, int]]] = {}
+        weight_start: str | None = None
+        latest_weights: list[float] | None = None
         # 投票支持率阈值来自风控配置（默认 0.5 = 过半），中位/等权口径下也会用于报告标注
         vote_threshold = float(getattr(cfg.risk, "vote_threshold", 0.5) or 0.5)
-        if return_mode == "vote":
+        if return_mode in {"vote", "weighted_vote", "smooth_weighted_vote"}:
             # 相位起点最多相差 n-1 个交易日，窗口取 n-1 天才能把同一笔调仓聚到一起
             vote_window = max(1, n - 1)
+            phase_weights = None
+            if return_mode in {"weighted_vote", "smooth_weighted_vote"}:
+                phase_weights = (
+                    self._performance_vote_weights(all_results)
+                    if return_mode == "weighted_vote"
+                    else self._smooth_performance_vote_weights(all_results)
+                )
+                unequal = phase_weights.sub(1.0 / n).abs().max(axis=1) > 1e-12
+                if unequal.any():
+                    weight_start = phase_weights.index[unequal][0].date().isoformat()
+                latest_weights = [float(value) for value in phase_weights.iloc[-1]]
             signals = self._consensus_signals(
-                all_results, threshold=vote_threshold, window_days=vote_window
+                all_results,
+                threshold=vote_threshold,
+                window_days=vote_window,
+                phase_weights=phase_weights,
             )
             total_signals = sum(len(items) for items in signals.values())
             task.log(
-                f"收益口径：多数投票（支持率 > {vote_threshold:.0%}，"
+                f"收益口径：{PHASE_MODE_LABELS[return_mode]}（支持率 > {vote_threshold:.0%}，"
                 f"按 {vote_window} 个交易日窗口聚类）| "
                 f"通过信号 {total_signals} 条 | 覆盖 {len(signals)} 个交易日"
             )
+            if return_mode == "weighted_vote":
+                task.log(
+                    "绩效权重：截至上一交易日的夏普、卡玛、胜率排名等权合成；"
+                    f"至少 {PHASE_WEIGHT_MIN_HISTORY} 日净值且 {PHASE_WEIGHT_MIN_CLOSED} 笔平仓，"
+                    f"此前等权 | 首次非等权日期 {weight_start or '样本不足，始终等权'}"
+                )
+            elif return_mode == "smooth_weighted_vote":
+                task.log(
+                    f"平滑绩效权重：截至上一交易日的 {PHASE_SMOOTH_LOOKBACK} 日夏普、卡玛排名，"
+                    f"{PHASE_SMOOTH_DAYS} 日 EMA 向目标权重靠拢，历史不足时等权 | "
+                    f"首次非等权日期 {weight_start or '样本不足，始终等权'}"
+                )
             from quant_trader.strategy.consensus import (  # noqa: WPS433
                 ConsensusVoteStrategy,
             )
 
-            vote_cfg = cfg.model_copy(update={"warmup_days": 0})
+            # 共识策略本身无需指标预热；自动定标时则必须保留池历史，避免起点前数据丢失。
+            vote_warmup = cfg.warmup_days if cfg.pool_vol_auto else 0
+            vote_cfg = cfg.model_copy(update={"warmup_days": vote_warmup})
             consensus_result = BacktestEngine(
                 vote_cfg,
                 strategy=ConsensusVoteStrategy(signals),
                 calendar=calendar,
                 cancel_check=lambda: task.cancel_requested,
+                # 共识账户起点与首个相位相同，直接复用已加载行情
+                shared_feed=shared_feed,
             ).run()
             if not consensus_result.snapshots:
                 raise RuntimeError(
-                    "多数投票口径：共识组合账户在回测区间内没有可用行情，"
+                    f"{PHASE_MODE_LABELS[return_mode]}口径：共识组合账户在回测区间内没有可用行情，"
                     "请检查数据覆盖与回测区间（不会自动降级为中位净值）"
                 )
             median_equity = consensus_result.equity_curve
@@ -4245,13 +4621,23 @@ class WebService:
             "trade_count_median": trade_counts[n // 2],
             "win_rate_median": winrs[n // 2],
             "return_mode": return_mode,
+            "weight_start": weight_start,
+            "latest_weights": latest_weights,
             "note": (
-                "曲线、指标与成交均来自多数投票共识组合（超过半数相位支持才执行）"
-                if return_mode == "vote"
+                "曲线、指标与成交均来自平滑绩效加权投票共识组合（252 日夏普、卡玛与 60 日 EMA）"
+                if return_mode == "smooth_weighted_vote"
                 else (
-                    "曲线与收益/风险指标按各相位等权平均净值计算；成交明细取最接近平均收益的代表相位"
-                    if return_mode == "mean"
-                    else "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位"
+                    "曲线、指标与成交均来自绩效加权投票共识组合（历史夏普、卡玛、胜率排名决定权重）"
+                    if return_mode == "weighted_vote"
+                    else (
+                        "曲线、指标与成交均来自多数投票共识组合（超过半数相位支持才执行）"
+                        if return_mode == "vote"
+                        else (
+                            "曲线与收益/风险指标按各相位等权平均净值计算；成交明细取最接近平均收益的代表相位"
+                            if return_mode == "mean"
+                            else "曲线与收益/风险指标按合成中位净值计算；成交明细取最接近中位收益的代表相位"
+                        )
+                    )
                 )
             ),
         }
@@ -4291,7 +4677,7 @@ class WebService:
             "sell_votes": {s: c for s, c in sell_votes.most_common()},
         }
 
-        if return_mode != "vote":
+        if return_mode not in {"vote", "weighted_vote", "smooth_weighted_vote"}:
             # 中位/等权平均都是各相位合成曲线，不对应单一账户；给出账户级建议会与成交明细混淆
             next_trade: dict[str, Any] = {
                 "mode": "disabled",
@@ -4359,8 +4745,9 @@ class WebService:
                 ),
                 "rationale": None,
                 "note": (
-                    f"来自多数相位共识组合账户（支持率 > {vote_threshold:.0%}，按调仓错峰窗口聚类），"
-                    "与「多数投票」收益口径同源；非调仓日给出观望即正确结论。"
+                    f"来自{PHASE_MODE_LABELS[return_mode]}共识组合账户"
+                    f"（支持率 > {vote_threshold:.0%}，按调仓错峰窗口聚类），"
+                    "与当前投票收益口径同源；非调仓日给出观望即正确结论。"
                 ),
                 "vote_summary": vote_summary,
             }
@@ -4421,6 +4808,12 @@ class WebService:
                 ),
                 benchmarks=phase_benchmarks,
                 next_plan=next_trade,
+                run_config=_run_config_items(
+                    cfg,
+                    strategy_label=strategy_label,
+                    phase_count=n,
+                    return_mode=return_mode,
+                ),
             )
         self.register_report(report_path)
         task.log(f"报告已生成: {report_path}")
@@ -4454,8 +4847,180 @@ class WebService:
         return out
 
     @staticmethod
+    def _performance_vote_weights(
+        phase_results: list[Any],
+        min_history: int = PHASE_WEIGHT_MIN_HISTORY,
+        min_closed: int = PHASE_WEIGHT_MIN_CLOSED,
+    ) -> pd.DataFrame:
+        """生成逐日相位权重，所有指标只使用上一交易日及更早的历史。
+
+        夏普、卡玛、胜率分别做当日横截面排名，三项排名等权合成后归一化。
+        任一相位尚未积累足够净值或平仓样本时，全体保持等权，避免冷启动偏差。
+        """
+
+        total = len(phase_results)
+        days = pd.DatetimeIndex(
+            sorted(
+                {
+                    pd.Timestamp(stamp).normalize()
+                    for result in phase_results
+                    for stamp in result.equity_curve.index
+                }
+            )
+        )
+        metric_rows: dict[str, list[pd.Series]] = {
+            "sharpe": [],
+            "calmar": [],
+            "win_rate": [],
+        }
+        eligible_rows: list[pd.Series] = []
+        for result in phase_results:
+            equity = result.equity_curve.copy()
+            equity.index = pd.to_datetime(equity.index).normalize()
+            equity = equity / equity.iloc[0]
+            previous = equity.shift(1)
+            history = pd.Series(
+                range(len(equity)), index=equity.index, dtype="float64"
+            )
+            returns = equity.pct_change().shift(1)
+            expanding = returns.expanding(min_history)
+            volatility = expanding.std(ddof=1)
+            sharpe = (
+                expanding.mean() / volatility * TRADING_DAYS**0.5
+            ).where(volatility > 0, 0.0)
+
+            annual = pd.Series(0.0, index=equity.index)
+            annual_valid = (history > 0) & previous.notna() & (previous > 0)
+            annual.loc[annual_valid] = (
+                previous.loc[annual_valid]
+                ** (TRADING_DAYS / history.loc[annual_valid])
+                - 1.0
+            )
+            drawdown = previous / previous.cummax() - 1.0
+            max_drawdown = -drawdown.cummin()
+            calmar = (annual / max_drawdown).where(max_drawdown > 1e-12, 0.0)
+
+            rates: dict[pd.Timestamp, float] = {}
+            counts: dict[pd.Timestamp, int] = {}
+            closed = 0
+            wins = 0
+            for stamp, is_win in closed_trade_outcomes(result.trades):
+                closed += 1
+                wins += int(is_win)
+                day = pd.Timestamp(stamp).normalize()
+                rates[day] = wins / closed
+                counts[day] = closed
+            win_rate = pd.Series(rates, dtype="float64").reindex(days).ffill().shift(1)
+            closed_history = (
+                pd.Series(counts, dtype="float64")
+                .reindex(days)
+                .ffill()
+                .shift(1)
+                .fillna(0.0)
+            )
+
+            aligned_sharpe = sharpe.reindex(days).ffill()
+            aligned_calmar = calmar.reindex(days).ffill()
+            sharpe_ready = expanding.mean().notna().reindex(days).ffill().fillna(False)
+            aligned_history = history.reindex(days).ffill().fillna(0.0)
+            metric_rows["sharpe"].append(aligned_sharpe)
+            metric_rows["calmar"].append(aligned_calmar)
+            metric_rows["win_rate"].append(win_rate)
+            eligible_rows.append(
+                aligned_history.ge(min_history)
+                & sharpe_ready
+                & closed_history.ge(min_closed)
+                & aligned_sharpe.notna()
+                & aligned_calmar.notna()
+                & win_rate.notna()
+            )
+
+        metrics = {}
+        for name, series in metric_rows.items():
+            frame = pd.concat(series, axis=1)
+            # 真实净值序列名为 equity，而胜率序列无名；统一按相位编号对齐，
+            # 防止指标相加时按列名做并集、把 10 个相位扩张成 20 列。
+            frame.columns = range(total)
+            metrics[name] = frame
+        eligible_frame = pd.concat(eligible_rows, axis=1)
+        eligible_frame.columns = range(total)
+        eligible = eligible_frame.all(axis=1)
+        score = (
+            metrics["sharpe"].rank(axis=1, pct=True)
+            + metrics["calmar"].rank(axis=1, pct=True)
+            + metrics["win_rate"].rank(axis=1, pct=True)
+        ) / 3.0
+        weights = score.div(score.sum(axis=1), axis=0)
+        weights.loc[~eligible, :] = 1.0 / total
+        return weights.fillna(1.0 / total)
+
+    @staticmethod
+    def _smooth_performance_vote_weights(
+        phase_results: list[Any],
+        lookback: int = PHASE_SMOOTH_LOOKBACK,
+        smoothing: int = PHASE_SMOOTH_DAYS,
+    ) -> pd.DataFrame:
+        """按上一交易日的滚动夏普/卡玛计算目标权重，再用 EMA 缓慢靠拢。
+
+        所有相位都具有完整的 ``lookback`` 日历史之前保持等权；排名只决定目标
+        权重，实际权重每天最多沿目标方向变化 ``1 / smoothing`` 的剩余距离。
+        """
+
+        total = len(phase_results)
+        days = pd.DatetimeIndex(
+            sorted(
+                {
+                    pd.Timestamp(stamp).normalize()
+                    for result in phase_results
+                    for stamp in result.equity_curve.index
+                }
+            )
+        )
+        sharpe_rows: list[pd.Series] = []
+        calmar_rows: list[pd.Series] = []
+        for result in phase_results:
+            equity = result.equity_curve.copy()
+            equity.index = pd.to_datetime(equity.index).normalize()
+            equity = equity / equity.iloc[0]
+            returns = equity.pct_change()
+            rolling = returns.rolling(lookback)
+            volatility = rolling.std(ddof=1)
+            sharpe = (
+                rolling.mean() / volatility * TRADING_DAYS**0.5
+            ).where(volatility > 0, 0.0)
+
+            annual_return = equity / equity.shift(lookback) - 1.0
+            rolling_peak = equity.rolling(lookback + 1).max()
+            drawdown = equity / rolling_peak - 1.0
+            max_drawdown = -drawdown.rolling(lookback + 1).min()
+            calmar = (annual_return / max_drawdown).where(max_drawdown > 1e-12, 0.0)
+
+            # T 日投票只能看到 T-1 日已经完成的净值，不能纳入 T 日盘后结果。
+            sharpe_rows.append(sharpe.shift(1).reindex(days).ffill())
+            calmar_rows.append(calmar.shift(1).reindex(days).ffill())
+
+        sharpe_frame = pd.concat(sharpe_rows, axis=1)
+        calmar_frame = pd.concat(calmar_rows, axis=1)
+        sharpe_frame.columns = range(total)
+        calmar_frame.columns = range(total)
+        eligible = sharpe_frame.notna() & calmar_frame.notna()
+        eligible = eligible.all(axis=1)
+
+        target = (
+            sharpe_frame.rank(axis=1, pct=True)
+            + calmar_frame.rank(axis=1, pct=True)
+        ) / 2.0
+        target = target.div(target.sum(axis=1), axis=0)
+        target.loc[~eligible, :] = 1.0 / total
+        weights = target.ewm(alpha=1.0 / smoothing, adjust=False).mean()
+        return weights.div(weights.sum(axis=1), axis=0)
+
+    @staticmethod
     def _consensus_signals(
-        phase_results: list[Any], threshold: float = 0.5, window_days: int = 1
+        phase_results: list[Any],
+        threshold: float = 0.5,
+        window_days: int = 1,
+        phase_weights: pd.DataFrame | None = None,
     ) -> dict[date, list[tuple[str, str, int]]]:
         """汇总各相位委托：窗口内支持率首次过半时采纳，数量取已投票中位数。
 
@@ -4506,8 +5071,17 @@ class WebService:
                     _, quantity, phase_no = rows[scan]
                     if phase_no not in votes:  # 每个相位只投一票
                         votes[phase_no] = quantity
-                        if filled_at is None and len(votes) / total > threshold:
-                            filled_at = rows[scan][0]
+                        if filled_at is None:
+                            support = (
+                                len(votes) / total
+                                if phase_weights is None
+                                else sum(
+                                    float(phase_weights.iat[rows[scan][0], no])
+                                    for no in votes
+                                )
+                            )
+                            if support > threshold:
+                                filled_at = rows[scan][0]
                     scan += 1
                 if filled_at is None:
                     cursor = scan  # 窗口内票数不足，这一簇作废
@@ -4543,11 +5117,20 @@ class WebService:
         take_profit = (
             "未启用" if cfg.risk.take_profit_pct is None else f"{cfg.risk.take_profit_pct:.0%}"
         )
-        vol_target = (
-            "未启用"
-            if not cfg.portfolio_vol_target
-            else f"{cfg.portfolio_vol_target:.0%}/{cfg.vol_window}日"
-        )
+        if not cfg.portfolio_vol_target:
+            vol_target = "未启用"
+        elif cfg.dynamic_vol_target:
+            vol_target = (
+                f"绩效动态/252日/60日EMA/初始{cfg.portfolio_vol_target:.0%}"
+                f"/组合{cfg.vol_window}日"
+            )
+        elif cfg.pool_vol_auto:
+            vol_target = (
+                f"自动/池{cfg.pool_vol_window}日定标/冷启动{cfg.portfolio_vol_target:.0%}"
+                f"/组合{cfg.vol_window}日"
+            )
+        else:
+            vol_target = f"{cfg.portfolio_vol_target:.0%}/{cfg.vol_window}日"
         task.log(
             f"风控: 单票 {cfg.risk.max_position_pct:.0%} | "
             f"总仓位 {cfg.risk.max_total_position_pct:.0%} | "
@@ -4613,6 +5196,7 @@ class WebService:
                 title=f"回测报告 - {cfg.strategy}",
                 benchmarks=result.benchmarks,
                 next_plan=next_plan,
+                run_config=_run_config_items(cfg),
             )
         self.register_report(report_path)
         task.log(f"报告已生成: {report_path}")

@@ -16,6 +16,7 @@ import json
 import logging
 import time
 from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -50,6 +51,15 @@ VOL_SMOOTH_DAYS = 5
 VOL_TRIM_BUFFER = 0.10
 #: 年化波动率换算所用的交易日数（与绩效指标口径保持一致）
 TRADING_DAYS = 242
+#: 池自然波动自动定标：沿用跨池验证的折扣、最少观测数与目标边界
+POOL_VOL_DISCOUNT = 0.8
+POOL_VOL_MIN_OBSERVATIONS = 60
+POOL_VOL_MIN_TARGET = 0.10
+POOL_VOL_MAX_TARGET = 0.25
+#: 绩效动态目标：固定候选网格、历史评估窗口和 EMA 平滑天数
+DYNAMIC_VOL_LEVELS = (0.10, 0.125, 0.15, 0.175, 0.20, 0.225, 0.25)
+DYNAMIC_VOL_LOOKBACK = 252
+DYNAMIC_VOL_SMOOTH_DAYS = 60
 
 
 def earliest_fundamental_date(directory: str | Path) -> date | None:
@@ -116,6 +126,8 @@ class BacktestResult:
     benchmark: pd.Series | None = None
     # 图表对比基准：symbol -> 归一化净值曲线
     benchmarks: dict[str, pd.Series] = field(default_factory=dict)
+    # 绩效动态目标的逐日领先目标、EMA实际目标与历史资格；固定目标时为 None
+    vol_target_schedule: pd.DataFrame | None = None
     # 最后一日收盘后仍未撮合的委托，即下一交易日待执行交易
     pending_orders: list[Order] = field(default_factory=list)
     # 最后一日各标的行情，供次日交易计划展示参考价
@@ -131,6 +143,71 @@ class BacktestResult:
         values = [s.total_value for s in self.snapshots]
         series = pd.Series(values, index=pd.DatetimeIndex(idx), name="equity")
         return series / self.config.initial_capital
+
+
+def build_dynamic_vol_schedule(
+    candidate_results: dict[float, BacktestResult], base_target: float
+) -> pd.DataFrame:
+    """根据候选账户历史净值生成动态目标，T 日只使用截至 T-1 的数据。
+
+    所有候选均有 252 日收益之前保持 ``base_target``；此后夏普与卡玛排名各占
+    50% 选出领先目标，实际目标以 60 日 EMA 向其靠拢。修改未来净值不会改变
+    此前的输出，该性质由专项测试保证。
+    """
+
+    days = pd.DatetimeIndex(
+        sorted(
+            {
+                pd.Timestamp(stamp).normalize()
+                for result in candidate_results.values()
+                for stamp in result.equity_curve.index
+            }
+        )
+    )
+    sharpe_rows: list[pd.Series] = []
+    calmar_rows: list[pd.Series] = []
+    ready_rows: list[pd.Series] = []
+    for level in sorted(candidate_results):
+        equity = candidate_results[level].equity_curve.copy()
+        equity.index = pd.to_datetime(equity.index).normalize()
+        equity = equity / equity.iloc[0]
+        history = pd.Series(range(len(equity)), index=equity.index, dtype="float64")
+        returns = equity.pct_change()
+        rolling = returns.rolling(DYNAMIC_VOL_LOOKBACK)
+        volatility = rolling.std(ddof=1)
+        sharpe = (
+            rolling.mean() / volatility * TRADING_DAYS**0.5
+        ).where(volatility > 0, 0.0)
+        annual_return = equity / equity.shift(DYNAMIC_VOL_LOOKBACK) - 1.0
+        rolling_peak = equity.rolling(DYNAMIC_VOL_LOOKBACK + 1).max()
+        drawdown = equity / rolling_peak - 1.0
+        max_drawdown = -drawdown.rolling(DYNAMIC_VOL_LOOKBACK + 1).min()
+        calmar = (annual_return / max_drawdown).where(max_drawdown > 1e-12, 0.0)
+        sharpe_rows.append(sharpe.shift(1).reindex(days).ffill().rename(level))
+        calmar_rows.append(calmar.shift(1).reindex(days).ffill().rename(level))
+        # 排名资格由真实历史长度决定，不能用 where 填充的 0 判断。
+        ready_rows.append(
+            (history > DYNAMIC_VOL_LOOKBACK).reindex(days).ffill().fillna(False)
+        )
+
+    sharpes = pd.concat(sharpe_rows, axis=1)
+    calmars = pd.concat(calmar_rows, axis=1)
+    ready = pd.concat(ready_rows, axis=1).all(axis=1)
+    eligible = ready & sharpes.notna().all(axis=1) & calmars.notna().all(axis=1)
+    score = (sharpes.rank(axis=1, pct=True) + calmars.rank(axis=1, pct=True)) / 2.0
+    leaders = pd.Series(base_target, index=days, dtype="float64")
+    leaders.loc[eligible] = score.loc[eligible].idxmax(axis=1).astype(float)
+
+    current = float(base_target)
+    dynamic: list[float] = []
+    for day in days:
+        if eligible.loc[day]:
+            current += (leaders.loc[day] - current) / DYNAMIC_VOL_SMOOTH_DAYS
+        dynamic.append(current)
+    return pd.DataFrame(
+        {"leader_target": leaders, "dynamic_target": dynamic, "eligible": eligible},
+        index=days,
+    )
 
 
 #: 市场择时默认基准：所有策略、所有标的池统一用沪深300，避免换池后择时口径漂移。
@@ -162,10 +239,14 @@ class BacktestEngine:
         calendar: TradeCalendar | None = None,
         cache_read_only: bool = False,
         cancel_check: Callable[[], bool] | None = None,
+        shared_feed: DataFeed | None = None,
     ) -> None:
         self.config = config
         resolve_timing_index(config)
         self.strategy = strategy or get_strategy(config.strategy, config.strategy_params)
+        # 动态目标需要复用原始策略/共识信号，不能拿到成分池包装后的策略再次包装。
+        self._source_strategy = self.strategy
+        self._membership = None
         if config.membership_file:
             # 指数历史成分：调出即清仓，且只对当日成分股开放选股
             from quant_trader.strategy.membership import (
@@ -173,9 +254,10 @@ class BacktestEngine:
                 MembershipFilterStrategy,
             )
 
+            self._membership = IndexMembership.from_file(config.membership_file)
             self.strategy = MembershipFilterStrategy(
                 self.strategy,
-                IndexMembership.from_file(config.membership_file),
+                self._membership,
                 force_sell=config.membership_force_sell,
             )
         # 行业择时、风格择时、市场择时闸门已删除，市场过滤回到各策略内置参数
@@ -205,6 +287,8 @@ class BacktestEngine:
         self.orders: list[Order] = []
         self._pending: list[Order] = []
         self._feed: DataFeed | None = None
+        # 多相位回测共享的行情：由首个相位加载一次，后续相位复用并只调整可见起点
+        self._shared_feed = shared_feed
         self._ctx: StrategyContext | None = None
         # 数据加载阶段的进度与日志回调（Web 任务使用，CLI 为 None）
         self._progress = progress
@@ -217,6 +301,14 @@ class BacktestEngine:
         # 波动率目标：下一日买入下单使用的暴露系数与平滑历史
         self._vol_scaler = 1.0
         self._vol_history: deque[float] = deque(maxlen=VOL_SMOOTH_DAYS)
+        # 绩效动态目标：由候选账户预评估后注入逐日目标；固定目标时为 None
+        self._vol_target_schedule: pd.Series | None = None
+        # 池自然波动：预热与回测共用同一逐日历史，只用当日及此前可见行情
+        self._pool_universe = set(config.universe)
+        self._pool_prev_close: dict[str, float] = {}
+        self._pool_seed_attempted: set[str] = set()
+        self._pool_cache = DataCache(config.data.cache_dir) if config.pool_vol_auto else None
+        self._pool_return_history: deque[float] = deque(maxlen=int(config.pool_vol_window))
         # 现金计息：把年化收益率折成逐日复利利率（0 表示不计息）
         rate = max(float(getattr(config, "cash_annual_rate", 0.0) or 0.0), 0.0)
         self._cash_daily_rate = (1.0 + rate) ** (1.0 / TRADING_DAYS) - 1.0 if rate > 0 else 0.0
@@ -428,15 +520,96 @@ class BacktestEngine:
                 )
 
     # ---------- 波动率目标仓位 ----------
+    def _cached_previous_close(self, symbol: str, dt: datetime) -> float | None:
+        """读取首个在线样本之前的最近收盘价，覆盖长期停牌后复牌的情形。"""
+
+        if self._pool_cache is None:
+            return None
+        path = self._pool_cache._path(
+            symbol, self.config.data.adjust, self.config.data.source
+        )
+        if not path.exists():
+            return None
+        try:
+            frame = pd.read_parquet(path, columns=["datetime", "close"])
+            stamps = pd.to_datetime(frame["datetime"])
+            earlier = frame.loc[stamps < pd.Timestamp(dt)].assign(
+                datetime=stamps[stamps < pd.Timestamp(dt)]
+            )
+            if earlier.empty:
+                return None
+            close = float(earlier.sort_values("datetime").iloc[-1]["close"])
+        except (OSError, ValueError):
+            return None
+        return close if pd.notna(close) and close > 0 else None
+
+    def _update_pool_return_history(self, day: date, bars: dict[str, Bar]) -> None:
+        """累计当期成分等权日收益；预热期也调用，但不产生任何交易。"""
+
+        members = (
+            self._membership.members(day)
+            if self._membership is not None
+            else self._pool_universe
+        )
+        returns: list[float] = []
+        for symbol, bar in bars.items():
+            if symbol not in self._pool_universe:
+                continue
+            previous = self._pool_prev_close.get(symbol)
+            if (
+                symbol in members
+                and previous is None
+                and symbol not in self._pool_seed_attempted
+            ):
+                self._pool_seed_attempted.add(symbol)
+                previous = self._cached_previous_close(symbol, bar.datetime)
+                if previous is not None:
+                    self._pool_prev_close[symbol] = previous
+            if symbol in members and previous is not None and previous > 0 and bar.close > 0:
+                returns.append(bar.close / previous - 1.0)
+            if bar.close > 0:
+                # 即使当日调出成分也保留最后价格，重新调入时仍可计算跨期收益。
+                self._pool_prev_close[symbol] = bar.close
+        if len(returns) >= 3:
+            self._pool_return_history.append(sum(returns) / len(returns))
+
+    def _current_vol_target(self) -> float | None:
+        """返回当日收盘后用于下一交易日的目标波动率。"""
+
+        if self._vol_target_schedule is not None and self._ctx is not None:
+            scheduled = self._vol_target_schedule.get(
+                pd.Timestamp(self._ctx.current_dt).normalize()
+            )
+            if scheduled is not None and pd.notna(scheduled):
+                return float(scheduled)
+        target = self.config.portfolio_vol_target
+        if not target or target <= 0:
+            return target
+        if (
+            not self.config.pool_vol_auto
+            or len(self._pool_return_history) < POOL_VOL_MIN_OBSERVATIONS
+        ):
+            return target
+        natural_vol = float(
+            pd.Series(self._pool_return_history).std(ddof=1) * TRADING_DAYS**0.5
+        )
+        if not pd.notna(natural_vol):
+            return target
+        calibrated = natural_vol * POOL_VOL_DISCOUNT
+        return min(POOL_VOL_MAX_TARGET, max(POOL_VOL_MIN_TARGET, calibrated))
+
     def _update_vol_scaler(self) -> None:
         """按组合已实现波动更新下一交易日的暴露系数。
 
         已实现波动取最近 ``vol_window`` 个交易日组合净值的收益率标准差年化，
         暴露系数 = 目标波动 / 已实现波动（截断到 [0, 1]），再做 5 日均滑。
         数据不足一个窗口时保持 1.0（满仓）。
+
+        ``vol_scaler_tolerance`` > 0 时启用死区：新系数相对当前值的变化不足该比例
+        就不更新，避免系数在阈值附近来回跳动导致每天小额调仓（换手翻数倍）。
         """
 
-        target = self.config.portfolio_vol_target
+        target = self._current_vol_target()
         if not target or target <= 0:
             return
         window = max(2, int(self.config.vol_window))
@@ -448,7 +621,12 @@ class BacktestEngine:
         if not pd.notna(realized) or realized <= 1e-8:
             return
         self._vol_history.append(min(1.0, target / realized))
-        self._vol_scaler = sum(self._vol_history) / len(self._vol_history)
+        candidate = sum(self._vol_history) / len(self._vol_history)
+        tolerance = max(0.0, float(self.config.vol_scaler_tolerance))
+        if tolerance > 0 and self._vol_scaler > 0:
+            if abs(candidate - self._vol_scaler) <= tolerance * self._vol_scaler:
+                return
+        self._vol_scaler = candidate
 
     def _apply_vol_target(self, dt: datetime, bars: dict[str, Bar]) -> None:
         """波动率目标降仓：实际仓位明显高于目标暴露时按比例卖出。
@@ -495,6 +673,104 @@ class BacktestEngine:
                 f"{self._vol_scaler:.0%}，按 {trim_ratio:.0%} 比例减仓"
             )
 
+    def _run_dynamic_vol_target(
+        self,
+        *,
+        on_step: Callable[[datetime, Account, int, int], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        pace: Callable[[], None] | None = None,
+        fast_forward_until: date | None = None,
+    ) -> BacktestResult:
+        """先评估固定候选账户，再用同一组信号运行 EMA 动态目标账户。"""
+
+        from quant_trader.strategy.consensus import ConsensusVoteStrategy
+
+        base_target = float(self.config.portfolio_vol_target or 0.0)
+        base_cfg = self.config.model_copy(update={"dynamic_vol_target": False})
+        self._log_msg(
+            f"绩效动态目标：先运行固定 {base_target:.1%} 基础账户，再评估历史候选表现"
+        )
+        base_engine = BacktestEngine(
+            base_cfg,
+            strategy=deepcopy(self._source_strategy),
+            calendar=self.calendar,
+            cache_read_only=self.cache_read_only,
+            cancel_check=self._cancel_check,
+            warm_start=self.warm_start,
+            shared_feed=self._shared_feed,
+        )
+        base_result = base_engine.run()
+        # 基础账户与各候选账户的区间、预热完全相同，共用同一份已加载行情
+        shared_feed = getattr(base_engine, "_feed", None)
+
+        if isinstance(self._source_strategy, ConsensusVoteStrategy):
+            # 相位共识已经拥有原始静态信号，避免把基础账户的风控委托重复回放。
+            signals = self._source_strategy.signals
+        else:
+            signals: dict[date, list[tuple[str, str, int]]] = {}
+            for order in base_result.orders:
+                if order.status in {OrderStatus.REJECTED, OrderStatus.CANCELLED}:
+                    continue
+                signals.setdefault(order.created_at.date(), []).append(
+                    (order.symbol, order.side.value, order.quantity)
+                )
+        if not signals:
+            self._log_msg("绩效动态目标：基础账户没有可回放信号，保持固定目标结果")
+            base_result.config = self.config
+            return base_result
+
+        # 每一档候选都要跑一次完整回测，档位数量直接决定耗时；
+        # 默认 7 档（与历史实验口径一致），可在配置里用 dynamic_vol_levels 覆盖。
+        configured = tuple(self.config.dynamic_vol_levels or DYNAMIC_VOL_LEVELS)
+        levels = sorted({float(level) for level in configured if level > 0} | {base_target})
+        candidates: dict[float, BacktestResult] = {base_target: base_result}
+        for level in levels:
+            if level == base_target:
+                continue
+            worker_cfg = base_cfg.model_copy(update={"portfolio_vol_target": level})
+            candidates[level] = BacktestEngine(
+                worker_cfg,
+                strategy=ConsensusVoteStrategy(signals),
+                calendar=self.calendar,
+                cache_read_only=self.cache_read_only,
+                cancel_check=self._cancel_check,
+                warm_start=self.warm_start,
+                shared_feed=shared_feed,
+            ).run()
+            self._log_msg(f"绩效动态目标：候选 {level:.1%} 评估完成")
+
+        schedule = build_dynamic_vol_schedule(candidates, base_target)
+        worker = BacktestEngine(
+            base_cfg,
+            strategy=ConsensusVoteStrategy(signals),
+            progress=self._progress,
+            log=self._log,
+            calendar=self.calendar,
+            cache_read_only=self.cache_read_only,
+            cancel_check=self._cancel_check,
+            warm_start=self.warm_start,
+            log_label=self._log_label,
+            shared_feed=shared_feed,
+        )
+        worker._vol_target_schedule = schedule["dynamic_target"]
+        result = worker.run(
+            on_step=on_step,
+            should_stop=should_stop,
+            pace=pace,
+            fast_forward_until=fast_forward_until,
+        )
+        # 报告保留用户实际选择的动态模式，而不是内部工作账户的固定目标副本。
+        result.config = self.config
+        result.vol_target_schedule = schedule
+        changed = (schedule["dynamic_target"] - base_target).abs() > 1e-12
+        first = schedule.index[changed][0].date().isoformat() if changed.any() else "无"
+        self._log_msg(
+            "绩效动态目标："
+            f"首次偏离 {first} | 目标范围 {schedule['dynamic_target'].min():.2%}"
+            f" ~ {schedule['dynamic_target'].max():.2%}"
+        )
+        return result
+
     # ---------- 主循环 ----------
     def run(
         self,
@@ -514,6 +790,13 @@ class BacktestEngine:
           不等待，用于服务重启后恢复回放会话。
         """
 
+        if self.config.dynamic_vol_target:
+            return self._run_dynamic_vol_target(
+                on_step=on_step,
+                should_stop=should_stop,
+                pace=pace,
+                fast_forward_until=fast_forward_until,
+            )
         validate_backtest_window(self.config)
 
         source = get_data_source(
@@ -559,21 +842,31 @@ class BacktestEngine:
             if self.calendar is not None:
                 self.calendar.is_trading_day(self.config.start_date)
                 self._log_msg(f"交易日历：{self.calendar.status_text()}")
-        if index_prefetch_start is not None:
-            self._prefetch_index_history(source, index_prefetch_start)
-        self._feed = DataFeed(
-            source=source,
-            symbols=self._feed_symbols(),
-            start=data_start,
-            end=self.config.end_date,
-            adjust=self.config.data.adjust,
-            cache_dir=self.config.data.cache_dir,
-            st_periods=st_periods,
-            progress=self._progress,
-            # 快速重建时不重复输出历史行情加载明细
-            log=None if fast_forward_until is not None else self._log,
-            read_only_cache=self.cache_read_only,
-        )
+        if (
+            self._shared_feed is not None
+            and self._shared_feed.start <= data_start
+            and self._shared_feed.end >= self.config.end_date
+        ):
+            # 复用首个相位已加载的行情：跳过重复预取与整池重建，
+            # 仅把可见起点收到本相位的预热起点，保证历史窗口与单独加载一致。
+            self._feed = self._shared_feed
+        else:
+            if index_prefetch_start is not None:
+                self._prefetch_index_history(source, index_prefetch_start)
+            self._feed = DataFeed(
+                source=source,
+                symbols=self._feed_symbols(),
+                start=data_start,
+                end=self.config.end_date,
+                adjust=self.config.data.adjust,
+                cache_dir=self.config.data.cache_dir,
+                st_periods=st_periods,
+                progress=self._progress,
+                # 快速重建时不重复输出历史行情加载明细
+                log=None if fast_forward_until is not None else self._log,
+                read_only_cache=self.cache_read_only,
+            )
+        self._feed.set_visible_from(data_start)
         self._ctx = StrategyContext(self._feed, self.account, self._submit_order)
         # 指数（基准、择时指数等）不可直接交易，统一注入给策略
         self._ctx.non_tradable_symbols = self._non_tradable_symbols()
@@ -592,10 +885,9 @@ class BacktestEngine:
             # 指数行情可能覆盖比个股更长的区间，只有指数有行情的日期不构成交易日
             return any(s not in non_tradable for s in bars)
 
-        total_days = sum(
-            1
-            for dt, bars in self._feed.iter_bars()
-            if dt.date() >= self.config.start_date and _has_tradable_bars(bars)
+        total_days = self._feed.count_tradable_days(
+            [s for s in self._feed.symbols if s not in non_tradable],
+            self.config.start_date,
         )
         if not self._quiet:
             self._log_msg(
@@ -604,10 +896,13 @@ class BacktestEngine:
             )
         done_days = 0
         stopped = False
-        # 记录每个标的最后一根可见 K 线：最后一日停牌/退市的标的也要有参考价
-        last_seen: dict[str, Bar] = {}
+        # 记录每个标的最后一个有行情的日期：最后一日停牌/退市的标的也要有参考价。
+        # 只记日期不建 Bar，收尾时再按需物化，避免每天把整池 K 线都实例化一遍。
+        last_seen: dict[str, datetime] = {}
         progress_step = max(1, total_days // 20)
         for dt, bars in self._feed.iter_bars():
+            if self.config.pool_vol_auto and self.config.portfolio_vol_target:
+                self._update_pool_return_history(dt.date(), bars)
             # 预热区间只提供历史数据，不交易
             if dt.date() < self.config.start_date:
                 continue
@@ -636,11 +931,15 @@ class BacktestEngine:
 
             self._ctx.current_dt = dt
             self._ctx.current_bars = bars
-            last_seen.update(bars)
+            last_seen.update(dict.fromkeys(bars, dt))
 
-            # 1. 更新持仓最新价
-            for symbol, bar in bars.items():
-                self.account.update_price(symbol, bar.close)
+            # 1. 更新持仓最新价（空仓标的的价格没有使用者，不必逐日刷新）
+            for symbol, position in self.account.positions.items():
+                if position.quantity <= 0:
+                    continue
+                bar = bars.get(symbol)
+                if bar is not None:
+                    position.last_price = bar.close
 
             # 2. 撮合上一根 K 线产生的订单（市价单按本根开盘价成交）
             self._match_pending(dt, bars)
@@ -710,6 +1009,12 @@ class BacktestEngine:
             series = self._load_benchmark_series(source, symbol)
             if series is not None:
                 benchmarks[symbol] = series
+        # 收尾时按记录的最后日期物化 K 线（每个标的只建一根）
+        last_bars = {
+            symbol: bar
+            for symbol, day in last_seen.items()
+            if (bar := self._feed.get_bar(symbol, day)) is not None
+        }
         return BacktestResult(
             config=self.config,
             snapshots=self.account.snapshots,
@@ -718,7 +1023,7 @@ class BacktestEngine:
             benchmark=self._load_benchmark(source),
             benchmarks=benchmarks,
             pending_orders=list(self._pending),
-            last_bars=dict(last_seen),
+            last_bars=last_bars,
         )
 
     def _feed_symbols(self) -> list[str]:

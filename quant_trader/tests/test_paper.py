@@ -415,9 +415,9 @@ def test_paper_core_matches_at_latest_price() -> None:
     }
     core.match_pending(now, bars)
     assert core.account.trades
-    # 实时撮合按最新价 10.8 成交，而不是开盘价 10.0
+    # 实时撮合按最新价 10.8 成交，而不是开盘价 10.0（滑点取配置值，不写死）
     trade = core.account.trades[-1]
-    assert abs(trade.price - 10.8 * (1 - 2 / 10_000)) < 1e-6
+    assert abs(trade.price - 10.8 * (1 - config.cost.slippage_bps / 10_000)) < 1e-6
 
 
 def test_paper_core_defers_fill_to_next_trading_day() -> None:
@@ -483,7 +483,7 @@ def test_paper_core_defers_fill_to_next_trading_day() -> None:
     core.match_pending(next_day, next_bars)
     assert core.account.trades
     trade = core.account.trades[-1]
-    assert abs(trade.price - 10.5 * (1 + 2 / 10_000)) < 1e-6
+    assert abs(trade.price - 10.5 * (1 + config.cost.slippage_bps / 10_000)) < 1e-6
     assert core.pending == []
 
 

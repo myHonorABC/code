@@ -11,6 +11,7 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 
+from quant_trader.data.feed import restrict_bars
 from quant_trader.data.models import Bar, Order
 from quant_trader.strategy.base import Strategy
 
@@ -101,7 +102,7 @@ class MembershipFilterStrategy(Strategy):
         original_current = ctx.current_bars
         original_allowed = ctx.allowed_buy_symbols
         ctx.feed.symbols = [s for s in original_symbols if s in members]
-        ctx.current_bars = {s: b for s, b in bars.items() if s in visible}
+        ctx.current_bars = restrict_bars(bars, visible)
         # 与外层限制取交集，避免覆盖外层的禁止开仓（如市场择时闸门）
         ctx.allowed_buy_symbols = (
             members if original_allowed is None else (members & original_allowed)

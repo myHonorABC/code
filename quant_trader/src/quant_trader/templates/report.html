@@ -27,6 +27,17 @@
   <h1>{{ title }}</h1>
   <div class="meta">生成时间：{{ generated_at }}</div>
 
+  {% if run_config %}
+  <div class="card">
+    <h2 style="font-size:16px;margin-top:0;">运行配置</h2>
+    <div class="metrics">
+      {% for label, value in run_config %}
+      <div class="metric"><div class="label">{{ label }}</div><div class="value" style="font-size:13px;font-weight:500;line-height:1.5;">{{ value }}</div></div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2 style="font-size:16px;margin-top:0;">绩效指标</h2>
     <div class="metrics">

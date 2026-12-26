@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -45,17 +46,11 @@ def _max_drawdown(equity: pd.Series) -> float:
     return float(-drawdown.min())
 
 
-def _win_rate(trades: list[Trade]) -> tuple[float, int]:
-    """按先进先出（FIFO）配对，逐批次统计已平仓交易的胜率。
-
-    每完成一个买入批次与卖出的配对即计为一笔已平仓交易，盈亏按该批次
-    股数计算并分摊卖出费用；一笔卖出跨多个买入批次时分别计胜负，
-    避免不同批次的盈亏相互抵消。
-    """
+def closed_trade_outcomes(trades: list[Trade]) -> list[tuple[datetime, bool]]:
+    """按 FIFO 返回每次已平仓批次的（完成时间，是否盈利），供历史胜率序列使用。"""
 
     lots: dict[str, deque[list[float]]] = defaultdict(deque)  # symbol -> [股数, 每股成本]
-    wins = 0
-    closed = 0
+    outcomes: list[tuple[datetime, bool]] = []
     for t in trades:
         if t.side == OrderSide.BUY:
             unit_cost = (t.amount + t.total_cost) / t.quantity if t.quantity else t.price
@@ -66,15 +61,21 @@ def _win_rate(trades: list[Trade]) -> tuple[float, int]:
         while remaining > 0 and lots[t.symbol]:
             lot = lots[t.symbol][0]
             qty = min(remaining, lot[0])
-            # 该批次的已实现盈亏，卖出费用按配对股数分摊
             realized = (t.price - lot[1]) * qty - t.total_cost * qty / t.quantity
             lot[0] -= qty
             remaining -= qty
             if lot[0] <= 0:
                 lots[t.symbol].popleft()
-            closed += 1
-            if realized > 0:
-                wins += 1
+            outcomes.append((t.datetime, realized > 0))
+    return outcomes
+
+
+def _win_rate(trades: list[Trade]) -> tuple[float, int]:
+    """按先进先出（FIFO）配对，逐批次统计已平仓交易的胜率。"""
+
+    outcomes = closed_trade_outcomes(trades)
+    closed = len(outcomes)
+    wins = sum(is_win for _, is_win in outcomes)
     return (wins / closed if closed else 0.0), len(trades)
 
 

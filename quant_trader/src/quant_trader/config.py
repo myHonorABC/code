@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -49,7 +49,7 @@ class CostConfig(BaseModel):
     min_commission: float = Field(5.0, description="单笔最低佣金")
     stamp_tax_rate: float = Field(0.0005, description="印花税，仅卖出")
     transfer_fee_rate: float = Field(0.00001, description="过户费，双边")
-    slippage_bps: float = Field(2.0, description="滑点，单位基点(bp)")
+    slippage_bps: float = Field(5.0, description="滑点，单位基点(bp)")
 
 
 class RiskConfig(BaseModel):
@@ -109,13 +109,42 @@ class BacktestConfig(BaseSettings):
     membership_file: str | None = None
     # 成分调出后是否强制清仓（默认不清仓，仅禁止新开仓）
     membership_force_sell: bool = False
-    # 组合波动率目标：目标年化波动率（0.20 表示 20%），None 或 0 表示关闭。
+    # 组合波动率目标：目标年化波动率（0.15 表示 15%），None 或 0 表示关闭。
     # 开启后暴露系数 = 目标波动 / 组合已实现波动（截断到 [0, 1]），买入按系数缩减，
     # 实际仓位明显高于目标时按比例降仓
     portfolio_vol_target: float | None = Field(
-        None, ge=0.0, description="组合目标年化波动率，None/0 关闭波动率目标"
+        0.15, ge=0.0, description="组合目标年化波动率，None/0 关闭波动率目标"
     )
     vol_window: int = Field(20, ge=2, description="计算组合已实现波动的交易日窗口")
+    # 池自然波动自动定标默认关闭，保持既有固定目标回测结果不变。
+    pool_vol_auto: bool = Field(
+        False, description="按池等权自然波动自动调整组合目标波动率"
+    )
+    pool_vol_window: int = Field(
+        126, ge=60, le=756, description="池自然波动定标的滚动交易日窗口"
+    )
+    # 绩效动态目标：候选账户按截至上一交易日的 252 日夏普/卡玛排名，
+    # 实际目标以 60 日 EMA 向领先候选靠拢；portfolio_vol_target 是初始值与冷启动回退值。
+    dynamic_vol_target: bool = Field(
+        False, description="按历史夏普和卡玛缓慢调整组合目标波动率"
+    )
+    # 候选档位每多一档就多一次完整回测，档位越少越快。
+    dynamic_vol_levels: list[float] | None = Field(
+        None,
+        description=(
+            "绩效动态目标的候选目标波动率档位，留空用内置 7 档"
+            "（0.10/0.125/0.15/0.175/0.20/0.225/0.25）"
+        ),
+    )
+    vol_scaler_tolerance: float = Field(
+        0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "暴露系数死区：新系数相对当前值的变化不足该比例时沿用当前值，"
+            "用于抑制日频缩放带来的换手（0 表示每日更新）"
+        ),
+    )
     # 同日「先卖后买」：买单的总仓位上限按「卖出后仓位」校验（默认关闭）。
     # 开启后，队列中待成交卖单的市值会先从账户持仓市值中扣除，
     # 避免先卖后买时买单被卖出前的持仓占满；撮合时序不变（卖单先成交、买单同一开盘价）。
@@ -144,6 +173,18 @@ class BacktestConfig(BaseSettings):
     cost: CostConfig = Field(default_factory=CostConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
     report_dir: str = "reports"
+
+    @model_validator(mode="after")
+    def _check_vol_target_modes(self) -> "BacktestConfig":
+        if self.dynamic_vol_target and self.pool_vol_auto:
+            raise ValueError("绩效动态目标与池自然波动自动定标不能同时启用")
+        if self.dynamic_vol_target and not self.portfolio_vol_target:
+            raise ValueError("启用绩效动态目标时，portfolio_vol_target 必须大于 0 作为初始值")
+        if self.dynamic_vol_levels is not None and any(
+            level <= 0 for level in self.dynamic_vol_levels
+        ):
+            raise ValueError("dynamic_vol_levels 中的目标波动率必须大于 0")
+        return self
 
     @field_validator("end_date")
     @classmethod

@@ -4,7 +4,8 @@
 - ``board_{板块}_{只数}_membership.json``，如 ``board_cyb_50_membership.json``
 - ``static_{只数}_s{种子}_membership.json``，如 ``static_20_s7_membership.json``
 
-板块池按「第二个周一」在 6 月 / 12 月重排，静态池只在起始日抽样一次。
+板块池按「第二个周一」在 6 月 / 12 月重排（``board_mom_y_*`` 为动量年更池，
+只在每年 6 月重排），静态池只在起始日抽样一次。
 市值口径取 ``data_cache/marketcap_hist/{code}_{market}.parquet`` 的 ``total_mv``。
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import bisect
 import calendar
 import json
+import math
 import random
 import re
 from datetime import date
@@ -22,6 +24,8 @@ from typing import Any, Callable
 import pandas as pd
 
 #: 板块前缀 → (中文名, 代码前缀)。``csi`` 表示沪深全市场（不含北证）。
+#: ``mom`` 为动量适配大盘宽池：在市值前 N 的基础上叠加单一申万一级行业上限；
+#: ``mom_y`` 选样规则相同，但按年度（每年 6 月第二个周一）重排。
 BOARD_PREFIXES: dict[str, tuple[str, tuple[str, ...]]] = {
     "cyb": ("创业板", ("300", "301")),
     "star": ("科创板", ("688", "689")),
@@ -29,7 +33,16 @@ BOARD_PREFIXES: dict[str, tuple[str, tuple[str, ...]]] = {
     "sz_main": ("深市主板", ("00",)),
     "bj": ("北证", ("92", "8", "4")),
     "csi": ("沪深全市场", ("00", "30", "60", "68")),
+    "mom": ("动量大盘", ("00", "30", "60", "68")),
+    "mom_y": ("动量年更", ("00", "30", "60", "68")),
 }
+
+#: 动量宽池（``board_mom_*``）的选样规则，与 scripts/build_momentum_pool.py 共用
+MOM_INDUSTRY_SHARE = 0.05
+MOM_MIN_MV = 40.0
+MOM_MIN_LISTED_DAYS = 365
+MOM_MAX_UNCLASSIFIED = 6
+MOM_SNAPSHOT_LAG_DAYS = 120
 
 _MARKET_SUFFIX = {"SH": ".SH", "SZ": ".SZ", "BJ": ".BJ"}
 
@@ -59,10 +72,14 @@ def parse_pool_stem(stem: str) -> dict[str, Any] | None:
     board = BOARD_FILE_RE.match(stem)
     if board and board.group("board") in BOARD_PREFIXES:
         name, prefixes = BOARD_PREFIXES[board.group("board")]
+        label = {
+            "mom": f"动量大盘宽池{board.group('size')}只",
+            "mom_y": f"动量年更宽池{board.group('size')}只",
+        }.get(board.group("board")) or f"{name}市值池{board.group('size')}只"
         return {
             "kind": "board",
             "board": board.group("board"),
-            "label": f"{name}市值池{board.group('size')}只",
+            "label": label,
             "prefixes": prefixes,
             "size": int(board.group("size")),
         }
@@ -95,6 +112,17 @@ def _semi_dates(start: date, end: date) -> list[date]:
             day = _second_monday(year, month)
             if start <= day <= end:
                 out.append(day)
+    return out
+
+
+def _annual_dates(start: date, end: date) -> list[date]:
+    """start ~ end 之间每年 6 月的第二个周一（年度调样）。"""
+
+    out: list[date] = []
+    for year in range(start.year, end.year + 1):
+        day = _second_monday(year, 6)
+        if start <= day <= end:
+            out.append(day)
     return out
 
 
@@ -142,13 +170,103 @@ def _top(pool: dict[str, float], prefixes: tuple[str, ...], size: int) -> list[s
     return [symbol for symbol, _ in ranked[:size]]
 
 
+def _load_industry(cache_dir: Path) -> dict[str, str]:
+    """申万一级行业：bare code（6 位）→ 行业名。"""
+
+    import csv  # noqa: WPS433
+
+    path = cache_dir.parent / "data_industry" / "sw_members.csv"
+    if not path.exists():
+        return {}
+    out: dict[str, str] = {}
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            code = str(row.get("code") or "").strip().zfill(6)
+            name = str(row.get("industry_name") or "").strip()
+            if len(code) == 6 and name:
+                out[code] = name
+    return out
+
+
+def _load_quote_starts(cache_dir: Path) -> dict[str, str]:
+    """本地有行情缓存的标的及其行情起始日（上市日代理）。"""
+
+    try:
+        meta = json.loads((cache_dir / ".data_index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    for name, info in meta.items():
+        parts = name.split("_")
+        if len(parts) < 4 or not isinstance(info, dict):
+            continue
+        start = info.get("start")
+        if start:
+            out[f"{parts[0]}.{parts[1]}"] = str(start)
+    return out
+
+
+def _momentum_top(
+    caps: dict[str, tuple[list, list]],
+    day: date,
+    size: int,
+    industry: dict[str, str],
+    quote_starts: dict[str, str],
+) -> list[str]:
+    """动量宽池选样：市值前 N + 单一申万一级行业上限 + 上市年限 / 市值快照新鲜度门槛。"""
+
+    moment = pd.Timestamp(day)
+    rows: list[tuple[str, float]] = []
+    for symbol, (dates, values) in caps.items():
+        if not _is_stock(symbol):
+            continue
+        index = bisect.bisect_right(dates, moment) - 1
+        if index < 0:
+            continue
+        if (day - pd.Timestamp(dates[index]).date()).days > MOM_SNAPSHOT_LAG_DAYS:
+            continue
+        cap = float(values[index]) / 1e8
+        if not math.isfinite(cap) or cap < MOM_MIN_MV:
+            continue
+        started = quote_starts.get(symbol)
+        if started and (day - date.fromisoformat(started)).days < MOM_MIN_LISTED_DAYS:
+            continue
+        rows.append((symbol, cap))
+    rows.sort(key=lambda item: item[1], reverse=True)
+
+    limit = max(1, math.ceil(size * MOM_INDUSTRY_SHARE))
+    picked: list[str] = []
+    counts: dict[str, int] = {}
+    for symbol, _cap in rows:
+        name = industry.get(symbol.split(".")[0], "未分类")
+        cap_limit = MOM_MAX_UNCLASSIFIED if name == "未分类" else limit
+        if counts.get(name, 0) >= cap_limit:
+            continue
+        picked.append(symbol)
+        counts[name] = counts.get(name, 0) + 1
+        if len(picked) >= size:
+            break
+    if len(picked) < size:
+        chosen = set(picked)
+        picked.extend(
+            symbol for symbol, _cap in rows if symbol not in chosen
+        )
+        picked = picked[:size]
+    return sorted(picked)
+
+
 def rebuild(
     pool_path: Path,
     cache_dir: Path,
     today: date,
     log: Callable[[str], None] | None = None,
+    start: date | None = None,
 ) -> dict[str, Any]:
-    """按文件名规格重建池文件；有变化才写回。"""
+    """按文件名规格重建池文件；有变化才写回。
+
+    ``start`` 只在文件里还没有任何期别时生效，用于把首期定在指定日期
+    （如动量宽池的首期 2016 年 12 月调样日）。
+    """
 
     say = log or (lambda _msg: None)
     spec = parse_pool_stem(pool_path.stem)
@@ -159,12 +277,12 @@ def rebuild(
     except (OSError, ValueError):
         existing = {}
     dates = sorted(existing)
-    start = date.fromisoformat(dates[0]) if dates else DEFAULT_START
+    first = date.fromisoformat(dates[0]) if dates else (start or DEFAULT_START)
     caps = _load_caps(cache_dir)
 
     if spec["kind"] == "static":
-        pool = _snapshot(caps, start)
-        pool_day = start
+        pool = _snapshot(caps, first)
+        pool_day = first
         universe = sorted(symbol for symbol in pool if _is_stock(symbol))
         if len(universe) < spec["size"]:
             raise ValueError(
@@ -172,7 +290,7 @@ def rebuild(
                 "请先下载市值数据"
             )
         picked = random.Random(spec["seed"]).sample(universe, spec["size"])
-        rebuilt = {start.isoformat(): sorted(picked)}
+        rebuilt = {first.isoformat(): sorted(picked)}
         changed = rebuilt != existing
         if changed:
             pool_path.write_text(
@@ -190,19 +308,27 @@ def rebuild(
         }
 
     # 板块池：保留已有期别，按规则补到最新
+    annual = spec["board"] == "mom_y"
+    schedule = _annual_dates if annual else _semi_dates
+    anchor = date.fromisoformat(dates[-1]) if dates else first
     plan = list(dates) + [
-        day.isoformat()
-        for day in _semi_dates((date.fromisoformat(dates[-1]) if dates else start), today)
-        if day.isoformat() not in existing
+        day.isoformat() for day in schedule(anchor, today) if day.isoformat() not in existing
     ]
     if not dates:
-        plan = [start.isoformat()] + [d.isoformat() for d in _semi_dates(start, today)]
+        plan = [first.isoformat()] + [d.isoformat() for d in schedule(first, today)]
+
+    momentum = spec["board"] in ("mom", "mom_y")
+    industry = _load_industry(cache_dir) if momentum else {}
+    quote_starts = _load_quote_starts(cache_dir) if momentum else {}
 
     rebuilt: dict[str, list[str]] = {}
     for text in plan:
         day = date.fromisoformat(text)
-        pool = _snapshot(caps, day)
-        picked = _top(pool, spec["prefixes"], spec["size"])
+        if momentum:
+            picked = _momentum_top(caps, day, spec["size"], industry, quote_starts)
+        else:
+            pool = _snapshot(caps, day)
+            picked = _top(pool, spec["prefixes"], spec["size"])
         if not picked:
             say(f"跳过 {text}：该板块无可用市值数据")
             continue

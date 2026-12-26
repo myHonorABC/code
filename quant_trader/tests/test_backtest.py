@@ -4,17 +4,25 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+import quant_trader.engine.engine as engine_module
 from quant_trader.analysis.metrics import compute_metrics
 from quant_trader.analysis.report import build_next_trade_plan
 from quant_trader.config import BacktestConfig
 from quant_trader.data.models import AccountSnapshot, Bar, OrderSide
 from quant_trader.data.trade_calendar import TradeCalendar
-from quant_trader.engine.engine import BacktestEngine
+from quant_trader.engine.engine import (
+    DYNAMIC_VOL_LEVELS,
+    BacktestEngine,
+    build_dynamic_vol_schedule,
+)
 from quant_trader.strategy.base import Strategy
+from quant_trader.strategy.consensus import ConsensusVoteStrategy
+from quant_trader.strategy.membership import MembershipFilterStrategy
 
 
 def _write_csv(cache_dir: Path, symbol: str, df: pd.DataFrame) -> None:
@@ -33,6 +41,64 @@ def _config(tmp_path: Path, symbol: str) -> BacktestConfig:
         data={"source": "csv", "cache_dir": str(tmp_path)},
         risk={"max_position_pct": 0.6, "max_drawdown_stop": 0.9},
     )
+
+
+def test_dynamic_vol_target_config_conflicts(tmp_path: Path) -> None:
+    payload = _config(tmp_path, "000001.SZ").model_dump()
+    payload.update({"dynamic_vol_target": True, "pool_vol_auto": True})
+    with pytest.raises(ValueError, match="不能同时启用"):
+        BacktestConfig(**payload)
+
+    payload["pool_vol_auto"] = False
+    payload["portfolio_vol_target"] = 0.0
+    with pytest.raises(ValueError, match="必须大于 0"):
+        BacktestConfig(**payload)
+
+    payload["portfolio_vol_target"] = 0.18
+    config = BacktestConfig(**payload)
+    assert config.dynamic_vol_target and config.portfolio_vol_target == 0.18
+
+
+def test_dynamic_vol_target_reuses_unwrapped_consensus_signals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    membership_file = tmp_path / "membership.json"
+    membership_file.write_text(
+        '{"2022-12-01": ["000001.SZ"]}', encoding="utf-8"
+    )
+    config = _config(tmp_path, "000001.SZ").model_copy(
+        update={
+            "dynamic_vol_target": True,
+            "portfolio_vol_target": 0.15,
+            "membership_file": str(membership_file),
+        }
+    )
+    signals = {date(2023, 1, 3): [("000001.SZ", "buy", 100)]}
+    original = ConsensusVoteStrategy(signals)
+    engine = BacktestEngine(config, strategy=original)
+    assert isinstance(engine.strategy, MembershipFilterStrategy)
+    assert engine._source_strategy is original
+
+    created_strategies = []
+
+    class FakeEngine:
+        def __init__(self, config, strategy, **kwargs):
+            self.config = config
+            created_strategies.append(strategy)
+
+        def run(self, **kwargs):
+            equity = pd.Series(
+                1.0, index=pd.bdate_range("2023-01-02", periods=3), name="equity"
+            )
+            return SimpleNamespace(config=self.config, equity_curve=equity)
+
+    monkeypatch.setattr(engine_module, "BacktestEngine", FakeEngine)
+    result = engine._run_dynamic_vol_target()
+
+    assert len(created_strategies) == len(DYNAMIC_VOL_LEVELS) + 1
+    assert all(isinstance(item, ConsensusVoteStrategy) for item in created_strategies)
+    assert all(item.signals == signals for item in created_strategies)
+    assert result.vol_target_schedule is not None
 
 
 class _BuyOnLastDay(Strategy):
@@ -355,6 +421,170 @@ def test_vol_target_scaler_from_equity_volatility() -> None:
         )
     engine._update_vol_scaler()
     assert 0.3 < engine._vol_scaler < 0.5
+
+
+def test_vol_target_scaler_tolerance_holds_previous_value() -> None:
+    """死区生效时，新系数变化不足容忍比例就沿用当前系数，避免日频来回调仓。"""
+
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        portfolio_vol_target=0.2,
+        vol_window=20,
+        vol_scaler_tolerance=0.5,
+    )
+    engine = BacktestEngine(config)
+    value = 1_000_000.0
+    base = datetime(2023, 1, 3, 15, 0)
+    for i in range(25):
+        value *= 1.03 if i % 2 == 0 else 0.97
+        engine.account.snapshots.append(
+            AccountSnapshot(
+                datetime=base + timedelta(days=i),
+                cash=value,
+                market_value=0.0,
+                total_value=value,
+            )
+        )
+    # 目标系数约 0.42，相对初始 1.0 的降幅超过 50% 死区，应当更新
+    engine._update_vol_scaler()
+    scaled = engine._vol_scaler
+    assert scaled < 0.5
+    # 系数没有明显变化时保持不动（这里净值序列不变，候选值与当前值相同）
+    engine._update_vol_scaler()
+    assert engine._vol_scaler == scaled
+
+
+def test_pool_vol_auto_target_uses_history_and_bounds() -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ", "000002.SZ", "600000.SH"],
+        strategy="dual_ma",
+        portfolio_vol_target=0.15,
+        pool_vol_auto=True,
+        pool_vol_window=126,
+    )
+    engine = BacktestEngine(config)
+    # 不足 60 个有效池收益时沿用固定目标，避免冷启动估计漂移。
+    engine._pool_return_history.extend([0.01, -0.01] * 20)
+    assert engine._current_vol_target() == 0.15
+
+    values = [0.01, -0.01] * 30
+    engine._pool_return_history.clear()
+    engine._pool_return_history.extend(values)
+    expected = float(pd.Series(values).std(ddof=1) * 242**0.5 * 0.8)
+    assert engine._current_vol_target() == pytest.approx(expected)
+
+    engine._pool_return_history.clear()
+    engine._pool_return_history.extend([0.1, -0.1] * 30)
+    assert engine._current_vol_target() == 0.25
+    engine._pool_return_history.clear()
+    engine._pool_return_history.extend([0.001, -0.001] * 30)
+    assert engine._current_vol_target() == 0.10
+
+
+def test_dynamic_vol_schedule_has_no_lookahead() -> None:
+    """修改未来候选净值，不得改变冷启动、历史排名或历史EMA目标。"""
+
+    days = pd.bdate_range("2020-01-01", periods=330)
+    results: dict[float, SimpleNamespace] = {}
+    for idx, level in enumerate(DYNAMIC_VOL_LEVELS):
+        returns = pd.Series(
+            [
+                0.0001 * (idx + 1) + (0.001 if row % 17 < 8 else -0.0015)
+                for row in range(len(days))
+            ],
+            index=days,
+        )
+        equity = 1_000_000 * (1 + returns).cumprod()
+        equity.name = "equity"
+        results[level] = SimpleNamespace(equity_curve=equity)
+
+    schedule = build_dynamic_vol_schedule(results, base_target=0.15)
+    # 第 0～252 个净值点均不足完整历史，第 253 个点起才允许使用昨日指标。
+    assert not schedule["eligible"].iloc[:253].any()
+    assert (schedule["dynamic_target"].iloc[:253] == 0.15).all()
+    assert schedule["eligible"].iloc[253]
+    assert (schedule["dynamic_target"].iloc[253:] != 0.15).any()
+
+    cutoff = 270
+    modified: dict[float, SimpleNamespace] = {}
+    for idx, level in enumerate(DYNAMIC_VOL_LEVELS):
+        equity = results[level].equity_curve.copy()
+        equity.iloc[cutoff + 1 :] *= 5.0 + idx
+        modified[level] = SimpleNamespace(equity_curve=equity)
+    modified_schedule = build_dynamic_vol_schedule(modified, base_target=0.15)
+    pd.testing.assert_frame_equal(
+        schedule.iloc[: cutoff + 1], modified_schedule.iloc[: cutoff + 1]
+    )
+
+
+def test_pool_return_history_requires_three_members_and_uses_previous_close(tmp_path) -> None:
+    config = BacktestConfig(
+        start_date=date(2023, 1, 1),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ", "000002.SZ", "600000.SH"],
+        strategy="dual_ma",
+        pool_vol_auto=True,
+        data={"cache_dir": str(tmp_path)},
+    )
+    engine = BacktestEngine(config)
+
+    def bars(closes: dict[str, float]) -> dict[str, Bar]:
+        now = datetime(2023, 1, 3, 15, 0)
+        return {
+            symbol: Bar(
+                symbol=symbol,
+                datetime=now,
+                open=close,
+                high=close,
+                low=close,
+                close=close,
+                volume=1_000,
+            )
+            for symbol, close in closes.items()
+        }
+
+    engine._update_pool_return_history(
+        date(2023, 1, 3), bars({"000001.SZ": 10, "000002.SZ": 10, "600000.SH": 10})
+    )
+    assert len(engine._pool_return_history) == 0
+    # 只有两只股票有当日收益，不记为有效池收益。
+    engine._update_pool_return_history(
+        date(2023, 1, 4), bars({"000001.SZ": 11, "000002.SZ": 12})
+    )
+    assert len(engine._pool_return_history) == 0
+    # 第三只股票沿用其最近有效收盘价，三只收益才参与当日等权平均。
+    engine._update_pool_return_history(
+        date(2023, 1, 5),
+        bars({"000001.SZ": 12, "000002.SZ": 11, "600000.SH": 11}),
+    )
+    expected = ((12 / 11 - 1) + (11 / 12 - 1) + (11 / 10 - 1)) / 3
+    assert list(engine._pool_return_history) == pytest.approx([expected])
+
+
+def test_pool_previous_close_reads_history_before_warmup(tmp_path) -> None:
+    """长期停牌股的上一收盘价可能早于预热起点，应从本地缓存补齐。"""
+
+    pd.DataFrame(
+        {
+            "datetime": pd.to_datetime(["2022-12-01", "2023-01-03"]),
+            "close": [10.0, 11.0],
+        }
+    ).to_parquet(tmp_path / "000001_SZ_qfq_xueqiu.parquet", index=False)
+    config = BacktestConfig(
+        start_date=date(2023, 1, 3),
+        end_date=date(2023, 12, 31),
+        universe=["000001.SZ"],
+        strategy="dual_ma",
+        pool_vol_auto=True,
+        data={"cache_dir": str(tmp_path), "source": "xueqiu", "adjust": "qfq"},
+    )
+    engine = BacktestEngine(config)
+    assert engine._cached_previous_close("000001.SZ", datetime(2023, 1, 3)) == 10.0
 
 
 def test_vol_target_trims_overweight_position() -> None:

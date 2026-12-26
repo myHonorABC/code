@@ -29,6 +29,8 @@ strategy_params:
   max_abs_threshold: 1.5
   stock_num: 10
   weight: 0.9
+# 绩效动态目标：默认 15% 初始目标，252 日夏普/卡玛排名，60 日 EMA 缓慢靠拢。
+dynamic_vol_target: true
 data:
   source: xueqiu
   cache_dir: data_cache

@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections import OrderedDict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,47 @@ _COVERAGE_MAX_RANGES = 6
 _COVERAGE_STATE: dict[str, dict[str, dict[str, Any]]] = {}
 _COVERAGE_LAST_FLUSH: dict[str, float] = {}
 _COVERAGE_LOCK = threading.RLock()
+
+#: 进程级 Parquet 原始帧缓存。
+#:
+#: 相位回测与绩效动态候选账户会在同一进程内反复读取同一批行情文件，
+#: ``pd.read_parquet`` 的解析开销远高于按日期切片。这里按
+#: (路径, mtime, 大小) 缓存已解析、已按时间排序的原始帧，命中时只做切片，
+#: 从而把「N 个相位 + 候选账户」的重复解析压缩为每文件一次。
+#: 文件被更新（mtime/大小变化）或超出容量时自动失效。
+_RAW_FRAME_CACHE: "OrderedDict[tuple[str, int, int], pd.DataFrame]" = OrderedDict()
+_RAW_FRAME_LOCK = threading.Lock()
+_RAW_FRAME_MAX = 3000
+
+
+def _read_parquet_cached(path: Path) -> pd.DataFrame:
+    """读取 Parquet 原始帧，进程内按 (路径, mtime, 大小) 复用。
+
+    返回的 DataFrame 是**只读共享对象**：调用方只能切片或读取，不能原地修改，
+    否则会污染同一进程内其他回测。需要改动时请先 ``.copy()``。
+    """
+
+    try:
+        stat = path.stat()
+    except OSError:
+        return pd.DataFrame()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _RAW_FRAME_LOCK:
+        cached = _RAW_FRAME_CACHE.get(key)
+        if cached is not None:
+            _RAW_FRAME_CACHE.move_to_end(key)
+            return cached
+    try:
+        df = pd.read_parquet(path)
+    except (OSError, ValueError):
+        return pd.DataFrame()
+    df["datetime"] = pd.to_datetime(df["datetime"])
+    df = df.sort_values("datetime").reset_index(drop=True)
+    with _RAW_FRAME_LOCK:
+        _RAW_FRAME_CACHE[key] = df
+        while len(_RAW_FRAME_CACHE) > _RAW_FRAME_MAX:
+            _RAW_FRAME_CACHE.popitem(last=False)
+    return df
 
 
 class DataCache:
@@ -61,9 +103,9 @@ class DataCache:
         path = self._path(symbol, adjust, source)
         if not path.exists():
             return pd.DataFrame()
-        df = pd.read_parquet(path)
-        df["datetime"] = pd.to_datetime(df["datetime"])
-        return df.sort_values("datetime").reset_index(drop=True)
+        df = _read_parquet_cached(path)
+        # 调用方可能修改返回值，这里给出副本，避免污染进程级共享帧
+        return df.copy() if not df.empty else pd.DataFrame()
 
     def load(
         self,
@@ -91,19 +133,20 @@ class DataCache:
 
         path = self._path(symbol, adjust, source.name)
         if path.exists():
-            df = pd.read_parquet(path)
-            df["datetime"] = pd.to_datetime(df["datetime"])
-            mask = (df["datetime"].dt.date >= start) & (df["datetime"].dt.date <= end)
-            sub = df.loc[mask]
-            if use_cache:
-                if self._coverage_confirmed(path, start, end):
-                    # 数据源已确认过该区间：即便返回空表也不再回源
-                    return sub.reset_index(drop=True)
-                if self._covers(df, start, end) and not sub.empty:
-                    self.mark_coverage(path, start, end)
-                    return sub.reset_index(drop=True)
-            if read_only:
-                return sub.reset_index(drop=True) if not sub.empty else pd.DataFrame()
+            # 复用进程级原始帧：相位回测与候选账户只做切片，不再重复解析 Parquet
+            df = _read_parquet_cached(path)
+            if not df.empty:
+                mask = (df["datetime"].dt.date >= start) & (df["datetime"].dt.date <= end)
+                sub = df.loc[mask]
+                if use_cache:
+                    if self._coverage_confirmed(path, start, end):
+                        # 数据源已确认过该区间：即便返回空表也不再回源
+                        return sub.reset_index(drop=True)
+                    if self._covers(df, start, end) and not sub.empty:
+                        self.mark_coverage(path, start, end)
+                        return sub.reset_index(drop=True)
+                if read_only:
+                    return sub.reset_index(drop=True) if not sub.empty else pd.DataFrame()
         elif read_only:
             return pd.DataFrame()
 

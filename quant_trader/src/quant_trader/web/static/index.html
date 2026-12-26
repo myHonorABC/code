@@ -255,6 +255,66 @@
                 <input type="text" id="cfgReportDir" placeholder="reports">
               </label>
             </div>
+
+            <div class="config-subsection">
+              <h3>数据源</h3>
+              <p class="sub">下载与回测共用</p>
+              <div class="form-grid">
+                <label class="field">
+                  <span>数据源</span>
+                  <select id="cfgSource">
+                    <option value="xueqiu">雪球</option>
+                    <option value="csv">CSV</option>
+                    <option value="tushare">Tushare</option>
+                    <option value="akshare">AkShare</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>复权方式</span>
+                  <select id="cfgAdjust">
+                    <option value="qfq">前复权</option>
+                    <option value="hfq">后复权</option>
+                    <option value="none">不复权</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>缓存目录</span>
+                  <input type="text" id="cfgCacheDir" placeholder="data_cache">
+                </label>
+                <label class="field">
+                  <span>数据源 Token</span>
+                  <input type="password" id="cfgToken" placeholder="可选">
+                </label>
+              </div>
+              <p class="note">雪球默认免 token；使用 Tushare / AkShare 时请先安装对应可选依赖。</p>
+            </div>
+
+            <div class="config-subsection">
+              <h3>交易成本</h3>
+              <p class="sub">A 股默认费率，可按需调整</p>
+              <div class="form-grid">
+                <label class="field">
+                  <span>佣金费率</span>
+                  <input type="number" id="cfgCommission" step="0.00001" min="0">
+                </label>
+                <label class="field">
+                  <span>最低佣金（元）</span>
+                  <input type="number" id="cfgMinCommission" step="0.5" min="0">
+                </label>
+                <label class="field">
+                  <span>印花税率（卖出）</span>
+                  <input type="number" id="cfgStampTax" step="0.0001" min="0">
+                </label>
+                <label class="field">
+                  <span>过户费率</span>
+                  <input type="number" id="cfgTransferFee" step="0.000001" min="0">
+                </label>
+                <label class="field">
+                  <span>滑点（bp）</span>
+                  <input type="number" id="cfgSlippage" step="0.5" min="0">
+                </label>
+              </div>
+            </div>
           </div>
 
           <div class="card">
@@ -365,7 +425,7 @@
 
           <div class="card span-2">
             <div class="card-head">
-              <div><h2>股票池 <em>标签页</em></h2><p class="sub">龙头池 / 动态指数池（按真实指数调样）/ 板块池（市值前 N，半年度重建）/ 静态池（静态抽样·自建池），点「用于回测」即可把标的池切换到该时间轴</p></div>
+              <div><h2>股票池 <em>标签页</em></h2><p class="sub">龙头池 / 动态指数池（按真实指数调样）/ 板块池（市值前 N，半年度或年度重建，均可在行内删除）/ 静态池（静态抽样·自建池），点「用于回测」即可把标的池切换到该时间轴</p></div>
             </div>
             <div class="pool-tabs" id="poolTabs">
               <button class="pool-tab active" type="button" data-pool-tab="leader">
@@ -468,79 +528,20 @@
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <div><h2>数据源</h2><p class="sub">下载与回测共用</p></div>
-            </div>
-            <div class="form-grid">
-              <label class="field">
-                <span>数据源</span>
-                <select id="cfgSource">
-                  <option value="xueqiu">雪球</option>
-                  <option value="csv">CSV</option>
-                  <option value="tushare">Tushare</option>
-                  <option value="akshare">AkShare</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>复权方式</span>
-                <select id="cfgAdjust">
-                  <option value="qfq">前复权</option>
-                  <option value="hfq">后复权</option>
-                  <option value="none">不复权</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>缓存目录</span>
-                <input type="text" id="cfgCacheDir" placeholder="data_cache">
-              </label>
-              <label class="field">
-                <span>数据源 Token</span>
-                <input type="password" id="cfgToken" placeholder="可选">
-              </label>
-            </div>
-            <p class="note">雪球默认免 token；使用 Tushare / AkShare 时请先安装对应可选依赖。</p>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <div><h2>交易成本</h2><p class="sub">A 股默认费率，可按需调整</p></div>
-            </div>
-            <div class="form-grid">
-              <label class="field">
-                <span>佣金费率</span>
-                <input type="number" id="cfgCommission" step="0.00001" min="0">
-              </label>
-              <label class="field">
-                <span>最低佣金（元）</span>
-                <input type="number" id="cfgMinCommission" step="0.5" min="0">
-              </label>
-              <label class="field">
-                <span>印花税率（卖出）</span>
-                <input type="number" id="cfgStampTax" step="0.0001" min="0">
-              </label>
-              <label class="field">
-                <span>过户费率</span>
-                <input type="number" id="cfgTransferFee" step="0.000001" min="0">
-              </label>
-              <label class="field">
-                <span>滑点（bp）</span>
-                <input type="number" id="cfgSlippage" step="0.5" min="0">
-              </label>
-            </div>
-          </div>
-
           <div class="card span-2">
             <div class="card-head">
-              <div><h2>风控</h2><p class="sub">仓位上限、回撤熔断、个股止损止盈、调出处理与行情预热</p></div>
+              <div><h2>风控</h2><p class="sub">目标波动率、仓位上限、回撤熔断、个股止损止盈、调出处理与行情预热</p></div>
             </div>
             <div class="card-note">
               <p>回撤熔断填 1.0（默认）表示关闭；启用波动率目标时实际仓位以波动率目标为准（优先于仓位上限）；均值回归（默认 8%）、利弗莫尔（默认 10%）、个股趋势突破（ATR 倍数）自带单笔止损，与「个股止损」叠加时以先触发者为准。</p>
+              <p>目标波动率：按组合近「波动窗口」日的已实现年化波动缩放总仓位，实测波动高于目标就减仓、低于目标不放大，用于压低回撤；留空或填 0 关闭，默认 0.15（15%）。实测 15% 档在随机300 与龙头100 S3 上均为所测档位（15/18/20/22/25%）中的最优或并列最优；代价是换手上升（随机300 约 14.7 笔/月）。趋势突破类策略（动量）在宽泛随机池上开此参数会因反复削减强势持仓而收益变差，建议仅在集中度高的优质池开启。</p>
+              <p>池自然波动自动定标：默认关闭。启用后每日仅用截至当日的历史，按「池内当期成分等权自然波动 × 0.8」生成目标，并限制在 10%~25%；「定标滚动窗口」默认 126 个交易日，至少积累 60 个有效池收益才启用，此前沿用上方固定目标。该固定目标为 0 时整体风控仍关闭；「组合波动窗口」与「定标滚动窗口」是两个独立参数。</p>
+              <p>绩效动态目标：默认关闭。用同一组基础信号评估 10%~25% 候选账户，按截至上一交易日的 252 日夏普、卡玛综合排名选出领先目标，再以 60 日 EMA 缓慢靠拢；上方固定目标是初始值，前 252 日保持不变。与池自然波动自动定标互斥，相位模式仅支持静态多数投票。</p>
               <p>买单延迟：勾选后同日调仓的买单推迟到卖单成交后提交，成交晚一根 K 线。同日卖买：勾选后买单的总仓位上限扣除待成交卖单市值，模拟卖出资金当日可用于买入。</p>
               <p>调出处理（动态模式专用）：不勾选时只禁止新开仓，已持有仓位继续按策略信号管理。</p>
               <p>行情预热：回测起点前只加载历史行情，不推进策略、不交易、不计净值，让均线、动量、RSRS 等指标在首日即为有效值，避免「指标未就绪」带来的起点敏感性；0 或关闭则不预热，建议 400 天以覆盖常见指标窗口。</p>
               <p>稳健评估：在连续交易日上跑多次回测摊平起点漂移。起点数填 0 表示按 rebalance_days 自动生成，默认 10（动量策略为 20）。收益口径：多数投票＝汇总各相位信号、支持率超过阈值才执行，与次日建议同源；中位净值＝逐日取各相位中位数，抗极端；等权平均＝逐日取各相位平均，等价 N 个子账户合并。中位净值与等权平均都是合成曲线、不对应单一账户，因此不提供次日交易建议。</p>
-              <p>投票支持率阈值：仅「相位平均 + 多数投票」可改，支持率需高于该比例才采纳信号，0.5 表示过半（20 相位即需 ≥11 票）；其他组合下该参数不生效，输入框锁定为空。</p>
+              <p>投票支持率阈值：仅「相位平均 + 多数投票 / 绩效加权投票」可改，支持率需高于该比例才采纳信号，0.5 表示等权过半（20 相位即需 ≥11 票）；快速绩效加权按截至上一交易日的夏普、卡玛、胜率排名分配权重；平滑绩效加权使用 252 日夏普、卡玛和 60 日 EMA，前 252 日等权；其他组合下该参数不生效，输入框锁定为空。</p>
             </div>
             <div class="form-grid six">
               <label class="field">
@@ -568,12 +569,34 @@
                 <input type="number" id="cfgTakeProfit" step="0.01" min="0" max="1" placeholder="不启用">
               </label>
               <label class="field">
-                <span>波动率目标（可空）</span>
-                <input type="number" id="cfgVolTarget" step="0.01" min="0" max="1" placeholder="不启用">
+                <span>目标波动率（年化）</span>
+                <input type="number" id="cfgVolTarget" step="0.01" min="0" max="1" placeholder="0.15＝15%，空/0＝关闭">
               </label>
               <label class="field">
-                <span>波动窗口（交易日）</span>
+                <span>组合波动窗口（日）</span>
                 <input type="number" id="cfgVolWindow" step="1" min="2" max="250">
+              </label>
+              <label class="field">
+                <span>池自然波动定标 <em>可选</em></span>
+                <span class="chip">
+                  <input type="checkbox" id="cfgPoolVolAuto" onchange="if(this.checked)document.getElementById('cfgDynamicVolTarget').checked=false;document.getElementById('cfgPoolVolWindow').disabled=!this.checked">
+                  <span>启用自动定标</span>
+                </span>
+              </label>
+              <label class="field">
+                <span>绩效动态目标 <em>可选</em></span>
+                <span class="chip">
+                  <input type="checkbox" id="cfgDynamicVolTarget" onchange="if(this.checked){document.getElementById('cfgPoolVolAuto').checked=false;document.getElementById('cfgPoolVolWindow').disabled=true}document.getElementById('cfgDynamicVolLevels').disabled=!this.checked">
+                  <span>252日绩效 + 60日EMA</span>
+                </span>
+              </label>
+              <label class="field">
+                <span>候选档位（%）<em>逗号分隔，留空用默认 7 档</em></span>
+                <input type="text" id="cfgDynamicVolLevels" placeholder="10,12.5,15,17.5,20,22.5,25" disabled>
+              </label>
+              <label class="field">
+                <span>定标滚动窗口（日）</span>
+                <input type="number" id="cfgPoolVolWindow" step="1" min="60" max="756" value="126" disabled>
               </label>
               <label class="field">
                 <span>买单延迟 <em>可选</em></span>
@@ -625,6 +648,8 @@
                       <option value="median">中位净值</option>
                       <option value="mean">等权平均</option>
                       <option value="vote" selected>多数投票</option>
+                      <option value="weighted_vote">绩效加权投票</option>
+                      <option value="smooth_weighted_vote">平滑绩效加权投票</option>
                     </select>
                   </label>
                   <label class="field">

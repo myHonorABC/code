@@ -252,6 +252,10 @@ a:hover { text-decoration: underline; }
 .field.inline > span { white-space: nowrap; }
 .field.inline input, .field.inline select { width: auto; min-width: 150px; }
 
+.config-subsection { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--line); }
+.config-subsection h3 { font-size: 13px; }
+.config-subsection > .sub { margin: 3px 0 12px; color: var(--muted); font-size: 12px; }
+.config-subsection > .note { margin-top: 12px; }
 .strategy-params { margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--line); }
 .note { margin-top: 14px; color: var(--muted); font-size: 12px; }
 

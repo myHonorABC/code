@@ -16,12 +16,22 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+#: 进程级基本面缓存：多相位回测会为每个相位重建策略（进而重建 FundamentalStore），
+#: 同一目录下的 CSV 内容不变，没必要每相位重新解析一遍。
+#: key = (目录, ((文件名, mtime_ns, size), ...))，文件变化时自动失效。
+#: 条目数与单条记录数都设上限，避免全市场 PIT 目录长期占住大量内存。
+_STORE_CACHE: dict[tuple, tuple[list, tuple[date, ...]]] = {}
+_STORE_CACHE_LOCK = threading.Lock()
+_STORE_CACHE_MAX = 3
+_STORE_CACHE_MAX_ROWS = 200_000
 
 REQUIRED_COLUMNS = [
     "pb_ratio",
@@ -61,6 +71,9 @@ class FundamentalStore:
         self._report_ends: dict[str, pd.Timestamp] = {}
         self._values: dict[str, dict[str, float]] = {}
         self._current = self._empty_frame()
+        # 每只股票被新报告期取代后留下的上一期快照，供盈利加速度这类差分因子使用
+        self._prev_values: dict[str, dict[str, float]] = {}
+        self._prev_current = self._empty_frame()
         self._load_all()
 
     @staticmethod
@@ -69,18 +82,42 @@ class FundamentalStore:
         frame.index = pd.Index([], name="code")
         return frame
 
+    @staticmethod
+    def _frame_from(values: dict[str, dict[str, float]]) -> pd.DataFrame:
+        """把 ``{code: {列: 值}}`` 转成以代码为索引的 DataFrame；空字典给空表。"""
+
+        if not values:
+            return FundamentalStore._empty_frame()
+        frame = pd.DataFrame.from_dict(
+            values, orient="index", columns=REQUIRED_COLUMNS
+        ).sort_index()
+        frame.index.name = "code"
+        return frame
+
     def _reset_cursor(self) -> None:
         self._cursor = 0
         self._report_ends.clear()
         self._values.clear()
+        self._prev_values.clear()
         self._current = self._empty_frame()
+        self._prev_current = self._empty_frame()
 
     def _load_all(self) -> None:
         if not self.directory.exists():
             logger.warning("基本面目录不存在: %s（策略将无法选股）", self.directory)
             return
+        paths = sorted(self.directory.glob(f"{PIT_FILE_PREFIX}*.csv"))
+        key = self._cache_key(paths)
+        if key is not None:
+            with _STORE_CACHE_LOCK:
+                cached = _STORE_CACHE.get(key)
+            if cached is not None:
+                # _rows 是不可变的 namedtuple 列表，_dates 共享元组、按实例复制成列表
+                self._rows, dates = cached
+                self._dates = list(dates)
+                return
         frames: list[pd.DataFrame] = []
-        for path in sorted(self.directory.glob(f"{PIT_FILE_PREFIX}*.csv")):
+        for path in paths:
             match = _PIT_NAME_RE.search(path.name)
             if match is None:
                 continue
@@ -114,6 +151,23 @@ class FundamentalStore:
         df = df.drop_duplicates(subset=["code", "report_end"], keep="last")
         records = df[columns].sort_values(["available_date", "report_end"], kind="stable")
         self._rows = list(records.itertuples(index=False))
+        if key is not None and len(self._rows) <= _STORE_CACHE_MAX_ROWS:
+            with _STORE_CACHE_LOCK:
+                if len(_STORE_CACHE) >= _STORE_CACHE_MAX:
+                    _STORE_CACHE.clear()
+                _STORE_CACHE[key] = (self._rows, tuple(self._dates))
+
+    def _cache_key(self, paths: list[Path]) -> tuple | None:
+        """按目录与各文件 (mtime, size) 生成缓存键；读取失败返回 None（不缓存）。"""
+
+        parts = []
+        for path in paths:
+            try:
+                stat = path.stat()
+            except OSError:
+                return None
+            parts.append((path.name, stat.st_mtime_ns, stat.st_size))
+        return (str(self.directory), tuple(parts))
 
     def latest(self, dt: date) -> pd.DataFrame:
         """返回 ``dt`` 当日可见的数据；公告日当天仍不可见。
@@ -133,6 +187,10 @@ class FundamentalStore:
                 break
             current_end = self._report_ends.get(row.code)
             if current_end is None or row.report_end >= current_end:
+                previous = self._values.get(row.code)
+                if previous is not None:
+                    # 被新报告期取代的旧一期降级为「上一期」，供同比差分因子复用
+                    self._prev_values[row.code] = previous
                 self._report_ends[row.code] = row.report_end
                 self._values[row.code] = {
                     col: getattr(row, col) for col in REQUIRED_COLUMNS
@@ -140,11 +198,20 @@ class FundamentalStore:
                 changed = True
             self._cursor += 1
         if changed:
-            self._current = pd.DataFrame.from_dict(
-                self._values, orient="index", columns=REQUIRED_COLUMNS
-            ).sort_index()
-            self._current.index.name = "code"
+            self._current = self._frame_from(self._values)
+            self._prev_current = self._frame_from(self._prev_values)
         return self._current
+
+    def previous(self, dt: date) -> pd.DataFrame:
+        """返回 ``dt`` 当日可见数据的「上一期」快照。
+
+        每只股票的上一期指它在 ``dt`` 时点已公告的上一个报告期（``report_end``
+        相邻的那一版），列与 ``latest`` 相同。内部会先按 ``latest`` 推进游标，
+        因此可以独立调用；还没有上一期的股票不会出现在返回的索引里。
+        """
+
+        self.latest(dt)
+        return self._prev_current
 
     @property
     def dates(self) -> list[date]:

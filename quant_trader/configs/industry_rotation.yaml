@@ -24,6 +24,8 @@ strategy_params:
   ma_days: 200
   min_momentum: 0.0
   use_market_filter: 'true'
+# 绩效动态目标：默认 15% 初始目标，252 日夏普/卡玛排名，60 日 EMA 缓慢靠拢。
+dynamic_vol_target: true
 data:
   source: xueqiu
   cache_dir: data_cache

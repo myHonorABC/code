@@ -88,3 +88,50 @@ def test_industry_cap_skipped_for_non_stock_pool(tmp_path: Path) -> None:
     strategy = _strategy(_write_industry_csv(tmp_path), 1)
     etfs = ["512880.SH", "159915.SZ", "510300.SH"]
     assert strategy._apply_industry_cap(etfs) == etfs
+
+
+# ---------------------------------------------------------------- 软惩罚模式
+def _penalty_strategy(industry_file: Path, penalty: float) -> MultiFactorStrategy:
+    """软惩罚策略：显式关闭硬上限，避免被多因子默认的 cap2 天花板挡住。"""
+
+    return MultiFactorStrategy(
+        {
+            "industry_file": str(industry_file),
+            "industry_penalty": penalty,
+            "max_per_industry": 0,
+        }
+    )
+
+
+def test_penalty_pushes_crowded_industry_back(tmp_path: Path) -> None:
+    """同行业重复项按分数跨度扣减：λ=1 时第 2 只被压到异行业标的之下。"""
+
+    strategy = _penalty_strategy(_write_industry_csv(tmp_path), 1.0)
+    scored = [
+        ("600001.SH", 0.90),  # 电子 第 1 → 归一 1.0，选中
+        ("600002.SH", 0.88),  # 电子 第 2 → 归一 0.9，扣 1.0 后 -0.1
+        ("600004.SH", 0.70),  # 医药 第 1 → 归一 0.0，胜出
+    ]
+    picked = strategy._rank_with_industry_penalty(scored, 2)
+    assert picked == ["600001.SH", "600004.SH"]
+
+
+def test_penalty_keeps_high_score_when_alternatives_exhausted(tmp_path: Path) -> None:
+    """异行业候选不足时，高分标的即使挤在同一行业也仍会入选（这是与硬上限的核心差异）。"""
+
+    strategy = _penalty_strategy(_write_industry_csv(tmp_path), 1.0)
+    scored = [
+        ("600001.SH", 0.90),
+        ("600002.SH", 0.85),
+        ("600003.SH", 0.80),
+    ]
+    picked = strategy._rank_with_industry_penalty(scored, 3)
+    assert picked == ["600001.SH", "600002.SH", "600003.SH"]
+
+
+def test_penalty_disabled_falls_back_to_plain_ranking(tmp_path: Path) -> None:
+    """惩罚强度为 0 时按输入顺序（调用方已按分数排好）直接截断。"""
+
+    strategy = _penalty_strategy(_write_industry_csv(tmp_path), 0.0)
+    scored = [("600001.SH", 0.9), ("600004.SH", 0.7), ("600002.SH", 0.5)]
+    assert strategy._rank_with_industry_penalty(scored, 2) == ["600001.SH", "600004.SH"]

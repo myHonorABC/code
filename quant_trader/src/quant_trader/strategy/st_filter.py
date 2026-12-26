@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from quant_trader.data.feed import restrict_bars
 from quant_trader.data.models import Bar, Order
 from quant_trader.data.st_status import STTimeline
 from quant_trader.strategy.base import Strategy
@@ -43,8 +44,9 @@ class STFilterStrategy(Strategy):
 
         # 2) 当日选股池剔除 ST
         original_symbols = ctx.feed.symbols
-        ctx.feed.symbols = [s for s in original_symbols if not self.timeline.is_st(s, day)]
-        filtered_bars = {s: b for s, b in bars.items() if not self.timeline.is_st(s, day)}
+        kept = [s for s in original_symbols if not self.timeline.is_st(s, day)]
+        ctx.feed.symbols = kept
+        filtered_bars = restrict_bars(bars, kept)
         original_current = ctx.current_bars
         ctx.current_bars = filtered_bars
         try:

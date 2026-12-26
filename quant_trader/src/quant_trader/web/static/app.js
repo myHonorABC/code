@@ -177,6 +177,23 @@ function numberValue(id, { optional = false, label = '参数' } = {}) {
   return num;
 }
 
+/* 候选档位：接受逗号/空格分隔的百分比（12.5 或 0.125 等价），留空返回 null 用内置 7 档 */
+function parseVolLevels(id) {
+  const raw = valueOf(id);
+  if (raw === '') return null;
+  const levels = [];
+  for (const part of raw.split(/[\s,，;；]+/)) {
+    if (!part) continue;
+    const num = Number(part);
+    if (!Number.isFinite(num)) throw new Error('候选档位必须是数字，用逗号分隔');
+    const value = num > 1 ? num / 100 : num;
+    if (value <= 0) throw new Error('候选档位必须大于 0');
+    if (!levels.some((item) => Math.abs(item - value) < 1e-9)) levels.push(value);
+  }
+  if (!levels.length) return null;
+  return levels.sort((a, b) => a - b);
+}
+
 /* ------------------------------------------------------------------ 页签 */
 function switchTab(name) {
   if (!TABS[name]) return;
@@ -580,6 +597,23 @@ function populateConfig(config) {
   setValue('cfgVoteThreshold', risk.vote_threshold ?? 0.5);
   setValue('cfgVolTarget', config.portfolio_vol_target);
   setValue('cfgVolWindow', config.vol_window ?? 20);
+  setValue('cfgPoolVolWindow', config.pool_vol_window ?? 126);
+  if ($('cfgPoolVolAuto')) {
+    $('cfgPoolVolAuto').checked = Boolean(config.pool_vol_auto);
+    $('cfgPoolVolWindow').disabled = !$('cfgPoolVolAuto').checked;
+  }
+  if ($('cfgDynamicVolTarget')) {
+    $('cfgDynamicVolTarget').checked = Boolean(config.dynamic_vol_target);
+  }
+  if ($('cfgDynamicVolLevels')) {
+    const levels = Array.isArray(config.dynamic_vol_levels) ? config.dynamic_vol_levels : null;
+    // 百分比展示更直观（0.125 → 12.5），留空表示沿用内置 7 档
+    setValue(
+      'cfgDynamicVolLevels',
+      levels && levels.length ? levels.map((item) => +(item * 100).toFixed(4)).join(',') : ''
+    );
+    $('cfgDynamicVolLevels').disabled = !$('cfgDynamicVolTarget').checked;
+  }
   // 放在最后：按相位平均勾选与收益口径锁定/清空那些不生效的输入
   syncPhaseInputsState();
 }
@@ -592,11 +626,12 @@ function syncPhaseInputsState() {
   syncVoteThresholdState();
 }
 
-/* 投票支持率阈值只在「相位平均 + 多数投票」下可改，其余情况清空并锁定 */
+/* 投票支持率阈值只在「相位平均 + 多数投票 / 绩效加权投票」下可改 */
 function syncVoteThresholdState() {
   const el = $('cfgVoteThreshold');
   if (!el) return;
-  const enabled = $('cfgPhaseAverage').checked && valueOf('cfgPhaseReturnMode') === 'vote';
+  const mode = valueOf('cfgPhaseReturnMode');
+  const enabled = $('cfgPhaseAverage').checked && ['vote', 'weighted_vote', 'smooth_weighted_vote'].includes(mode);
   el.disabled = !enabled;
   if (!enabled) {
     el.value = '';
@@ -723,7 +758,11 @@ function collectConfig() {
       
     },
     portfolio_vol_target: numberValue('cfgVolTarget', { optional: true, label: '波动率目标' }),
-    vol_window: numberValue('cfgVolWindow', { label: '波动窗口' }),
+    vol_window: numberValue('cfgVolWindow', { label: '组合波动窗口' }),
+    pool_vol_auto: Boolean($('cfgPoolVolAuto') && $('cfgPoolVolAuto').checked),
+    pool_vol_window: numberValue('cfgPoolVolWindow', { label: '定标滚动窗口' }),
+    dynamic_vol_target: Boolean($('cfgDynamicVolTarget') && $('cfgDynamicVolTarget').checked),
+    dynamic_vol_levels: parseVolLevels('cfgDynamicVolLevels'),
     defer_buy_until_sold: Boolean($('cfgDeferBuy') && $('cfgDeferBuy').checked),
     risk_check_after_sell: Boolean($('cfgRiskAfterSell') && $('cfgRiskAfterSell').checked),
     report_dir: valueOf('cfgReportDir') || 'reports',
@@ -1020,10 +1059,7 @@ function renderMembershipGroup(name) {
       const canUpdate = Boolean(item.index_code && item.kind === 'index');
       const canRebuild = item.kind === 'board' || item.kind === 'static';
       const canRefreshLeader = item.kind === 'leader';
-      const deleteBtn =
-        item.kind === 'custom'
-          ? `<button class="btn ghost" type="button" data-membership-delete="${escapeHtml(item.path)}">删除</button>`
-          : '';
+      const deleteBtn = `<button class="btn ghost" type="button" data-membership-delete="${escapeHtml(item.path)}">删除</button>`;
       let updateBtn = '<button class="btn ghost" type="button" disabled title="该池需按生成脚本重建">更新成分</button>';
       if (canUpdate) {
         updateBtn = `<button class="btn ghost" type="button" data-membership-update="${escapeHtml(item.path)}">更新成分</button>`;
@@ -1192,14 +1228,14 @@ async function deletePoolFile(path) {
   if (!path) return;
   const item = membershipItem(path);
   const label = (item && item.label) || path;
-  if (!window.confirm(`确定删除自建池「${label}」？删除后无法恢复。`)) return;
+  if (!window.confirm(`确定删除股票池「${label}」？删除后无法恢复，需要时可重新生成。`)) return;
   try {
     const result = await api('/api/pools/delete', {
       method: 'POST',
       body: JSON.stringify({ membership_file: path }),
     });
     await loadMembershipFiles();
-    toast(`已删除自建池「${result.label || label}」`, 'success');
+    toast(`已删除股票池「${result.label || label}」`, 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -2336,7 +2372,7 @@ function renderReport(result) {
   $('reportEmpty').classList.add('hidden');
   $('reportContent').classList.remove('hidden');
   const phaseLabel = meta.phase_average
-    ? ` · 相位平均（${meta.phase_return_mode_label || ({ vote: '多数投票', mean: '等权平均' }[meta.phase_return_mode] || '中位净值')}）`
+    ? ` · 相位平均（${meta.phase_return_mode_label || ({ vote: '多数投票', weighted_vote: '绩效加权投票', smooth_weighted_vote: '平滑绩效加权投票', mean: '等权平均' }[meta.phase_return_mode] || '中位净值')}）`
     : '';
   $('reportTitle').textContent = `回测报告 · ${meta.strategy_label || meta.strategy || '策略'}${phaseLabel}`;
   $('reportStrategyTag').textContent = meta.strategy || '—';

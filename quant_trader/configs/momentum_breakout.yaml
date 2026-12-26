@@ -1,0 +1,65 @@
+# 动量突破 · 龙头100 动态成分（动量选股 + 通道突破/跌破）
+# 沙盒验证结论（该组合在沙盒里表现最佳，引擎按「次日开盘」撮合，存在已知且可接受的偏差）：
+#   1) 动量窗口 120 日最优：20/60 日窗口换手高、假突破多，120 日排序更稳；
+#   2) 通道 40 日：40 日高点突破入场、40 日低点跌破离场，进出场周期对称；
+#   3) 行业宽度阈 0.4：全行业正动量占比低于 40% 时不开新仓，明显降低回撤；
+#   4) 波动目标 15%：按组合已实现波动缩放仓位，15% 档收益/回撤最均衡。
+# 观察池每 20 个交易日重建一次，调出观察池的持仓不强制卖出（只停止再买入）。
+start_date: '2017-09-18'
+end_date: '2026-12-10'
+initial_capital: 1000000.0
+benchmark: 000300.SH
+benchmarks:
+- 000300.SH
+universe: []
+membership_file: ../data_cache/leader_dyn_100_3_membership.json
+frequency: 1d
+# 相位平均默认：10 个相位起点 + 多数投票（与报告口径一致，可在前端覆盖）
+phase_average: true
+phase_count: 10
+phase_return_mode: vote
+strategy: momentum_breakout
+strategy_params:
+  index_symbol: 000300.SH
+  # 观察池：120 日动量取前 10 只，每 20 个交易日重建
+  momentum_days: 120
+  top_n: 10
+  rebalance_days: 20
+  # 通道：收盘价突破前 40 日最高价（不含当日）买入，跌破前 40 日最低价（不含当日）卖出
+  entry_days: 40
+  exit_days: 40
+  max_positions: 10
+  # 单只目标权重 = weight / top_n = 9.5%
+  weight: 0.95
+  ma_days: 200
+  use_market_filter: 'true'
+  # 行业宽度择时：开启后要求「沪深300 在 MA200 之上」且「申万一级行业近 20 日
+  # 正动量占比 >= 0.4」才允许买入；宽度数据缺失（有效行业不足 10 个）时保守不开仓
+  industry_filter: 'true'
+  industry_days: 20
+  industry_breadth_min: 0.4
+  industry_dir: data_cache/industry_index
+# 绩效动态目标：默认 15% 初始目标，252 日夏普/卡玛排名，60 日 EMA 缓慢靠拢。
+# 波动率目标：静态 15%（5 池 × 20 相位实测 8.97%/卡玛 0.300 优于动态目标 8.63%/0.267）
+dynamic_vol_target: false
+portfolio_vol_target: 0.15
+data:
+  source: xueqiu
+  cache_dir: data_cache
+  adjust: qfq
+  token: null
+  st_periods: []
+cost:
+  commission_rate: 0.00025
+  min_commission: 5.0
+  stamp_tax_rate: 0.0005
+  transfer_fee_rate: 1.0e-05
+  slippage_bps: 5.0
+risk:
+  max_position_pct: 0.2
+  max_total_position_pct: 0.95
+  max_drawdown_stop: 1.0
+  drawdown_cooldown_days: 20
+  stop_loss_pct: null
+  take_profit_pct: null
+report_dir: reports

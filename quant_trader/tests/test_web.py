@@ -141,20 +141,32 @@ def test_delete_custom_pool(tmp_path: Path) -> None:
     data_cache.mkdir(parents=True, exist_ok=True)
     service.create_custom_pool({"name": "临时池", "symbols": "600519 000858"})
     target = data_cache / "临时池_membership.json"
-    (data_cache / "board_cyb_50_membership.json").write_text(
-        json.dumps({"2017-09-18": ["300001.SZ"]}), encoding="utf-8"
-    )
+    board_pool = data_cache / "board_cyb_50_membership.json"
+    board_pool.write_text(json.dumps({"2017-09-18": ["300001.SZ"]}), encoding="utf-8")
+    other_dir = tmp_path / "reports"
+    other_dir.mkdir(parents=True, exist_ok=True)
+    outside = other_dir / "外部_membership.json"
+    outside.write_text(json.dumps({"2017-09-18": ["300001.SZ"]}), encoding="utf-8")
+    not_pool = data_cache / "hs300_universe.json"
+    not_pool.write_text("{}", encoding="utf-8")
 
     with pytest.raises(ValueError):
-        service.delete_custom_pool(
-            {"membership_file": "data_cache/board_cyb_50_membership.json"}
-        )
+        service.delete_custom_pool({"membership_file": "reports/外部_membership.json"})
+    with pytest.raises(ValueError):
+        service.delete_custom_pool({"membership_file": "data_cache/hs300_universe.json"})
     with pytest.raises(FileNotFoundError):
         service.delete_custom_pool({"membership_file": "data_cache/不存在_membership.json"})
 
     result = service.delete_custom_pool({"membership_file": "data_cache/临时池_membership.json"})
     assert result["label"] == "临时池"
     assert not target.exists()
+
+    # 板块池 / 指数成分等内置池同样可删除
+    board_result = service.delete_custom_pool(
+        {"membership_file": "data_cache/board_cyb_50_membership.json"}
+    )
+    assert board_result["label"] == "board_cyb_50"
+    assert not board_pool.exists()
 
 
 def test_list_data_uses_index_cache(tmp_path: Path) -> None:
@@ -406,10 +418,23 @@ def test_http_bootstrap_and_save_config(tmp_path: Path, monkeypatch) -> None:
             html = response.read().decode("utf-8")
         assert "Quant Trader" in html
         assert "/static/app.js" in html
+        assert 'id="cfgPoolVolAuto"' in html
+        assert 'id="cfgPoolVolWindow"' in html
+        assert 'id="cfgDynamicVolTarget"' in html
+        assert 'id="cfgDynamicVolLevels"' in html
+        assert "留空用默认 7 档" in html
+        assert 'value="weighted_vote"' in html
+        assert 'value="smooth_weighted_vote"' in html
 
         with urllib.request.urlopen(f"{base}/static/app.js", timeout=5) as response:
             assert response.status == 200
-            assert "function init" in response.read().decode("utf-8")
+            app_js = response.read().decode("utf-8")
+            assert "function init" in app_js
+            assert "pool_vol_window" in app_js
+            assert "dynamic_vol_target" in app_js
+            assert "dynamic_vol_levels" in app_js
+            assert "function parseVolLevels" in app_js
+            assert "weighted_vote" in app_js
         with urllib.request.urlopen(f"{base}/static/style.css", timeout=5) as response:
             assert response.status == 200
 
@@ -442,3 +467,95 @@ def test_http_bootstrap_and_save_config(tmp_path: Path, monkeypatch) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_run_config_items_lists_phase_and_overrides(tmp_path: Path) -> None:
+    """报告里的运行配置块应记录相位口径，并只列与默认值不同的策略参数。"""
+
+    from quant_trader.web.service import _run_config_items
+
+    service = WebService(root=tmp_path)
+    cfg = service.build_config(
+        {
+            "start_date": "2024-01-02",
+            "end_date": "2024-06-28",
+            "universe": ["600000.SH", "000001.SZ"],
+            "strategy": "multi_factor",
+            # num_stocks 偏离默认 10；max_per_industry 与默认 2 相同，应被省略
+            "strategy_params": {"num_stocks": 15, "max_per_industry": 2},
+        }
+    )
+    items = dict(
+        _run_config_items(
+            cfg, strategy_label="多因子", phase_count=10, return_mode="vote"
+        )
+    )
+    assert items["相位平均"].startswith("10 相位")
+    assert "投票阈值" in items["相位平均"]
+    assert items["策略参数"] == "num_stocks=15"
+    assert items["标的池"].startswith("自选 2 只")
+
+
+def test_run_config_items_pool_vol_auto(tmp_path: Path) -> None:
+    """报告明确区分池定标窗口、组合波动窗口与冷启动目标。"""
+
+    from quant_trader.web.service import _run_config_items
+
+    service = WebService(root=tmp_path)
+    cfg = service.build_config(
+        {
+            "start_date": "2024-01-02",
+            "end_date": "2024-06-28",
+            "universe": ["600000.SH", "000001.SZ"],
+            "portfolio_vol_target": 0.15,
+            "vol_window": 20,
+            "pool_vol_auto": True,
+            "pool_vol_window": 126,
+        }
+    )
+    items = dict(_run_config_items(cfg))
+    assert "池 126 日定标" in items["风控"]
+    assert "冷启动 15%" in items["风控"]
+    assert "组合 20 日窗口" in items["风控"]
+
+
+def test_dynamic_vol_target_report_and_phase_conflict(tmp_path: Path) -> None:
+    from quant_trader.web.service import _run_config_items
+
+    service = WebService(root=tmp_path)
+    payload = {
+        "start_date": "2024-01-02",
+        "end_date": "2024-06-28",
+        "universe": ["600000.SH"],
+        "portfolio_vol_target": 0.18,
+        "dynamic_vol_target": True,
+    }
+    cfg = service.build_config(payload)
+    items = dict(_run_config_items(cfg))
+    assert "绩效动态" in items["风控"]
+    assert "252 日夏普/卡玛" in items["风控"]
+    assert "初始 18%" in items["风控"]
+
+    with pytest.raises(ValueError, match="仅支持静态多数投票"):
+        service._run_backtest_phase_average(
+            payload, _DummyTask(), phase_count=2, return_mode="median"
+        )
+
+
+def test_run_config_items_single_phase(tmp_path: Path) -> None:
+    """未启用相位平均时明确标注为单相位，避免与相位平均结果混淆。"""
+
+    from quant_trader.web.service import _run_config_items
+
+    service = WebService(root=tmp_path)
+    cfg = service.build_config(
+        {
+            "start_date": "2024-01-02",
+            "end_date": "2024-06-28",
+            "universe": ["600000.SH"],
+            "strategy": "momentum",
+        }
+    )
+    items = dict(_run_config_items(cfg))
+    assert "单相位" in items["相位平均"]
+    assert items["策略参数"] == "全部使用默认值"

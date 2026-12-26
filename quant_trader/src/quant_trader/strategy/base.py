@@ -291,6 +291,8 @@ class Strategy(ABC):
         self.trim_tolerance = max(float(p.get("trim_tolerance", 0.25)), 0.0)
         # 行业分散约束：同一行业最多入选只数，0 表示不约束（各策略自行决定缺省值）
         self.max_per_industry = max(int(p.get("max_per_industry", 0)), 0)
+        # 行业分散的软惩罚强度：>0 时改用「同行业已选 k 只则分数除以 1+λk」替代硬性上限
+        self.industry_penalty = max(float(p.get("industry_penalty", 0.0)), 0.0)
         self.industry_file = str(p.get("industry_file", "data_industry/sw_members.csv"))
         self._industry_map: dict[str, str] | None = None
         self._equity: list[float] = []
@@ -338,6 +340,66 @@ class Strategy(ABC):
             counts[key] = counts.get(key, 0) + 1
             kept.append(symbol)
         return kept
+
+    def _rank_with_industry_penalty(
+        self, scored: list[tuple[str, float]], limit: int
+    ) -> list[str]:
+        """软性行业分散：贪心挑选，同行业每多选一只按分数跨度扣减 ``λ``。
+
+        分数先线性归一到 [0, 1]，再对同行业第 k 只扣 ``λ·(k-1)``。用「占分数跨度的比例」
+        而非乘法折扣，是因为百分位打分的极差只有零点几，乘法（如除以 2）会把任何重复项
+        直接压到全部候选之下，等价于硬性上限，失去软约束的意义。
+
+        与硬性上限的区别：硬上限会直接丢掉同行业第 3 只及之后的标的（哪怕它分数最高），
+        软惩罚只是把它排到后面，异行业标的选完后仍有入选机会，因此对收益的损伤更小。
+
+        Args:
+            scored: ``(symbol, score)`` 列表，分数需为正（负分标的应在调用前过滤）。
+            limit: 目标持仓数。
+
+        Returns:
+            按调整后优先级挑选的标的列表，长度不超过 ``limit``。
+        """
+
+        lam = self.industry_penalty
+        ranked = [symbol for symbol, _ in scored]
+        if lam <= 0 or limit <= 0:
+            return ranked[:limit]
+        industries = [self._industry_of(symbol) for symbol in ranked]
+        # 整池都没有行业映射（ETF / 非股票池）时不施加约束
+        if not any(industries):
+            return ranked[:limit]
+        keys = {symbol: (industry or "未分类") for symbol, industry in zip(ranked, industries)}
+        values = [float(score) for _, score in scored]
+        low, high = min(values), max(values)
+        span = high - low
+        if span <= 1e-12:
+            return ranked[:limit]
+        counts: dict[str, int] = {}
+        # 硬上限仍作为天花板生效：λ 决定「第 k 只多难被选中」，上限决定「最多几只」，
+        # 两者组合可以在 cap2 与「完全不限」之间取到中间态
+        ceiling = self.max_per_industry
+        pending = list(scored)
+        picked: list[str] = []
+        while pending and len(picked) < limit:
+            best_index = -1
+            best_value = float("-inf")
+            for index, (symbol, score) in enumerate(pending):
+                key = keys[symbol]
+                if ceiling > 0 and counts.get(key, 0) >= ceiling:
+                    continue
+                normalized = (float(score) - low) / span
+                adjusted = normalized - lam * counts.get(key, 0)
+                if adjusted > best_value:
+                    best_value = adjusted
+                    best_index = index
+            if best_index < 0:  # 剩余候选都被行业上限挡住
+                break
+            symbol, _ = pending.pop(best_index)
+            key = keys[symbol]
+            counts[key] = counts.get(key, 0) + 1
+            picked.append(symbol)
+        return picked
 
     def _liquid_enough(self, symbol: str) -> bool:
         """流动性过滤：日均成交额达不到阈值（或数据不足）的标的不入池。"""

@@ -1,7 +1,6 @@
 # 多因子指数增强 · 默认参数
 # 动量 60 日、波动 60 日、均衡权重（0.15/0.30/0.15/0.35/0.10）、
-# 20 只持股、20 日调仓、MA200 大盘过滤（沪深300 择时）。
-# 龙头池如需使用「波动 30 日 + MA60」优化变体，请改用 multi_factor_leader.yaml。
+# 10 只持股、20 日调仓、MA200 大盘过滤（沪深300 择时）。
 # 标的池走成分时间轴：调出成分不清仓、禁止再买入，调入当日进入选股池。
 start_date: '2017-09-18'
 end_date: '2026-12-10'
@@ -23,7 +22,7 @@ strategy_params:
   # 需要临时对比其他指数时可直接改这一行。
   index_symbol: 000300.SH
   fundamental_dir: data_fundamentals_pit
-  num_stocks: 20
+  num_stocks: 10
   rebalance_days: 20
   momentum_days: 60
   momentum_skip: 0
@@ -33,12 +32,35 @@ strategy_params:
   w_growth: 0.15
   w_momentum: 0.35
   w_lowvol: 0.10
+  # 以下两个可选因子默认关闭（权重 0.0），保证与历史回测结果逐位一致。
+  # IC 证据（leader_dyn_100_3 成分池，112 个调仓期截面 IC，前瞻 20 日、Spearman）：
+  #   盈利加速度 IC +0.0302 / IC_IR 0.230 / t=2.43（显著正向，越高越好）；
+  #   振幅       IC -0.0522 / IC_IR -0.224 / t=-2.37（显著负向，越低越好）。
+  w_earnings_accel: 0.0
+  w_amplitude: 0.0
   ma_days: 200
   use_market_filter: 'true'
+  # 行业宽度择时：默认关闭（false），关闭时不读行业指数数据，结果与历史逐位一致。
+  # 开启后要求「沪深300 在 MA200 之上」且「申万一级行业指数中近 industry_days 日
+  # 收益 > 0 的行业占比 >= industry_breadth_min」两条件同时成立才允许开新仓；
+  # 宽度数据缺失（有效行业不足 10 个）时保守不开仓。
+  industry_filter: 'false'
+  industry_days: 20
+  industry_breadth_min: 0.5
+  industry_dir: data_cache/industry_index
   weight: 0.95
-# 组合波动率目标：按组合已实现波动缩放仓位（18% 目标 / 20 日窗口，龙头池实测卡玛 0.84→1.03）
-portfolio_vol_target: 0.18
+# 组合波动率目标：按组合已实现波动缩放仓位（15% 目标 / 20 日窗口）。
+# 实测：随机300 年化 9.21%、卡玛 0.402；龙头100 S3 年化 15.55%、卡玛 0.868，
+# 均为所测档位（15/18/20/22/25%）中的最优或并列最优。
+portfolio_vol_target: 0.15
 vol_window: 20
+# 池自然波动自动定标默认关闭；启用后按池自然波动 × 0.8 调整目标，边界 10%~25%。
+# 至少积累 60 个池收益观测才生效，此前沿用上面的固定 15% 目标。
+pool_vol_auto: false
+pool_vol_window: 126
+# 绩效动态目标：按 252 日夏普/卡玛选择领先候选，60 日 EMA 缓慢靠拢。
+# 与 pool_vol_auto 互斥，portfolio_vol_target 仍作为初始值；相位模式仅支持 vote。
+dynamic_vol_target: true
 data:
   source: xueqiu
   cache_dir: data_cache

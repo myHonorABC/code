@@ -192,6 +192,39 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
         "configs": ["configs/stock_trend.yaml"],
     },
     {
+        "name": "momentum_breakout",
+        "tagline": "动量选股 + 通道突破/跌破",
+        "summary": (
+            "先用 120 日动量选出观察池，再在池内做唐奇安通道：收盘价突破前 40 日最高价买入，"
+            "跌破前 40 日最低价卖出；调出观察池的持仓不强制卖出，只停止再买入。"
+        ),
+        "logic": [
+            "每 rebalance_days（默认 20）个交易日按 momentum_days（默认 120）日收益排序，取前 top_n（默认 10）只作为观察池。",
+            "买入：观察池内收盘价突破前 entry_days（默认 40）日最高价（不含当日），次日开盘等权买入，单只目标权重 weight / top_n。",
+            "卖出：持仓收盘价跌破前 exit_days（默认 40）日最低价（不含当日），次日开盘清仓该只；调出观察池本身不卖出。",
+            "市场择时：指数（默认沪深300）收盘价低于 MA200 时只出不进；可选行业宽度择时，正动量行业占比不达标时不开新仓。",
+            "最多持有 max_positions 只，总仓位上限 weight；卖出优先于买入处理。",
+        ],
+        "data": "标的池日线 + 指数日线；启用 industry_filter 时还需 data_cache/industry_index 下的申万一级行业指数缓存。",
+        "results": {
+            "range": "参数在沙盒实验中筛选（引擎回测尚未落库，下列为沙盒结论）",
+            "metrics": [
+                ["动量窗口", "120 日优于 20/60 日"],
+                ["通道周期", "40 日高低点进出场对称"],
+                ["行业宽度阈值", "0.4 明显降低回撤"],
+                ["波动目标", "15% 档收益/回撤最均衡"],
+            ],
+            "note": "引擎按「次日开盘」撮合，与沙盒的收盘撮合口径存在已知偏差，落地后的曲线不会与沙盒完全一致。",
+        },
+        "caveats": [
+            "调出观察池不强制卖出，熊市里可能出现「池子已换、仓位仍压在旧股」的滞后，靠 40 日跌破离场兜底。",
+            "行业宽度择时需要行业指数缓存；数据缺失（有效行业不足 10 个）时按不通过处理，会直接不开新仓。",
+            "通道突破是低胜率高盈亏比打法，横盘震荡期假突破较多，换手与交易成本会明显侵蚀收益。",
+            "index_symbol 仅用于择时，不决定选股范围；换标的池后需要重新验证通道与动量窗口。",
+        ],
+        "configs": ["configs/momentum_breakout.yaml"],
+    },
+    {
         "name": "industry_rotation",
         "tagline": "行业 ETF 动量轮动",
         "summary": (
@@ -253,7 +286,7 @@ STRATEGY_DOCS: list[dict[str, Any]] = [
             "因子权重为静态，且当前权重是全区间网格最优点，存在过拟合风险。",
             "与白马策略日收益相关性较低，适合组合分散风险；具体组合比例与回撤改善幅度需按最新数据重新测算。",
         ],
-        "configs": ["configs/multi_factor.yaml", "configs/multi_factor_leader.yaml"],
+        "configs": ["configs/multi_factor.yaml"],
     },
     {
         "name": "livermore",

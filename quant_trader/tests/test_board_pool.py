@@ -29,8 +29,28 @@ def test_parse_pool_stem() -> None:
     assert board["prefixes"] == ("300", "301")
     static = parse_pool_stem("static_20_s7_membership")
     assert static and static["kind"] == "static" and static["seed"] == 7
+    annual = parse_pool_stem("board_mom_y_300_membership")
+    assert annual and annual["board"] == "mom_y" and annual["size"] == 300
+    assert annual["label"] == "动量年更宽池300只"
     assert parse_pool_stem("leader_dyn_20_3_membership") is None
     assert parse_pool_stem("hs300_membership") is None
+
+
+def test_momentum_annual_pool_uses_june_dates(tmp_path) -> None:
+    """动量年更宽池只在每年 6 月的调样日重排（而非半年一次）。"""
+
+    cache = tmp_path / "data_cache"
+    for offset, code in enumerate(["600000", "600001", "600002"]):
+        cap = 5e10 - offset * 1e10
+        _write_cap(cache, code, "SH", {"2017-05-31": cap, "2018-06-01": cap})
+
+    pool = cache / "board_mom_y_3_membership.json"
+    result = rebuild(pool, cache, date(2018, 7, 10), start=date(2017, 6, 1))
+
+    assert result["kind"] == "board" and result["periods"] == 3
+    data = json.loads(pool.read_text(encoding="utf-8"))
+    assert sorted(data) == ["2017-06-01", "2017-06-12", "2018-06-11"]
+    assert all(len(symbols) == 3 for symbols in data.values())
 
 
 def test_board_rebuild_ranks_by_cap(tmp_path) -> None:

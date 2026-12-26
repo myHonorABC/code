@@ -26,6 +26,15 @@ strategy_params:
   selection_mode: momentum
   extension_atr: 0.0
   extension_ma_days: 20
+  # 行业宽度择时：指数在均线之上且 ≥40% 申万一级行业处于正动量才开新仓
+  # （5 池 × 20 相位实测：中位年化 8.98%→9.17%，最大回撤 41.67%→32.44%，
+  #   池间区间 3.73~11.23% 收敛到 8.32~9.67%；阈值 0.5 会明显变差）
+  industry_filter: 'true'
+  industry_days: 20
+  industry_breadth_min: 0.4
+  industry_dir: data_cache/industry_index
+# 绩效动态目标：默认 15% 初始目标，252 日夏普/卡玛排名，60 日 EMA 缓慢靠拢。
+dynamic_vol_target: true
 data:
   source: xueqiu
   cache_dir: data_cache

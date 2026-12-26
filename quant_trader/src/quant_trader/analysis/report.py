@@ -189,6 +189,7 @@ def generate_report(
     title: str = "Backtest Report",
     benchmarks: dict | None = None,
     next_plan: dict[str, Any] | None = None,
+    run_config: list[tuple[str, str]] | None = None,
 ) -> Path:
     """生成 HTML 回测报告并返回文件路径。"""
 
@@ -223,6 +224,7 @@ def generate_report(
         drawdown_img=_plot_drawdown(equity_curve, benchmarks) if not equity_curve.empty else "",
         trades=trade_rows,
         next_plan=next_plan or {},
+        run_config=run_config or [],
     )
     output_path.write_text(html, encoding="utf-8")
     return output_path

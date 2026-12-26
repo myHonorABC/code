@@ -17,6 +17,7 @@ import numpy as np
 
 from quant_trader.data.models import Bar
 from quant_trader.strategy.base import Strategy, register_strategy
+from quant_trader.strategy.multi_factor import industry_breadth
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,15 @@ class StockTrendStrategy(Strategy):
         )
         # 选股模式：momentum 按突破动量排序，equal 等权买入全部突破股
         self.selection_mode = str(p.get("selection_mode", "momentum")).strip().lower()
+        # 行业宽度择时（默认关闭）：指数在均线之上且足够比例行业处于正动量才开仓
+        self.industry_filter = str(p.get("industry_filter", "false")).strip().lower() in (
+            "true",
+            "1",
+            "yes",
+        )
+        self.industry_days = int(p.get("industry_days", 20))
+        self.industry_breadth_min = float(p.get("industry_breadth_min", 0.5))
+        self.industry_dir = str(p.get("industry_dir", "data_cache/industry_index"))
         # 过度延伸过滤：偏离均线超过 extension_atr 倍 ATR 的股票不买；0 表示关闭
         self.extension_atr = float(p.get("extension_atr", 0.0))
         self.extension_ma_days = int(p.get("extension_ma_days", 20))
@@ -165,11 +175,20 @@ class StockTrendStrategy(Strategy):
     def _market_ok(self) -> bool:
         if self.ctx is None:
             return False
-        hist = self.ctx.history(self.index_symbol, self.ma_days)
-        if len(hist) < self.ma_days:
+        if self.use_market_filter:
+            hist = self.ctx.history(self.index_symbol, self.ma_days)
+            if len(hist) >= self.ma_days:
+                close = hist["close"].to_numpy(dtype=float)
+                if not bool(close[-1] > close.mean()):
+                    return False
+        if not self.industry_filter:
             return True
-        close = hist["close"].to_numpy(dtype=float)
-        return bool(close[-1] > close.mean())
+        # 行业宽度条件：数据缺失时保守不开新仓
+        breadth = industry_breadth(self.industry_dir, self.industry_days, self.ctx.current_dt)
+        if breadth is None:
+            logger.info("行业宽度数据缺失，跳过开仓")
+            return False
+        return bool(breadth >= self.industry_breadth_min)
 
     def _atr(self, hist) -> float:
         if len(hist) < 2:
