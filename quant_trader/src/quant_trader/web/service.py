@@ -120,6 +120,12 @@ MEMBERSHIP_PREFIX_CODES: dict[str, str] = {
     "bj50": "899050",
 }
 
+#: 自建池的中文显示名（按文件名去掉 ``_membership`` 后缀登记）；未登记的按文件名原样显示。
+CUSTOM_POOL_LABELS: dict[str, str] = {
+    "custom_s3_balance_50": "S3均衡50（自建·2017-09-18 选样后不再更新）",
+    "custom_s3_balance_100": "S3均衡100（自建·2017-09-18 选样后不再更新）",
+}
+
 #: 龙头池生成的最早可用日期：财报与市值数据在此之前的覆盖不完整，过早生成会产生空成分
 LEADER_POOL_DATA_FLOOR = date(2015, 1, 1)
 
@@ -2489,9 +2495,10 @@ class WebService:
                     kind, kind_label = "custom", "自建池"
                 if kind == "custom":
                     # 自建池直接用文件名（去掉 _membership）作为显示名，即用户创建时填写的名称
-                    default_label = (
+                    stem_key = (
                         stem[: -len("_membership")] if stem.endswith("_membership") else stem
                     )
+                    default_label = CUSTOM_POOL_LABELS.get(stem_key, stem_key)
                 else:
                     default_label = membership_file_label(path.stem)
 
